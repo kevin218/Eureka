@@ -325,6 +325,9 @@ class S3MetaClass(MetaClass):
         if self.trace_xoffset is None:
             self.trace_xoffset = 0.
 
+        self.xwindow = getattr(self, 'xwindow', [6, 2043])
+        self.ywindow = getattr(self, 'ywindow', [0, -1])
+
         self.set_spectral_defaults()
 
     def set_WFC3_defaults(self):
