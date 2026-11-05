@@ -8,7 +8,7 @@ from tests.unit.helpers import RecordingLog
 
 from eureka.lib.readECF import MetaClass
 from eureka.S4_generate_lightcurves import (drift, outliers, plots_s4,
-                                          s4_genLC, wfc3)
+                                            s4_genLC, wfc3)
 from eureka.S4cal_StellarSpectra import s4cal_StellarSpec as s4cal
 
 
