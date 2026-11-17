@@ -137,7 +137,7 @@ dependencies = [
     "shapely",
     "tqdm",
 
-    { pip = "arviz>=0.21" },
+    { pip = "arviz>=0.21,<1" }, # NUTS diagnostics use the pre-1.0 InferenceData and plotting APIs
     { pip = "astraeus-io" },
     { pip = "batman-package" },
     { pip = "catwoman>=1.1.0" }, # Fixes incompatible C pointers rejected by modern GCC
@@ -154,7 +154,7 @@ dependencies = [
     { pip = "specutils>=1.20" },
     { pip = "tinygp" },
     { pip = "pastasoss>=1.2.4" }, # Lower limit needed for numpy>=2
-    { pip = "planet-harmonica @ git+https://github.com/Exo-TiC/harmonica@main" }, # PyPI build currently only supports for python 3.8 -- 3.10
+    { pip = "planet-harmonica @ git+https://github.com/Exo-TiC/harmonica@f764a7c8f5b173661cab722aeebdbfa98c4e0487" }, # JAX-compatible lowering and radius handling
     { pip = "setuptools_scm>=6.2" }, # Needed when importing from a source tree without generated version.py
     { pip = "stdatamodels>=5.0.2" },
     { pip = "svo_filters>=0.5.3" }, # Lower limit needed for pkg_resources deprecation
