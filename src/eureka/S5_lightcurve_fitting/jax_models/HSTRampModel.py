@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Optional
 
 import jax.numpy as jnp
+import numpy as np
 from jax.typing import ArrayLike
 
 from ...lib.split_channels import split
@@ -33,6 +34,7 @@ def evaluate_hst_ramp_model_jax(
     multwhite: bool,
     fitted_channels: List[int],
     param_dict: Dict[str, Any],
+    time_origins: Optional[Dict[int, float]] = None,
 ) -> jnp.ndarray:
     """Evaluate the HST orbit-long ramp model in a JAX-pure way.
 
@@ -52,12 +54,14 @@ def evaluate_hst_ramp_model_jax(
         Channel indices to evaluate.
     param_dict : dict
         Dictionary of parameter values.
+    time_origins : dict[int, float], optional
+        Original first timestamp per channel, including clipped exposures.
 
     Returns
     -------
     jnp.ndarray
         The HST ramp multiplicative factor evaluated across all selected
-        channels, concatenated into a 1D array.
+        channels, concatenated into a 1D array with NaNs at invalid times.
     """
     time_global = jnp.asarray(time_global)
     nchan = len(fitted_channels)
@@ -79,20 +83,23 @@ def evaluate_hst_ramp_model_jax(
             time = time_global
 
         # Local time (relative to the first exposure in this channel)
-        time_local = time - time[0]
+        if time_origins is None:
+            origin = time[jnp.argmax(jnp.isfinite(time))]
+        else:
+            origin = time_origins[chan]
+        time_local = time - origin
 
         # h0...h5, with per-channel override if present
         h0 = _get_channel_param(param_dict, "h0", chan, 0.)
         h1 = _get_channel_param(param_dict, "h1", chan, 0.)
         h2 = _get_channel_param(param_dict, "h2", chan, 0.)
         h3 = _get_channel_param(param_dict, "h3", chan, 0.)
-        h4 = _get_channel_param(param_dict, "h4", chan, 0.)
-        h5 = _get_channel_param(param_dict, "h5", chan, 0.)
+        h4 = _get_channel_param(param_dict, "h4", chan, 0.066422)
+        h5 = _get_channel_param(param_dict, "h5", chan, -0.02)
 
         # Batch time is relative to the start of each HST orbit.
         # h4 is the orbital period (~96 minutes) in the same units as time.
-        # We assume h4 > 0 in any sensible fit; if it's zero, the modulo
-        # will raise, which is better than silently changing the model.
+        # h5 is the orbital phase offset in the same units.
         time_batch = (time_local - h5) % h4
 
         lcpiece = (
@@ -123,6 +130,16 @@ class HSTRampModel(JaxModel):
         super().__init__(**kwargs)
         self.name = "hst ramp"
         self.modeltype = "systematic"
+        self.time_origins = None
+        if self.time is not None:
+            # The underlying timestamp is still known for a clipped sample.
+            times = np.ma.getdata(kwargs['time'])
+            self.time_origins = {}
+            for chan in self.fitted_channels:
+                piece = (split([times], self.nints, chan)[0]
+                         if self.multwhite else times)
+                finite = piece[np.isfinite(piece)]
+                self.time_origins[chan] = finite[0] if finite.size else 0.
 
     def eval(
         self,
@@ -140,7 +157,7 @@ class HSTRampModel(JaxModel):
             If provided, only evaluate for the specified channel.
             Otherwise concatenates across all fitted channels.
         **kwargs : dict
-            Reserved for future use.
+            May override the evaluation grid with `time` and `nints`.
 
         Returns
         -------
@@ -160,4 +177,5 @@ class HSTRampModel(JaxModel):
             multwhite=self.multwhite,
             fitted_channels=fitted_channels,
             param_dict=param_dict,
+            time_origins=self.time_origins,
         )

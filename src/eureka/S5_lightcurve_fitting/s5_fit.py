@@ -601,6 +601,7 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
 
     # Need to replace masked arrays with regular arrays for jax
     # Will replace masked elements with NaN
+    observed_time = time
     time = np.ma.filled(time, np.nan)
     flux = np.ma.filled(flux, np.nan)
     flux_err = np.ma.filled(flux_err, np.nan)
@@ -941,7 +942,8 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
         modellist.append(t_expramp)
     if 'hstramp' in meta.run_myfuncs:
         t_hstramp = HSTRampModel(parameters=params, fmt='r--',
-                                 log=log, time=time, time_units=time_units,
+                                 log=log, time=observed_time,
+                                 time_units=time_units,
                                  freenames=freenames,
                                  longparamlist=lc_model.longparamlist,
                                  nchannel=chanrng,

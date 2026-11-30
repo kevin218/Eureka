@@ -131,35 +131,23 @@ def test_hst_ramp_model_matches_orbit_modulo_formula():
 
 def test_hst_ramp_model_preserves_invalid_time_mask():
     model = models.HSTRampModel()
-    model.time = np.array([5.0, np.nan, 6.25])
+    model.time = np.array([np.nan, 5.0, 6.25])
 
     result = model.eval()
 
-    np.testing.assert_allclose(model.time_local.compressed(), [0.0, 1.25])
-    np.testing.assert_array_equal(np.ma.getmaskarray(model.time_local),
-                                  [False, True, False])
-    np.testing.assert_allclose(result.compressed(), [1.0, 1.0])
-    np.testing.assert_array_equal(np.ma.getmaskarray(result),
-                                  [False, True, False])
+    np.testing.assert_allclose(result, [np.nan, 1.0, 1.0])
 
 
 def test_hst_ramp_model_preserves_invalid_time_mask_per_white_lightcurve():
-    model = models.HSTRampModel(multwhite=True, nints=[3, 3],
-                                nchannel_fitted=2,
+    params = _params(h2=0.2, h4=3.0, h5=0.0)
+    model = models.HSTRampModel(parameters=params, multwhite=True,
+                                nints=[3, 3], nchannel_fitted=2,
                                 fitted_channels=[0, 1])
-    model.time = np.array([5.0, np.nan, 6.25, 10.0, np.nan, 12.0])
+    model.time = np.array([5.0, np.nan, 6.25, np.nan, 10.0, 12.0])
 
     result = model.eval()
 
-    np.testing.assert_allclose(model.time_local.compressed(),
-                               [0.0, 1.25, 0.0, 2.0])
-    np.testing.assert_array_equal(np.ma.getmaskarray(model.time_local),
-                                  [False, True, False,
-                                   False, True, False])
-    np.testing.assert_allclose(result.compressed(), np.ones(4))
-    np.testing.assert_array_equal(np.ma.getmaskarray(result),
-                                  [False, True, False,
-                                   False, True, False])
+    np.testing.assert_allclose(result, [1.0, np.nan, 1.25, np.nan, 1.0, 1.4])
 
 
 def test_damped_oscillator_model_matches_decay_formula_and_pre_t0_unity():
