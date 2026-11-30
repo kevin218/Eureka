@@ -21,7 +21,12 @@ the following command:
 pytest
 ```
 
-Which will run the entire suite of tests found within the folder. To run a specific instrument test, the following command can be used:
+Which will run the entire suite of tests found within the folder. The fast unit and model tests run first, followed by the regression tests and finally the slow instrument end-to-end tests, so adding `-x` (stop at the first failure) gives quick feedback:
+```bash
+pytest -x
+```
+
+To run a specific instrument test, the following command can be used:
 ```bash
 pytest -k test_NIRCam
 ```
