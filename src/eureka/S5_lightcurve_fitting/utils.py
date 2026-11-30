@@ -24,6 +24,33 @@ PROFILES = ['uniform', 'linear', 'quadratic',
 FILTERS = svo.filters()
 
 
+def load_fleck_spot_contrasts(model, path, log=None):
+    """Load one contrast per wavelength for a Fleck transit model."""
+    try:
+        values = np.genfromtxt(path, ndmin=2)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            f'The spot contrast file {path} could not be found.') from exc
+    if values.shape[1] != 1:
+        raise ValueError('The Fleck spot contrast file must have one column.')
+    if model.paramtitles is None or 'spotcon' not in model.paramtitles:
+        return
+
+    index = model.paramtitles.index('spotcon')
+    if log is not None:
+        log.writelog('Using the following spot contrast values:')
+    for position, chan in enumerate(model.fitted_channels):
+        key = model.longparamlist[position][index]
+        value = values[chan, 0]
+        if log is not None:
+            log.writelog(f'{key}: {value}')
+        entry = model.parameters.dict[key]
+        entry[0] = value
+        if entry[-1] == 'N' and model.recenter_spotcon_prior:
+            entry[-3] = value
+        setattr(model.parameters, key, entry)
+
+
 def color_gen(colormap='viridis', key=None, n=10):
     """Color generator for Bokeh plots.
 

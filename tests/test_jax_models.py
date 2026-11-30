@@ -422,6 +422,39 @@ def test_fleck_unit_contrast_matches_unspotted_transit(nspots):
     np.testing.assert_allclose(actual, expected, atol=1e-7, rtol=0)
 
 
+@pytest.mark.parametrize('from_stage4', [False, True])
+def test_fleck_loads_and_recenters_observation_coefficients(
+        tmp_path, from_stage4):
+    contrasts = tmp_path / 'spot_contrasts.txt'
+    np.savetxt(contrasts, [0.3, 0.4])
+    limb_darkening = np.array([[0.42, 0.28], [0.31, 0.11]])
+    pars = orbit(spotcon=0.99)
+    pars.u1 = 0.2, 'free', 0.2, 0.1, 'N'
+    pars.u2 = 0.1, 'fixed'
+    pars.spotcon = 0.99, 'free', 0.99, 0.1, 'N'
+    for name in ['u1', 'u2', 'spotcon']:
+        setattr(pars, f'{name}_ch1', pars.dict[name].copy())
+    titles = ['u1', 'u2', 'spotcon']
+    jm.FleckTransitModel(**config(
+        pars, paramtitles=titles,
+        longparamlist=[titles, [f'{name}_ch1' for name in titles]],
+        nchannel_fitted=2, fitted_channels=[0, 1], nints=[11, 11],
+        ld_from_S4='exotic-ld' if from_stage4 else None,
+        ld_from_file=None if from_stage4 else 'custom_ld.txt',
+        ld_coeffs=[None, limb_darkening] if from_stage4 else limb_darkening,
+        spotcon_file=str(contrasts), recenter_ld_prior=True,
+        recenter_spotcon_prior=True))
+
+    for suffix, ld, contrast in zip(
+            ['', '_ch1'], limb_darkening, [0.3, 0.4]):
+        u1 = getattr(pars, 'u1' + suffix)
+        u2 = getattr(pars, 'u2' + suffix)
+        spotcon = getattr(pars, 'spotcon' + suffix)
+        assert u1.value == u1.priorpar1 == ld[0]
+        assert u2.value == ld[1]
+        assert spotcon.value == spotcon.priorpar1 == contrast
+
+
 def test_fleck_spot_plot_preserves_signed_latitude(tmp_path):
     """Render the same spot geometry used by the fitted light curve."""
     import matplotlib.pyplot as plt
