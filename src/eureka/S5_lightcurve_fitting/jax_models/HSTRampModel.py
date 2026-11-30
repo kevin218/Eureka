@@ -158,7 +158,7 @@ class HSTRampModel(JaxModel):
             If provided, only evaluate for the specified channel.
             Otherwise concatenates across all fitted channels.
         **kwargs : dict
-            May override the evaluation grid with `time` and `nints`.
+            May override the evaluation grid with ``time`` and ``nints``.
 
         Returns
         -------

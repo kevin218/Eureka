@@ -76,7 +76,37 @@ if not ON_TRAVIS_OR_RTD:
 
 
 def load_fleck_spot_contrasts(model, path, log=None):
-    """Load one contrast per wavelength for a Fleck transit model."""
+    """Set a Fleck transit model's spot contrast from a wavelength table.
+
+    Parameters
+    ----------
+    model : Model
+        Fleck transit model with fitted channel indices and EPF parameter
+        names. Its ``recenter_spotcon_prior`` setting controls whether normal
+        prior means are updated.
+    path : str or os.PathLike
+        Path to a text file with one contrast column and one row per
+        wavelength channel, in channel order.
+    log : Logedit, optional
+        Logger that records the coefficient applied to each parameter.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the contrast file cannot be found.
+    ValueError
+        If the file does not have exactly one column.
+    IndexError
+        If a fitted wavelength channel has no corresponding row in the file.
+
+    Notes
+    -----
+    The model's EPF parameter values are updated in place. For a free
+    parameter, the file value becomes the starting value. With prior
+    recentering enabled, a normal prior's mean is set to the same value and
+    its standard deviation is retained. A model without a ``spotcon``
+    parameter has no coefficients to update.
+    """
     try:
         values = np.genfromtxt(path, ndmin=2)
     except FileNotFoundError as exc:

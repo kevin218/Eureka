@@ -108,7 +108,36 @@ def ld_profile(name='quadratic', latex=False, use_gen_ld='batman'):
 
 def configure_limb_darkening(model, *, ld_from_S4=None, ld_from_file=None,
                              ld_coeffs=None, log=None):
-    """Apply Stage 4 or file coefficients to the model's EPF parameters."""
+    """Configure the limb-darkening law and apply supplied coefficients.
+
+    Parameters
+    ----------
+    model : Model
+        Transit model whose EPF specifies the limb-darkening law. When
+        supplying coefficients, the model must also provide fitted channel
+        indices, EPF parameter names, and the ``recenter_ld_prior`` setting.
+    ld_from_S4 : str, optional
+        Stage 4 coefficient source, such as ``'exotic-ld'``. When supplied,
+        the law selects a coefficient array from ``ld_coeffs``.
+    ld_from_file : str or os.PathLike, optional
+        Path identifying a custom coefficient file. The caller loads the
+        file into ``ld_coeffs``. Stage 4 coefficients take precedence when
+        both sources are specified.
+    ld_coeffs : ndarray or sequence of ndarray, optional
+        For a custom file, a two-dimensional array with one row per
+        wavelength channel and one column per coefficient. For Stage 4,
+        supply the arrays for the available laws in order of coefficient
+        count, starting with the linear law.
+    log : Logedit, optional
+        Logger that records the coefficient applied to each parameter.
+
+    Notes
+    -----
+    Sets the model's coefficient names and source attributes in place.
+    When a source is supplied, it also updates the EPF values for
+    coefficients present in the model. If ``recenter_ld_prior`` is enabled,
+    the mean of each associated normal prior is updated to the new value.
+    """
     model.ld_from_S4 = ld_from_S4
     model.ld_from_file = ld_from_file
     profile = ld_profile(model.parameters.limb_dark.value,
