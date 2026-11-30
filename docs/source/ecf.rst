@@ -1279,7 +1279,15 @@ If one of ``use_generate_ld`` or ``ld_file`` is not set to ``None``, then this s
 
 spotcon_file
 ^^^^^^^^^^^^
-If you want to use custom calculated spot-contrast coefficients, set to the fully qualified path to a file containing spot-contrast coefficients that you want to use. Otherwise, set to ``None``. The file should be a plain .txt file with one column (or one column per spot if using starry) and one row for each wavelength bin. Important: spot-contrast coefficients are not automatically fixed, change the spot-contrast parameters to ``'fixed'`` in the .epf file if they should be fixed instead of fitted!
+Path to a text file containing custom spot contrasts. Defaults to ``None``.
+The file has one row per wavelength bin in channel order. Fleck uses one
+column. With ``jaxoplanet.starry``, use one column for a common input
+contrast or supply one column per spot in increasing spot number. With one
+column, define ``spotcon`` in the EPF as the fallback for spots without
+their own contrast. With separate columns, define each spot's contrast in
+the EPF, starting with ``spotcon`` for the first spot and ``spotcon1`` for
+the next. Use ``'fixed'`` in the EPF to hold a contrast at the file value
+during fitting.
 
 spotcon_file_white
 ^^^^^^^^^^^^^^^^^^

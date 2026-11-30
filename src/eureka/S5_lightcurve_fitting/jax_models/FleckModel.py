@@ -7,7 +7,7 @@ from jax.typing import ArrayLike
 
 from ...lib.split_channels import split
 from ..limb_darkening_fit import configure_limb_darkening
-from ..utils import load_fleck_spot_contrasts
+from ..utils import load_spot_contrasts
 from .AstroModel import compute_astroparams
 from .JaxModel import JaxModel
 
@@ -255,7 +255,7 @@ class FleckTransitModel(JaxModel):
                 ld_coeffs=kwargs.get('ld_coeffs'), log=log)
         self.spotcon_file = kwargs.get('spotcon_file')
         if self.spotcon_file:
-            load_fleck_spot_contrasts(self, self.spotcon_file, log=log)
+            load_spot_contrasts(self, self.spotcon_file, log=log)
 
         # Precompute spot base names (no channel suffix), e.g. spotrad,
         # spotrad1, etc. This mirrors the starry model logic.

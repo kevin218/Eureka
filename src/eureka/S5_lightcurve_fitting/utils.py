@@ -18,6 +18,8 @@ from astropy.io import fits
 from scipy.interpolate import RegularGridInterpolator
 from svo_filters import svo
 
+from ..lib.util import resolve_param_key
+
 # Supported profiles
 PROFILES = ['uniform', 'linear', 'quadratic',
             'squareroot', 'logarithmic', 'exponential',
@@ -75,27 +77,34 @@ if not ON_TRAVIS_OR_RTD:
         MODELGRID_DIR = os.path.join(EXOCTK_DATA, 'modelgrid/')
 
 
-def load_fleck_spot_contrasts(model, path, log=None):
-    """Set a Fleck transit model's spot contrast from a wavelength table.
+def load_spot_contrasts(model, path, log=None, *, contrast_names=('spotcon',)):
+    """Set a transit model's spot contrasts from a wavelength table.
 
     Parameters
     ----------
     model : Model
-        Fleck transit model with fitted channel indices and EPF parameter
-        names. Its ``recenter_spotcon_prior`` setting controls whether normal
-        prior means are updated.
+        Transit model with fitted channel indices and EPF parameters. Its
+        ``recenter_spotcon_prior`` setting controls whether normal prior
+        means are updated.
     path : str or os.PathLike
-        Path to a text file with one contrast column and one row per
-        wavelength channel, in channel order.
+        Path to a text file with one row per wavelength channel, in channel
+        order. Supply one column for a common contrast or one column per
+        name in ``contrast_names``, in the same order.
     log : Logedit, optional
         Logger that records the coefficient applied to each parameter.
+    contrast_names : sequence of str, optional
+        Base EPF names for the contrasts the model can use. The default
+        selects the common ``spotcon`` parameter used by Fleck. With a
+        one-column file, the loader also updates ``spotcon`` if the model
+        provides it as a fallback for individual spots.
 
     Raises
     ------
     FileNotFoundError
         If the contrast file cannot be found.
     ValueError
-        If the file does not have exactly one column.
+        If the number of columns is incompatible with the model, or a
+        per-spot column has no corresponding EPF parameter.
     IndexError
         If a fitted wavelength channel has no corresponding row in the file.
 
@@ -104,28 +113,49 @@ def load_fleck_spot_contrasts(model, path, log=None):
     The model's EPF parameter values are updated in place. For a free
     parameter, the file value becomes the starting value. With prior
     recentering enabled, a normal prior's mean is set to the same value and
-    its standard deviation is retained. A model without a ``spotcon``
-    parameter has no coefficients to update.
+    its standard deviation is retained. A one-column file updates only
+    contrasts already defined in the EPF.
     """
     try:
         values = np.genfromtxt(path, ndmin=2)
     except FileNotFoundError as exc:
         raise FileNotFoundError(
             f'The spot contrast file {path} could not be found.') from exc
-    if values.shape[1] != 1:
-        raise ValueError('The Fleck spot contrast file must have one column.')
-    if model.paramtitles is None or 'spotcon' not in model.paramtitles:
+    ncolumns = values.shape[1]
+    if ncolumns == 1:
+        columns = dict.fromkeys((*contrast_names, 'spotcon'), 0)
+    elif ncolumns == len(contrast_names):
+        columns = {name: col for col, name in enumerate(contrast_names)}
+    else:
+        expected = (f'one column or {len(contrast_names)} spot columns'
+                    if len(contrast_names) > 1 else 'one column')
+        raise ValueError(f'The spot contrast file must have {expected}.')
+
+    updates = {}
+    for position, chan in enumerate(model.fitted_channels):
+        if model.paramtitles is not None and model.longparamlist is not None:
+            keys = dict(zip(model.paramtitles, model.longparamlist[position]))
+        else:
+            wl = model.wl_groups[position]
+            keys = {name: resolve_param_key(name, model.parameters,
+                                            channel=chan, wl=wl)
+                    for name in columns}
+        for name, col in columns.items():
+            key = keys.get(name)
+            if key in model.parameters.dict:
+                updates[key] = values[chan, col]
+            elif ncolumns > 1:
+                raise ValueError(f'The spot contrast file supplies {name}, '
+                                 'which is missing from the EPF.')
+    if not updates:
         return
 
-    index = model.paramtitles.index('spotcon')
     if log is not None:
         log.writelog('Using the following spot contrast values:')
-    for position, chan in enumerate(model.fitted_channels):
-        key = model.longparamlist[position][index]
-        value = values[chan, 0]
+    for key, value in updates.items():
         if log is not None:
             log.writelog(f'{key}: {value}')
-        entry = model.parameters.dict[key]
+        entry = model.parameters.dict[key].copy()
         entry[0] = value
         if entry[-1] == 'N' and model.recenter_spotcon_prior:
             entry[-3] = value

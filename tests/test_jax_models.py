@@ -423,8 +423,11 @@ def test_fleck_unit_contrast_matches_unspotted_transit(nspots):
 
 
 @pytest.mark.parametrize('from_stage4', [False, True])
+@pytest.mark.parametrize('model_class',
+                         [jm.FleckTransitModel, models.FleckTransitModel],
+                         ids=['jax', 'legacy'])
 def test_fleck_loads_and_recenters_observation_coefficients(
-        tmp_path, from_stage4):
+        tmp_path, from_stage4, model_class):
     """Check the Fleck EPF values and normal prior means for two channels.
 
     Parameters
@@ -434,6 +437,8 @@ def test_fleck_loads_and_recenters_observation_coefficients(
     from_stage4 : bool
         Whether to supply the limb-darkening coefficients in Stage 4 format
         or as the array read from a custom coefficient file.
+    model_class : type
+        Fleck transit wrapper to exercise.
     """
     contrasts = tmp_path / 'spot_contrasts.txt'
     np.savetxt(contrasts, [0.3, 0.4])
@@ -445,7 +450,7 @@ def test_fleck_loads_and_recenters_observation_coefficients(
     for name in ['u1', 'u2', 'spotcon']:
         setattr(pars, f'{name}_ch1', pars.dict[name].copy())
     titles = ['u1', 'u2', 'spotcon']
-    jm.FleckTransitModel(**config(
+    model_class(**config(
         pars, paramtitles=titles,
         longparamlist=[titles, [f'{name}_ch1' for name in titles]],
         nchannel_fitted=2, fitted_channels=[0, 1], nints=[11, 11],
@@ -463,6 +468,143 @@ def test_fleck_loads_and_recenters_observation_coefficients(
         assert u1.value == u1.priorpar1 == ld[0]
         assert u2.value == ld[1]
         assert spotcon.value == spotcon.priorpar1 == contrast
+
+
+@pytest.mark.parametrize('channels,coefficients,recenter', [
+    ([0, 1], [[0.3, 0.4, 0.5], [0.6, 0.7, 0.8]], True),
+    ([0], [[0.3, 0.4, 0.5]], True),
+    ([1], [[0.3], [0.6]], False),
+])
+def test_starry_loads_spot_contrasts(tmp_path, channels, coefficients,
+                                    recenter):
+    """Check that Starry maps each file value to its fitted EPF parameter.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for the contrast file.
+    channels : list of int
+        Channel indices included in the test fit.
+    coefficients : list of list of float
+        File rows with either individual spot contrasts or one common
+        contrast.
+    recenter : bool
+        Whether the normal prior means should follow the file values.
+    """
+    from eureka.S5_lightcurve_fitting.s5_fit import make_longparamlist
+
+    path = tmp_path / 'spot_contrasts.txt'
+    np.savetxt(path, coefficients)
+    pars = orbit(spotrad=0.1, spotrad10=0.2, spotrad2=0.3)
+    pars.spotcon = 0.95, 'free', 0.95, 0.1, 'N'
+    pars.spotcon10 = 0.95, 'fixed'
+    pars.spotcon2 = 0.95, 'free', 0.95, 0.1, 'N'
+    if len(channels) > 1:
+        pars.spotcon2_wl3 = 0.95, 'free', 0.95, 0.1, 'N'
+    wl_groups = [0, 3] if len(channels) > 1 else [0]
+    meta = SimpleNamespace(multwhite=False, sharedp=len(channels) > 1,
+                           wl_groups=wl_groups)
+    longnames, titles, _, pars = make_longparamlist(meta, pars, len(channels))
+    jm.JaxoplanetStarryModel(**config(
+        pars, paramtitles=titles, longparamlist=longnames,
+        fitted_channels=channels, nchannel_fitted=len(channels),
+        wl_groups=wl_groups, spotcon_file=path,
+        recenter_spotcon_prior=recenter))
+
+    names = ['spotcon', 'spotcon2', 'spotcon10']
+    for position, channel in enumerate(channels):
+        channel_keys = dict(zip(titles, longnames[position]))
+        expected = np.broadcast_to(coefficients[channel], (len(names),))
+        for name, value in zip(names, expected):
+            parameter = getattr(pars, channel_keys[name])
+            assert parameter.value == value
+            if parameter.prior == 'N':
+                assert parameter.priorpar1 == (value if recenter else 0.95)
+                assert parameter.priorpar2 == 0.1
+
+
+def test_starry_rejects_spot_column_without_epf_parameter(tmp_path):
+    """Reject a per-spot column without changing other contrast parameters.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for the contrast file.
+    """
+    path = tmp_path / 'spot_contrasts.txt'
+    np.savetxt(path, [[0.3, 0.4]])
+    pars = orbit(spotrad=0.1, spotrad1=0.2, spotcon=0.95)
+    with pytest.raises(ValueError, match='spotcon1.*missing from the EPF'):
+        jm.JaxoplanetStarryModel(**config(pars, spotcon_file=path))
+    assert pars.spotcon.value == 0.95
+
+
+@pytest.mark.parametrize('white,expected', [(False, 0.35), (True, 0.55)])
+def test_stage5_dispatches_starry_spot_file(tmp_path, monkeypatch, white,
+                                          expected):
+    """Check which spot contrast file reaches the Starry transit model.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for the spectral and white-light contrast files.
+    monkeypatch : pytest.MonkeyPatch
+        Fixture that intercepts fitting after Stage 5 builds the model.
+    white : bool
+        Whether the channel entry point is running a white-light fit.
+    expected : float
+        Contrast from the file selected for this fit.
+    """
+    from eureka.S5_lightcurve_fitting import jax_lightcurve, s5_fit
+    from eureka.S5_lightcurve_fitting.s5_meta import S5MetaClass
+
+    spectral = tmp_path / 'spectral.txt'
+    white_light = tmp_path / 'white.txt'
+    np.savetxt(spectral, [0.35])
+    np.savetxt(white_light, [0.55])
+    pars = orbit(spotrad=0.12, spotlat=20., spotlon=10., spotcon=0.95)
+    time = np.linspace(-0.05, 0.05, 11)
+    log = SimpleNamespace(writelog=lambda *args, **kwargs: None)
+    meta = S5MetaClass(
+        spec_hw=1, bg_hw=2, fit_par='', fit_method=['lsq'],
+        eventlabel='synthetic', run_myfuncs=['starry'], sharedp=False,
+        whitep=white, nints=[len(time)], isplots_S5=0, ydeg=2,
+        topdir=str(tmp_path),
+        spotcon_file=str(spectral), spotcon_file_white=str(white_light))
+    meta.set_defaults()
+    longnames, titles, names, pars = s5_fit.make_longparamlist(meta, pars, 1)
+    fits = []
+
+    def record_fit(lc, model, meta, log, fitter):
+        """Record the configured fit and expose it to white-light handling.
+
+        Parameters
+        ----------
+        lc : LightCurve
+            Light curve whose results list receives the model.
+        model : CompositeModel
+            Model assembled by the channel entry point.
+        meta : S5MetaClass
+            Stage 5 fit metadata supplied by the caller.
+        log : Logedit
+            Stage 5 log supplied by the caller.
+        fitter : str
+            Name of the requested fitting method.
+        """
+        fits.append(model)
+        lc.results.append(model)
+
+    monkeypatch.setattr(jax_lightcurve.LightCurve, 'fit', record_fit)
+    s5_fit.fit_channel(
+        meta, np.ma.asarray(time), np.ma.ones(len(time)), 0,
+        np.ma.asarray(np.full(len(time), 0.001)), 'synthetic', pars, log,
+        longnames, 'BJD', titles, names, 1, None, None, None, None, None,
+        white=white)
+
+    assert len(fits) == 1
+    starry = fits[0].components[0].components[0]
+    assert isinstance(starry, jm.JaxoplanetStarryModel)
+    assert starry.parameters.spotcon.value == expected
 
 
 def test_fleck_spot_plot_preserves_signed_latitude(tmp_path):
