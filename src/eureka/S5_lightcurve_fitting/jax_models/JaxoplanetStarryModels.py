@@ -188,7 +188,9 @@ def build_planet_body(
         The starry surface + Keplerian orbit for this planet.
     '''
     per = astro["per"]
-    t_ecl = eclipse_midpoint_jax(astro)
+    # Use the orbit's own conjunction; a fitted t_secondary is applied by
+    # delaying the planet's light curve in evaluate_starry_model_jax.
+    t_ecl = eclipse_midpoint_jax(astro, use_t_secondary=False)
 
     # Choose map phase so that the rotational phase at mid-eclipse is 0:
     #   phi(t) = 2*pi*t / P + phase0
@@ -332,22 +334,37 @@ def evaluate_starry_model_jax(
         system = SurfaceSystem(star, star_surface)
 
         # Add planets
+        eclipse_delays = []
         for pid in range(num_planets):
             astro = compute_astroparams(param_dict, channel=chan, pid=pid)
             planet = build_planet_body(astro)
             system = system.add_body(planet)
+            if astro.get('t_secondary') is None:
+                eclipse_delays.append(None)
+            else:
+                eclipse_delays.append(
+                    astro['t_secondary'] -
+                    eclipse_midpoint_jax(astro, use_t_secondary=False))
 
         # Compute the light curves: first row is star, rest are planets
-        result = light_curve(system)(time).T
+        system_flux = light_curve(system)
+        result = system_flux(time).T
         fstar = result[0]
-        fplanets = result[1:]
+        fplanets = [result[pid + 1] for pid in range(num_planets)]
+
+        # The orbit fixes the occultation geometry, so a fitted eclipse time
+        # shifts each planet's emission while the transit stays at t0.
+        for pid, delay in enumerate(eclipse_delays):
+            if delay is not None:
+                fplanets[pid] = system_flux(time - delay).T[pid + 1]
 
         if piecewise:
             components: List[jnp.ndarray] = [fstar, *fplanets]
             per_channel_results.append(components)
         else:
             lcpiece = fstar
-            lcpiece = lcpiece + jnp.sum(fplanets, axis=0)
+            for fplanet in fplanets:
+                lcpiece = lcpiece + fplanet
             lcfinal = lcfinal.at[offset:(offset + len(lcpiece))].set(lcpiece)
             offset += len(lcpiece)
 

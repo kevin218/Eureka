@@ -12,8 +12,8 @@ from numpyro.infer.util import log_density
 from eureka.lib.readEPF import Parameters
 from eureka.S5_lightcurve_fitting import jax_models as jm
 from eureka.S5_lightcurve_fitting import models
-from eureka.S5_lightcurve_fitting.jax_models.AstroModel import \
-    compute_astroparams
+from eureka.S5_lightcurve_fitting.jax_models.AstroModel import (
+    compute_astroparams, eclipse_midpoint_jax)
 from eureka.S5_lightcurve_fitting.jax_models.JaxModel import (
     build_scatter_array_jax, make_numpyro_composite_model)
 
@@ -690,6 +690,44 @@ def test_starry_zero_flux_is_differentiable_and_maps_affect_lightcurve():
     assert np.any(np.asarray(evaluate(0.002)) != 1.0)
     pieces = model.eval({"fp": 0.002}, piecewise=True)[0]
     np.testing.assert_allclose(evaluate(0.002), sum(pieces))
+
+
+@pytest.mark.parametrize("ecc,w", [(0.0, 90.0), (0.2, 40.0)])
+def test_starry_t_secondary_delays_planet_emission(ecc, w):
+    """Check that ``t_secondary`` moves the eclipse but not the transit.
+
+    Parameters
+    ----------
+    ecc : float
+        Orbital eccentricity.
+    w : float
+        Argument of periastron in degrees.
+    """
+    time = np.linspace(-0.1, 0.8, 181)
+    base = dict(ecc=ecc, w=w, Y10=0.2)
+
+    def pieces(time, **extra):
+        pars = orbit(**base, **extra)
+        model = jm.JaxoplanetStarryModel(**config(pars, time=time, ydeg=1))
+        return model, [np.asarray(row)
+                       for row in model.eval(piecewise=True)[0]]
+
+    model, reference = pieces(time)
+    predicted = float(eclipse_midpoint_jax(
+        compute_astroparams(model._prepare_param_dict())))
+    _, matched = pieces(time, t_secondary=predicted)
+    for row, expected in zip(matched, reference):
+        np.testing.assert_allclose(row, expected, atol=1e-12)
+
+    delay = 0.08
+    model, delayed = pieces(time, t_secondary=predicted + delay)
+    np.testing.assert_allclose(delayed[0], reference[0], atol=1e-12)
+    _, shifted = pieces(time - delay)
+    np.testing.assert_allclose(delayed[1], shifted[1], atol=1e-12)
+    assert np.max(np.abs(delayed[1] - reference[1])) > 1e-4
+
+    evaluate = jax.jit(lambda t2: jnp.sum(model.eval({"t_secondary": t2})))
+    assert np.isfinite(jax.grad(evaluate)(predicted + delay))
 
 
 @pytest.mark.parametrize('name,values', [

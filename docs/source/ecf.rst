@@ -1678,7 +1678,7 @@ Available fitting parameters are:
       - ``ecc`` and ``w`` - orbital eccentricity (unitless) and argument of periapsis (degrees)
 
         - OR, ``ecosw`` and ``esinw`` - the orbital eccentricity and argument of periapsis converted into a basis in which you can apply [0,1] uniform priors without biasing your results away from ``ecc ~ 0``.
-      - ``t_secondary`` - (optional) time of secondary eclipse
+      - ``t_secondary`` - (optional) time of secondary eclipse. If not provided, it is computed from ``t0``, ``per``, and the orbital eccentricity. With ``starry``, the transit remains at ``t0`` and each planet's emission (eclipse and phase variation) is shifted in time so that mid-eclipse occurs at ``t_secondary``; the eclipse duration still follows from the orbital parameters.
       - ``Rs`` - the host star's radius in units of solar radii.
 
          This parameter is recommended for batman_ecl and poet_ecl fits as it allows for a conversion of a/R* to physical units in order to account for light travel time.
