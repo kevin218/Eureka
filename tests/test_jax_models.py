@@ -1025,6 +1025,66 @@ def test_log_uniform_bounds_use_natural_log_units():
     np.testing.assert_allclose(distribution.high, 1.2)
 
 
+@pytest.mark.parametrize("prior,outside", [
+    ((1.0, "free", 0.8, 1.2, "U"), 1.3),
+    ((1.0, "free", np.log(0.8), np.log(1.2), "LU"), 1.3),
+    ((1.0, "free", 0.0, 0.1, "LN"), -0.5),
+    ((1.0, "free", 1.0, 0.05, "N"), -0.5),
+])
+def test_jax_lnprob_uses_fitted_prior_density(prior, outside):
+    """Check the JAX fit diagnostic against the NumPyro log density.
+
+    Parameters
+    ----------
+    prior : tuple
+        EPF entry for ``c0``; normal ``c0`` priors are truncated at zero.
+    outside : float
+        A ``c0`` value outside the prior support.
+    """
+    from eureka.S5_lightcurve_fitting.jax_fitters import numpyro_lnprob
+
+    model, time, flux, unc = composite()
+    model.parameters.c0 = prior
+    function = make_numpyro_composite_model(model, time, flux, unc)
+    lc = SimpleNamespace(time=time, flux=flux, unc=unc)
+    expected = log_density(function, (time, flux, unc), {}, {"c0": 1.01})[0]
+    assert numpyro_lnprob(function, lc, ["c0"], [1.01]) == pytest.approx(
+        float(expected))
+    assert numpyro_lnprob(function, lc, ["c0"], [outside]) == -np.inf
+
+
+def test_jaxopt_accepts_log_normal_prior(tmp_path):
+    """Check that a log-normal prior no longer breaks the jaxopt diagnostic.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for the fit log and fit products.
+    """
+    from eureka.lib.logedit import Logedit
+    from eureka.S5_lightcurve_fitting import jax_fitters, jax_lightcurve
+
+    model, time, flux, unc = composite()
+    model.parameters.c0 = 1.0, "free", 0.0, 0.1, "LN"
+    log = Logedit(str(tmp_path / "fit.log"))
+    lc = jax_lightcurve.LightCurve(
+        time, flux, 0, 1, log, [list(model.parameters.dict)],
+        model.parameters, ["c0"], unc=unc, nints=[11])
+    meta = SimpleNamespace(
+        old_fitparams=None, verbose=True, isplots_S5=0,
+        run_myfuncs=["polynomial"], lsq_method="BFGS", lsq_tol=1e-8,
+        lsq_maxiter=100, pixelsampling=False, nints=[11],
+        outputdir=str(tmp_path) + "/", eventlabel="synthetic", expand=1,
+        spec_hw=1, bg_hw=2, wave_low=np.array([1.0]),
+        wave_hi=np.array([2.0]), multwhite=False)
+    result = jax_fitters.jaxoptfitter(lc, model, meta, log)
+    np.testing.assert_allclose(result.fit_params[0], 1.01, atol=0.002)
+    log_text = (tmp_path / "fit.log").read_text()
+    for label in ("Starting lnprob", "Ending lnprob"):
+        value = log_text.split(f"{label}: ")[1].split()[0]
+        assert np.isfinite(float(value))
+
+
 @pytest.mark.parametrize("gp", [False, True])
 def test_numpy_and_numpyro_likelihood_agree_with_missing_data(gp):
     from eureka.S5_lightcurve_fitting.likelihood import ln_like

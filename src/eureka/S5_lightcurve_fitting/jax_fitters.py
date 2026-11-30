@@ -11,6 +11,7 @@ try:
     import numpyro
     import numpyro_ext
     from numpyro.infer import MCMC, NUTS
+    from numpyro.infer.util import log_density
 
     from .jax_models.JaxModel import build_scatter_array_jax
 except ModuleNotFoundError:
@@ -21,7 +22,39 @@ from ..lib.split_channels import get_trim
 from . import plots_s5 as plots
 from .fitters import group_variables, load_old_fitparams, save_fit
 from .jax_models.JaxModel import make_numpyro_composite_model
-from .likelihood import computeRedChiSq, lnprob
+from .likelihood import computeRedChiSq
+
+
+def numpyro_lnprob(numpyro_model, lc, freenames, values):
+    """Evaluate the fitted NumPyro log posterior density.
+
+    Parameters
+    ----------
+    numpyro_model : callable
+        Model returned by ``make_numpyro_composite_model``.
+    lc : eureka.S5_lightcurve_fitting.lightcurve.LightCurve
+        The lightcurve data object.
+    freenames : iterable
+        The names of the fitted parameters.
+    values : array-like
+        The fitted parameter values, ordered as ``freenames``.
+
+    Returns
+    -------
+    float
+        The unnormalized log posterior density, or ``-np.inf`` when a value
+        lies outside its prior support or the density is not finite.
+    """
+    params = dict(zip(freenames, values))
+    density, trace = log_density(
+        numpyro_model, (lc.time, lc.flux, lc.unc), {}, params)
+    # NumPyro does not apply support constraints when scoring fixed values.
+    for site in trace.values():
+        if (site['type'] == 'sample' and not site['is_observed'] and
+                not np.all(np.asarray(site['fn'].support(site['value'])))):
+            return -np.inf
+    density = float(density)
+    return density if np.isfinite(density) else -np.inf
 
 
 def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
@@ -57,7 +90,7 @@ def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
     """
     # Group the different variable types
     freenames = lc.freenames
-    freepars, prior1, prior2, priortype, indep_vars = group_variables(model)
+    freepars, _, _, _, indep_vars = group_variables(model)
     if meta.old_fitparams is not None:
         freepars = load_old_fitparams(lc, meta, log, freenames, 'jaxopt')
 
@@ -66,9 +99,11 @@ def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
     # Set the model parameters to their starting values
     model.update(freepars)
 
-    start_lnprob = lnprob(
-        freepars, lc, model, prior1, prior2, priortype, freenames,
-    )
+    # Build a functional numpyro model from the composite model
+    numpyro_model = make_numpyro_composite_model(
+        model, lc.time, lc.flux, lc.unc)
+
+    start_lnprob = numpyro_lnprob(numpyro_model, lc, freenames, freepars)
     log.writelog(
         f'Starting lnprob: {start_lnprob}',
         mute=(not meta.verbose),
@@ -105,10 +140,6 @@ def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
             lc, model, meta,
             fitter=calling_function + 'StartingPoint',
         )
-
-    # Build a functional numpyro model from the composite model
-    numpyro_model = make_numpyro_composite_model(
-        model, lc.time, lc.flux, lc.unc)
 
     # Add some extra fitting controls
     optimizer = numpyro_ext.optim.JAXOptMinimize(
@@ -160,9 +191,7 @@ def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
     # Save the fit ASAP
     save_fit(meta, lc, model, calling_function, t_results, freenames)
 
-    end_lnprob = lnprob(
-        fit_params, lc, model, prior1, prior2, priortype, freenames,
-    )
+    end_lnprob = numpyro_lnprob(numpyro_model, lc, freenames, fit_params)
     log.writelog(
         f'Ending lnprob: {end_lnprob}',
         mute=(not meta.verbose),
@@ -287,7 +316,7 @@ def nutsfitter(lc, model, meta, log, **kwargs):
     """
     # Group the different variable types
     freenames = lc.freenames
-    freepars, prior1, prior2, priortype, indep_vars = group_variables(model)
+    freepars, _, _, _, indep_vars = group_variables(model)
     if meta.old_fitparams is not None:
         freepars = load_old_fitparams(lc, meta, log, freenames, 'jaxopt')
     ndim = len(freenames)
@@ -310,9 +339,11 @@ def nutsfitter(lc, model, meta, log, **kwargs):
 
     start = {name: val for name, val in zip(freenames, freepars)}
 
-    start_lnprob = lnprob(
-        freepars, lc, model, prior1, prior2, priortype, freenames,
-    )
+    # Build a functional numpyro model from the composite model
+    numpyro_model = make_numpyro_composite_model(
+        model, lc.time, lc.flux, lc.unc)
+
+    start_lnprob = numpyro_lnprob(numpyro_model, lc, freenames, freepars)
     log.writelog(
         f'Starting lnprob: {start_lnprob}',
         mute=(not meta.verbose),
@@ -348,10 +379,6 @@ def nutsfitter(lc, model, meta, log, **kwargs):
         chain_method = 'parallel'
     else:
         chain_method = 'sequential'
-
-    # Build a functional numpyro model from the composite model
-    numpyro_model = make_numpyro_composite_model(
-        model, lc.time, lc.flux, lc.unc)
 
     kernel = NUTS(
         numpyro_model,
@@ -442,9 +469,7 @@ def nutsfitter(lc, model, meta, log, **kwargs):
     # Save the fit ASAP so plotting errors don't make you lose everything
     save_fit(meta, lc, model, 'nuts', t_results, freenames, samples)
 
-    end_lnprob = lnprob(
-        fit_params, lc, model, prior1, prior2, priortype, freenames,
-    )
+    end_lnprob = numpyro_lnprob(numpyro_model, lc, freenames, fit_params)
     log.writelog(
         f'Ending lnprob: {end_lnprob}',
         mute=(not meta.verbose),
