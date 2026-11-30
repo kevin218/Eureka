@@ -425,6 +425,16 @@ def test_fleck_unit_contrast_matches_unspotted_transit(nspots):
 @pytest.mark.parametrize('from_stage4', [False, True])
 def test_fleck_loads_and_recenters_observation_coefficients(
         tmp_path, from_stage4):
+    """Check the Fleck EPF values and normal prior means for two channels.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for the spot-contrast file.
+    from_stage4 : bool
+        Whether to supply the limb-darkening coefficients in Stage 4 format
+        or as the array read from a custom coefficient file.
+    """
     contrasts = tmp_path / 'spot_contrasts.txt'
     np.savetxt(contrasts, [0.3, 0.4])
     limb_darkening = np.array([[0.42, 0.28], [0.31, 0.11]])
@@ -499,6 +509,18 @@ def test_starry_zero_flux_is_differentiable_and_maps_affect_lightcurve():
     ('QuasiLambertianPhaseCurve', {'quasi_gamma': 3.}),
 ])
 def test_astrophysical_phase_only_without_eclipse_depth(name, values):
+    """Check the compiled phase-only model against the legacy normalization.
+
+    An omitted eclipse depth preserves the phase signal. An explicit zero
+    suppresses the planet's contribution.
+
+    Parameters
+    ----------
+    name : str
+        Name of the JAX phase-curve component to evaluate.
+    values : dict
+        Phase-curve parameters that produce a nonconstant signal.
+    """
     pars = orbit(fp=None, **values)
     cfg = config(pars, time=np.linspace(0., 1., 11))
     component = getattr(jm, name)(**cfg)
@@ -621,6 +643,15 @@ def test_fitters_save_and_reuse_model(tmp_path, fitter, gp):
 
 
 def test_jaxopt_does_not_save_after_reaching_iteration_limit(tmp_path):
+    """Check that an iteration-limit failure preserves the initial fit state.
+
+    The optimizer should raise an error and leave the fit products unwritten.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for the fit log and any attempted fit products.
+    """
     from eureka.lib.logedit import Logedit
     from eureka.S5_lightcurve_fitting import jax_fitters
 

@@ -149,7 +149,16 @@ class CentroidModel(JaxModel):
         return jnp.array(index_matrix)
 
     def valid_covariates(self):
-        """Identify exposures with a finite centroid measurement."""
+        """Identify exposures with a finite centroid measurement.
+
+        Returns
+        -------
+        ndarray of bool
+            One flag per exposure in the stored centroid series, in
+            observation order. A flag is false for masked or non-finite
+            measurements. For joint white-light fits the series contains the
+            concatenated channel exposures.
+        """
         return np.isfinite(self.centroid)
 
     def eval(
@@ -168,8 +177,8 @@ class CentroidModel(JaxModel):
         channel : int; optional
             If specified, evaluates only for a given channel.
         **kwargs : dict
-            May override `centroid` or `nints`. Set `finite_covariates` when
-            the likelihood excludes missing covariates separately.
+            May override ``centroid`` or ``nints``. Set ``finite_covariates``
+            when the likelihood excludes missing covariates separately.
 
         Returns
         -------

@@ -162,6 +162,20 @@ def test_hmc_potential_compiles_with_accurate_gradients(gp, masked):
 @pytest.mark.parametrize('gp', [False, True])
 @pytest.mark.parametrize('covariate', ['centroid', 'common_mode'])
 def test_hmc_excludes_missing_systematics_covariates(tmp_path, gp, covariate):
+    """Check finite HMC gradients and exclusion of the affected exposure.
+
+    The compiled potential should be insensitive to the measured flux at
+    an exposure whose required covariate is missing.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for the common-mode ECSV fixture.
+    gp : bool
+        Whether to include a Gaussian process in the likelihood.
+    covariate : str
+        Systematics model to exercise, ``'centroid'`` or ``'common_mode'``.
+    """
     model, time, flux, unc = composite(gp=gp)
     values = np.linspace(-0.2, 0.2, len(time))
     missing = len(time) // 2
@@ -205,6 +219,17 @@ def test_hmc_excludes_missing_systematics_covariates(tmp_path, gp, covariate):
 
 @pytest.mark.parametrize('multwhite', [False, True])
 def test_hst_ramp_keeps_original_origin_for_clipped_exposures(multwhite):
+    """Check that clipping the first exposure preserves the HST ramp phase.
+
+    Compare the ramp at the retained times with the original model and
+    check the compiled NumPyro likelihood against its analytic value.
+
+    Parameters
+    ----------
+    multwhite : bool
+        Whether to test concatenated white-light channels with separate
+        time origins or a single time series.
+    """
     time = np.linspace(100., 100.1, 11)
     nints = [len(time)]
     if multwhite:

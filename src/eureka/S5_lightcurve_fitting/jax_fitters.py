@@ -26,7 +26,7 @@ from .likelihood import computeRedChiSq, lnprob
 
 def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
                  **kwargs):
-    """Perform sampling using numpyro_ext.optim.optimize.
+    """Optimize the posterior using ``numpyro_ext.optim.optimize``.
 
     Parameters
     ----------
@@ -48,6 +48,12 @@ def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
     -------
     best_model: eureka.S5_lightcurve_fitting.jax_models.CompositeJaxModel
         The composite model after fitting
+
+    Raises
+    ------
+    RuntimeError
+        If the optimizer returns no status, fails to converge, or returns
+        a non-finite objective or parameter value.
     """
     # Group the different variable types
     freenames = lc.freenames

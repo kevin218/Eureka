@@ -10,7 +10,36 @@ from .JaxModel import JaxModel
 def evaluate_common_mode_jax(time, cm_flux, nints, multwhite,
                              fitted_channels, param_dict,
                              finite_covariates=False):
-    """Evaluate a quadratic decorrelation against a fixed time series."""
+    """Evaluate a quadratic decorrelation against a fixed time series.
+
+    Parameters
+    ----------
+    time : array-like
+        Exposure times on a shared time axis or concatenated by channel for
+        a joint white-light fit.
+    cm_flux : array-like
+        Mean-subtracted common-mode measurements aligned with ``time``.
+    nints : sequence of int
+        Number of exposures per channel, used to split concatenated series.
+    multwhite : bool
+        Whether the fit uses concatenated white-light time series.
+    fitted_channels : sequence of int
+        Channel indices to evaluate, in output order.
+    param_dict : dict
+        Linear and quadratic coefficients keyed by ``cm1`` and ``cm2``,
+        with optional channel-specific suffixes.
+    finite_covariates : bool, optional
+        Use a factor of one where the common-mode measurement is missing.
+        Enable this when the caller excludes invalid exposures separately
+        and supplies finite times for evaluation. By default, invalid times
+        and measurements yield NaN factors.
+
+    Returns
+    -------
+    jax.Array
+        Multiplicative decorrelation factors concatenated in fitted channel
+        order.
+    """
     pieces = []
     for chan in fitted_channels:
         x = split([cm_flux], nints, chan)[0] if multwhite else cm_flux
@@ -47,7 +76,16 @@ class CommonModeModel(JaxModel):
         self.cm_flux = np.ma.filled(common - common.mean(), np.nan)
 
     def valid_covariates(self):
-        """Identify exposures with a finite common-mode measurement."""
+        """Identify exposures with a finite common-mode measurement.
+
+        Returns
+        -------
+        ndarray of bool
+            One flag per exposure in the stored common-mode series, in
+            observation order. A flag is false for masked or non-finite
+            measurements. For joint white-light fits the series contains the
+            concatenated channel exposures.
+        """
         return np.isfinite(self.cm_flux)
 
     def eval(self, channel=None, param_dict=None, **kwargs):

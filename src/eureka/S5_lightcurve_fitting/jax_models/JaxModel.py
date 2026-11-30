@@ -490,7 +490,27 @@ def evaluate_composite_gp(
 
 
 def valid_systematics_covariates(components, nchannel_fitted, multwhite):
-    """Return a per-observation mask for fixed systematics inputs."""
+    """Identify observations with all required systematics covariates.
+
+    Parameters
+    ----------
+    components : iterable of Model
+        Model components. A component's ``valid_covariates()`` method, when
+        present, supplies a boolean mask on the observation time axis.
+    nchannel_fitted : int
+        Number of fitted channels. For fits with a common time axis, repeat
+        the combined mask once per channel to match the flattened flux array.
+    multwhite : bool
+        Whether the supplied masks already concatenate the separate time
+        series of a joint white-light fit.
+
+    Returns
+    -------
+    ndarray of bool or bool
+        Mask on the flattened observation axis. A value is true if every
+        required covariate is finite. Returns scalar ``True`` if no
+        component supplies a covariate mask.
+    """
     masks = [component.valid_covariates() for component in components
              if hasattr(component, 'valid_covariates')]
     if not masks:

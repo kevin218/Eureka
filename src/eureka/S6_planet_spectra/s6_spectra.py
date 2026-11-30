@@ -26,7 +26,7 @@ from ..version import version
 from . import plots_s6 as plots
 from .s6_meta import S6MetaClass
 
-POSTERIOR_FITTERS = ('dynamicdynesty', 'dynesty', 'emcee', 'nuts')
+POSTERIOR_SAMPLERS = ('dynamicdynesty', 'dynesty', 'emcee', 'nuts')
 
 
 def plot_spectra(eventlabel, ecf_path=None, s5_meta=None, input_meta=None):
@@ -416,7 +416,29 @@ def plot_spectra(eventlabel, ecf_path=None, s5_meta=None, input_meta=None):
 
 
 def _select_s5_fitter(meta, fit_methods):
-    """Resolve the fitter used for Stage 6 products."""
+    """Select the Stage 5 result files to use in Stage 6.
+
+    Parameters
+    ----------
+    meta : S6MetaClass
+        Stage 6 metadata. When ``dynesty`` is requested,
+        ``meta.run_dynamic`` selects between its dynamic and static output.
+    fit_methods : str or iterable of str
+        Stage 5 method names. A string may use the comma-separated ECF
+        syntax with optional brackets and quotes.
+
+    Returns
+    -------
+    str
+        Method label used in Stage 5 filenames. Precedence is dynesty
+        (including dynamic dynesty), emcee, lsq, nuts, jaxopt, and exoplanet,
+        regardless of the order in ``fit_methods``.
+
+    Raises
+    ------
+    ValueError
+        If no method in ``fit_methods`` is recognized.
+    """
     if isinstance(fit_methods, str):
         fit_methods = fit_methods.strip().strip('[]').split(',')
     methods = {name.strip().strip("'\"") for name in fit_methods}
@@ -473,7 +495,7 @@ def parse_s5_saves(meta, log, fit_methods, channel_key='shared'):
     medians = []
     errs = []
 
-    if fitter in POSTERIOR_FITTERS:
+    if fitter in POSTERIOR_SAMPLERS:
         fname = f'S5_{fitter}_fitparams_{channel_key}.csv'
         fitted_values = pd.read_csv(meta.inputdir+fname, escapechar='#',
                                     skipinitialspace=True)
@@ -754,7 +776,7 @@ def load_s5_saves(meta, log, fit_methods, n_samples=1):
     fitter = _select_s5_fitter(meta, fit_methods)
     meta.fitter = fitter
 
-    if fitter in POSTERIOR_FITTERS:
+    if fitter in POSTERIOR_SAMPLERS:
         if meta.sharedp:
             niter = 1
         else:
@@ -826,7 +848,7 @@ def _iter_harmonica_parameters(meta):
                  for channel in range(meta.nspecchan)]
 
     for key, channels in files:
-        if meta.fitter in POSTERIOR_FITTERS:
+        if meta.fitter in POSTERIOR_SAMPLERS:
             path = os.path.join(meta.inputdir,
                                 f'S5_{meta.fitter}_samples_{key}.h5')
             dataset = xrio.readXR(path, verbose=False)
@@ -977,7 +999,7 @@ def compute_strings(meta, log, fit_methods, limb):
                                             axis=0)
         sm_mean = np.mean(sm_50)
         medians[channel] = sm_mean
-        if meta.fitter in POSTERIOR_FITTERS:
+        if meta.fitter in POSTERIOR_SAMPLERS:
             errors[:, channel] = [np.mean(sm_84)-sm_mean,
                                   sm_mean-np.mean(sm_16)]
 
@@ -1052,7 +1074,7 @@ def compute_offset(meta, log, fit_methods):
 
     # Convert the lists to an array
     meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_FITTERS:
+    if meta.fitter not in POSTERIOR_SAMPLERS:
         meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
     else:
         meta.spectrum_err = np.array(meta.spectrum_err).T
@@ -1131,7 +1153,7 @@ def compute_amp(meta, log, fit_methods):
 
     # Convert the lists to an array
     meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_FITTERS:
+    if meta.fitter not in POSTERIOR_SAMPLERS:
         meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
     else:
         meta.spectrum_err = np.array(meta.spectrum_err).T
@@ -1196,7 +1218,7 @@ def compute_pc_offset_poet(meta, log, fit_methods):
 
     # Convert the lists to an array
     meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_FITTERS:
+    if meta.fitter not in POSTERIOR_SAMPLERS:
         meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
     else:
         meta.spectrum_err = np.array(meta.spectrum_err).T
@@ -1282,7 +1304,7 @@ def compute_pc_offset(meta, log, fit_methods):
 
     # Convert the lists to an array
     meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_FITTERS:
+    if meta.fitter not in POSTERIOR_SAMPLERS:
         meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
     else:
         meta.spectrum_err = np.array(meta.spectrum_err).T
@@ -1361,7 +1383,7 @@ def compute_pc_amp_poet(meta, log, fit_methods):
 
     # Convert the lists to an array
     meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_FITTERS:
+    if meta.fitter not in POSTERIOR_SAMPLERS:
         meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
     else:
         meta.spectrum_err = np.array(meta.spectrum_err).T
@@ -1460,7 +1482,7 @@ def compute_pc_amp(meta, log, fit_methods):
 
     # Convert the lists to an array
     meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_FITTERS:
+    if meta.fitter not in POSTERIOR_SAMPLERS:
         meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
     else:
         meta.spectrum_err = np.array(meta.spectrum_err).T
@@ -1507,7 +1529,7 @@ def compute_fp(meta, log, fit_methods):
         flux[2] = flux[0]-flux[2]
         meta.spectrum_median.append(flux[0])
         meta.spectrum_err.append(flux[1:])
-        if meta.fitter in POSTERIOR_FITTERS:
+        if meta.fitter in POSTERIOR_SAMPLERS:
             if (flux[0] - 3*flux[2]) < 0:
                 meta.upper_limits_ind.append(i)
             # Use the one-sided 99.7th percentile for the upper limit.
@@ -1522,7 +1544,7 @@ def compute_fp(meta, log, fit_methods):
 
     # Convert the lists to an array
     meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_FITTERS:
+    if meta.fitter not in POSTERIOR_SAMPLERS:
         meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
     else:
         meta.spectrum_err = np.array(meta.spectrum_err).T
@@ -1597,7 +1619,7 @@ def compute_fn(meta, log, fit_methods):
         flux[2] = flux[0]-flux[2]
         meta.spectrum_median.append(flux[0])
         meta.spectrum_err.append(flux[1:])
-        if meta.fitter in POSTERIOR_FITTERS:
+        if meta.fitter in POSTERIOR_SAMPLERS:
             if meta.force_positivity and (flux[0] - 3*flux[2]) < 0:
                 meta.upper_limits_ind.append(i)
             # Use the one-sided 99.7th percentile for the upper limit.
@@ -1612,7 +1634,7 @@ def compute_fn(meta, log, fit_methods):
 
     # Convert the lists to an array
     meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_FITTERS:
+    if meta.fitter not in POSTERIOR_SAMPLERS:
         meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
     else:
         meta.spectrum_err = np.array(meta.spectrum_err).T
@@ -1695,7 +1717,7 @@ def compute_fn_poet(meta, log, fit_methods):
         flux[2] = flux[0]-flux[2]
         meta.spectrum_median.append(flux[0])
         meta.spectrum_err.append(flux[1:])
-        if meta.fitter in POSTERIOR_FITTERS:
+        if meta.fitter in POSTERIOR_SAMPLERS:
             if meta.force_positivity and (flux[0] - 3*flux[2]) < 0:
                 meta.upper_limits_ind.append(i)
             # Use the one-sided 99.7th percentile for the upper limit.
@@ -1710,7 +1732,7 @@ def compute_fn_poet(meta, log, fit_methods):
 
     # Convert the lists to an array
     meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_FITTERS:
+    if meta.fitter not in POSTERIOR_SAMPLERS:
         meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
     else:
         meta.spectrum_err = np.array(meta.spectrum_err).T
