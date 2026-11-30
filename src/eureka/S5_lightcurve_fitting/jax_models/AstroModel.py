@@ -1,3 +1,4 @@
+import inspect
 import re
 from typing import Any, Dict, List, Optional
 
@@ -6,6 +7,7 @@ from jax.typing import ArrayLike
 from jaxoplanet.core.kepler import kepler
 
 from ...lib.split_channels import split
+from ..limb_darkening_fit import ld_profile
 # Importing these here to give access to other differentiable models
 from ..models.AstroModel import get_ecl_midpt, true_anomaly  # NOQA: F401, E501
 from .JaxModel import JaxModel
@@ -261,10 +263,15 @@ def compute_astroparams(
         astro["u2"] = jnp.sqrt(q1) * (1. - 2. * q2)
         astro["u"] = jnp.array([astro["u1"], astro["u2"]])
     else:
-        # Remove None limb-darkening coefficients and pack into array
+        # Only the coefficients used by the declared law are active; EPFs
+        # often retain u1/u2 for laws such as uniform or linear.
+        ld_law = param_dict.get("limb_dark", "uniform")
+        ncoeffs = len(inspect.signature(ld_profile(ld_law)).parameters) - 1
+        for i in range(ncoeffs + 1, 5):
+            astro[f"u{i}"] = None
         u_coeffs = [
             astro.get(f"u{i}")
-            for i in range(1, 5)
+            for i in range(1, ncoeffs + 1)
             if astro.get(f"u{i}") is not None
         ]
         astro["u"] = jnp.array(u_coeffs)

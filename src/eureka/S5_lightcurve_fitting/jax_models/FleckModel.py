@@ -287,10 +287,15 @@ class FleckTransitModel(JaxModel):
         self.name = 'fleck transit'
         self.modeltype = 'physical'
 
-        if ld_from_S4 or ld_from_file:
-            configure_limb_darkening(
-                self, ld_from_S4=ld_from_S4, ld_from_file=ld_from_file,
-                ld_coeffs=ld_coeffs, log=log)
+        ld_name = self.parameters.limb_dark.value
+        if ld_name not in ['uniform', 'linear', 'quadratic', 'kipping2013']:
+            raise ValueError(
+                f"Unsupported limb darkening model '{ld_name}' for "
+                "FleckTransitModel. limb_dark must be one of uniform, "
+                "linear, quadratic, or kipping2013.")
+        configure_limb_darkening(
+            self, ld_from_S4=ld_from_S4, ld_from_file=ld_from_file,
+            ld_coeffs=ld_coeffs, log=log)
         self.spotcon_file = spotcon_file
         if self.spotcon_file:
             load_spot_contrasts(self, self.spotcon_file, log=log)

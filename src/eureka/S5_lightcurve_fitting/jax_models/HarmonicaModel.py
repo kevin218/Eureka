@@ -79,6 +79,10 @@ def evaluate_harmonica_transit_model_jax(
             # highest-order terms we actually want to use.
             ab = jnp.asarray(astro['ab'])[:max_fourier_term]
 
+            # Inactive coefficients are None for lower-order laws.
+            u1, u2, u3, u4 = [
+                0. if astro[f'u{i}'] is None else astro[f'u{i}']
+                for i in range(1, 5)]
             if limb_dark_name in [
                 'uniform',
                 'linear',
@@ -93,11 +97,11 @@ def evaluate_harmonica_transit_model_jax(
                     inc=astro['inc_rad'],
                     ecc=astro['ecc'],
                     omega=astro['w_rad'],
-                    u1=astro['u1'],
-                    u2=astro['u2'],
+                    u1=u1,
+                    u2=u2,
                     r=ab,
                 )
-            elif limb_dark_name == 'nonlinear':
+            elif limb_dark_name in ['4-parameter', 'nonlinear']:
                 lc_planet = harmonica.harmonica_transit_nonlinear_ld(
                     time_chan,
                     t0=astro['t0'],
@@ -106,10 +110,10 @@ def evaluate_harmonica_transit_model_jax(
                     inc=astro['inc_rad'],
                     ecc=astro['ecc'],
                     omega=astro['w_rad'],
-                    u1=astro['u1'],
-                    u2=astro['u2'],
-                    u3=astro['u3'],
-                    u4=astro['u4'],
+                    u1=u1,
+                    u2=u2,
+                    u3=u3,
+                    u4=u4,
                     r=ab,
                 )
             else:
@@ -156,6 +160,12 @@ class HarmonicaTransitModel(JaxModel):
         self.modeltype = 'physical'
 
         ld_name = self.parameters.limb_dark.value
+        if ld_name not in ['uniform', 'linear', 'quadratic', 'kipping2013',
+                           '4-parameter']:
+            raise ValueError(
+                f"Unsupported limb darkening model '{ld_name}' for "
+                "HarmonicaTransitModel. limb_dark must be one of uniform, "
+                "linear, quadratic, kipping2013, or 4-parameter.")
         configure_limb_darkening(
             self, ld_from_S4=ld_from_S4, ld_from_file=ld_from_file,
             ld_coeffs=ld_coeffs, log=log)
