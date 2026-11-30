@@ -106,6 +106,37 @@ def ld_profile(name='quadratic', latex=False, use_gen_ld='batman'):
                         f"'{use_gen_ld}'. Try {names}")
 
 
+def configure_limb_darkening(model, *, ld_from_S4=None, ld_from_file=None,
+                             ld_coeffs=None, log=None):
+    """Apply Stage 4 or file coefficients to the model's EPF parameters."""
+    model.ld_from_S4 = ld_from_S4
+    model.ld_from_file = ld_from_file
+    profile = ld_profile(model.parameters.limb_dark.value,
+                         use_gen_ld=ld_from_S4)
+    ncoeffs = len(inspect.signature(profile).parameters) - 1
+    model.coeffs = [f'u{index + 1}' for index in range(ncoeffs)]
+    if not (ld_from_S4 or ld_from_file):
+        return
+
+    model.ld_array = ld_coeffs
+    values = ld_coeffs[ncoeffs - 1] if ld_from_S4 else ld_coeffs
+    if log is not None:
+        log.writelog('Using the following limb-darkening values:')
+    for position, chan in enumerate(model.fitted_channels):
+        for index, name in enumerate(model.coeffs):
+            if name not in model.paramtitles:
+                continue
+            key = model.longparamlist[position][model.paramtitles.index(name)]
+            value = values[chan][index]
+            if log is not None:
+                log.writelog(f'{key}: {value}')
+            entry = model.parameters.dict[key]
+            entry[0] = value
+            if entry[-1] == 'N' and model.recenter_ld_prior:
+                entry[-3] = value
+            setattr(model.parameters, key, entry)
+
+
 def uniform(m):
     """Uniform limb darkening.
 
