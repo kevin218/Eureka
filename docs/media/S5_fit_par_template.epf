@@ -88,8 +88,8 @@ u2          0.2             'free'          0           1           U
 # ------------------
 # ** Star Spot parameters **
 # Each spot needs rad, lat, lon. See docs for details!
-# For fleck: can only have one spot contrast (spotcon), spotnpts is the number of temporal points to evaluate at (~200-500)
-# For starry: assign one spotcon per spot (spotcon, spotcon1, etc), spotnpts is the ydeg of the star map (~30)
+# For fleck: can only have one spot contrast (spotcon)
+# For starry: assign one spotcon per spot (spotcon, spotcon1, etc); spotnpts is the number of points used to project each spot onto the ydeg star map (default 300)
 # ------------------
 # spotstari    90       'fixed'
 # spotrot      100      'fixed'

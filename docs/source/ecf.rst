@@ -1266,6 +1266,12 @@ Stage 5
 .. include:: ../media/S5_template.ecf
    :literal:
 
+To use the JAX-based ``jaxopt`` and ``nuts`` fitters, start from the following template and its companion
+fit parameter file (``demos/JWST/S5_jax_template.ecf`` and ``demos/JWST/S5_fit_par_jax_template.epf``):
+
+.. include:: ../media/S5_jax_template.ecf
+   :literal:
+
 ncpu
 ''''
 Integer. Sets the number of CPUs to use for multiprocessing Stage 5 fitting.
@@ -1298,17 +1304,20 @@ If True, more details will be printed about steps.
 fit_method
 ''''''''''
 Fitting routines to run for Stage 5 lightcurve fitting.
-For standard numpy functions, this can be one or more of the following: [lsq, emcee, dynesty].
-For theano-based differentiable functions, this can be one or more of the following: [exoplanet, nuts] where exoplanet uses a gradient based optimization method and nuts uses the No U-Turn Sampling method implemented in PyMC3.
+This can be one or more of the following: [lsq, emcee, dynesty, jaxopt, nuts].
+``lsq``, ``emcee``, and ``dynesty`` are derivative-free and work with all of the models listed under ``run_myfuncs``.
+``jaxopt`` uses gradient-based optimization (via ``numpyro_ext`` and ``jaxopt``) and ``nuts`` uses NumPyro's No U-Turn Sampler; both require every model to be JAX-compatible.
+The PyMC3-based ``exoplanet`` fitter is no longer supported.
 
 run_myfuncs
 '''''''''''
 Determines the astrophysical and systematics models used in the Stage 5 fitting.
-For standard numpy functions, this can be one or more (separated by commas) of the following:
-[batman_tr, batman_ecl, harmonica_tr, catwoman_tr, fleck_tr, poet_tr, poet_ecl, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth, lorentzian, damped_osc, common_mode, GP].
-For theano-based differentiable functions, this can be one or more of the following:
-[starry, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth],
-where starry replaces both the batman_tr and batman_ecl models and offers a more complicated phase variation model than sinusoid_pc that accounts for eclipse mapping signals.
+With the ``lsq``, ``emcee``, and ``dynesty`` fitters, this can be one or more (separated by commas) of the following:
+[batman_tr, batman_ecl, jaxoplanet, harmonica_tr, catwoman_tr, fleck_tr, starry, poet_tr, poet_ecl, poet_pc, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth, lorentzian, damped_osc, common_mode, GP].
+With the ``jaxopt`` and ``nuts`` fitters, this can be one or more of the following JAX-compatible models:
+[jaxoplanet, starry, harmonica_tr, fleck_tr, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth, lorentzian, damped_osc, common_mode, GP],
+where ``jaxoplanet`` is a transit model and ``starry`` replaces both the transit and eclipse models and offers a more complicated phase variation model than sinusoid_pc that accounts for eclipse mapping signals.
+The ``batman_tr``, ``batman_ecl``, ``catwoman_tr``, ``poet_tr``, ``poet_ecl``, and ``poet_pc`` models cannot be used with ``jaxopt`` or ``nuts``.
 The POET transit and eclipse models assume a symmetric transit shape and, thus, are best-suited for planets with small eccentricities (e < 0.2).  POET has a fast implementation of the 4-parameter limb darkening model that is valid for small planets (Rp/Rs < 0.1).
 
 compute_ltt
@@ -1754,7 +1763,7 @@ Available fitting parameters are:
       - ``spotlon#`` - The spot longitude in degrees. 0 is the center of the star (at time=0 if you have set the ``spotrot`` parameter). Replace the # with the spot number (starting with nothing (just ``spotlon``) for spot #0, and then ``spotlon1`` for the next spot)
 
       Starry specific parameters:
-      - ``spotnpts`` - The degree of spherical harmonics on the star (ydeg). ~30 is needed to appropriately model the spot.
+      - ``spotnpts`` - The number of points used to project each spot onto the star map (default 300). The degree of the star map is set by ``ydeg`` in the ECF; ~30 is needed to appropriately model a spot.
 
    - Systematics Parameters. Depends on the model specified in the Stage 5 ECF.
       - ``c0--c9`` - Coefficients for 0th to 9th order polynomials.
@@ -1825,6 +1834,11 @@ Here's an example fit parameter file:
 
 
 .. include:: ../media/S5_fit_par_template.epf
+   :literal:
+
+And here's the companion fit parameter file for the JAX template:
+
+.. include:: ../media/S5_fit_par_jax_template.epf
    :literal:
 
 
