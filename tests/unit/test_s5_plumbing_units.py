@@ -519,6 +519,21 @@ def test_save_fit_writes_fitparams_and_stage5_table(monkeypatch, tmp_path):
 @pytest.mark.parametrize('shared', [False, True])
 @pytest.mark.parametrize('fitter', ['jaxopt', 'exoplanet'])
 def test_stage6_reads_saved_point_estimates(tmp_path, shared, fitter):
+    """Round-trip Stage 5 point estimates through Stage 6 spectrum loaders.
+
+    Check the direct parameter and dayside-flux products, including the
+    absence of posterior uncertainties and upper limits.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for the Stage 5 files.
+    shared : bool
+        Whether the channels are stored in one shared fit or in separate files.
+    fitter : str
+        Name used in the saved result filenames, ``'jaxopt'`` or
+        ``'exoplanet'``.
+    """
     directory = str(tmp_path) + '/'
     time = np.arange(3.)
     expected = np.array([-0.01, 0.02])
