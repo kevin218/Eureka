@@ -16,6 +16,8 @@ def compute_astroparams(
     channel: int = 0,
     pid: int = 0,
     require_radius: bool = True,
+    *,
+    default_fp: float = 0.,
 ) -> Dict[str, Any]:
     """Compute derived astrophysical parameters for a planet and channel.
 
@@ -31,6 +33,8 @@ def compute_astroparams(
         Planet ID index to select planet-specific parameters. Defaults to 0.
     require_radius : bool; optional
         Require a radius for transit models. Phase-only models set False.
+    default_fp : float; optional
+        Flux scale to use when neither ``fp`` nor ``fpfs`` is specified.
 
     Returns
     -------
@@ -237,8 +241,7 @@ def compute_astroparams(
     elif astro.get("fp") is None and astro.get("fpfs") is not None:
         astro["fp"] = astro["fpfs"]
     elif astro.get("fp") is None and astro.get("fpfs") is None:
-        # Default to zero planet flux
-        astro["fp"] = astro["fpfs"] = 0.
+        astro["fp"] = astro["fpfs"] = default_fp
 
     # Stellar radius
     astro["Rs"] = get_param("Rs")
@@ -408,9 +411,10 @@ def evaluate_astrophysical_model_jax(
             if starry_model is not None and eclipses is not None:
                 planet_flux = eclipses[pid]
             elif len(phasevariation_models) > 0:
-                # Simple fp-only planet term if only phase-curve models exist
+                # A phase-only model uses unity if no flux scale is supplied.
                 planet_flux = compute_astroparams(
-                    param_dict, chan, pid, require_radius=False)['fp']
+                    param_dict, chan, pid, require_radius=False,
+                    default_fp=1.)['fp']
             else:
                 planet_flux = 0.
 

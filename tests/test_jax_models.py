@@ -494,6 +494,22 @@ def test_starry_zero_flux_is_differentiable_and_maps_affect_lightcurve():
     np.testing.assert_allclose(evaluate(0.002), sum(pieces))
 
 
+@pytest.mark.parametrize('name,values', [
+    ('SinusoidPhaseCurveModel', {'AmpCos1': 0.1}),
+    ('QuasiLambertianPhaseCurve', {'quasi_gamma': 3.}),
+])
+def test_astrophysical_phase_only_without_eclipse_depth(name, values):
+    pars = orbit(fp=None, **values)
+    cfg = config(pars, time=np.linspace(0., 1., 11))
+    component = getattr(jm, name)(**cfg)
+    model = jm.AstroModel([component], **cfg)
+    legacy = models.AstroModel([component], **cfg)
+    actual = jax.jit(model.eval)()
+    assert np.ptp(actual) > 0.
+    np.testing.assert_allclose(actual, legacy.eval())
+    np.testing.assert_allclose(model.eval(param_dict={'fp': 0.}), 1.)
+
+
 def test_astrophysical_phasecurve_two_planets():
     pars = orbit(
         fp_pl1=0.003,
