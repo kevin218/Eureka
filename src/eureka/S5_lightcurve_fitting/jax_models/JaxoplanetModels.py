@@ -1,4 +1,3 @@
-import inspect
 from typing import Any, Dict, List, Optional
 
 import jax.numpy as jnp
@@ -9,7 +8,7 @@ from jaxoplanet.light_curves import limb_dark_light_curve
 from jaxoplanet.orbits.keplerian import Body, Central, System
 
 from ...lib.split_channels import split
-from ..limb_darkening_fit import ld_profile
+from ..limb_darkening_fit import configure_limb_darkening
 from .AstroModel import compute_astroparams
 from .JaxModel import JaxModel
 
@@ -112,11 +111,20 @@ def evaluate_jaxoplanet_model_jax(
 class JaxoplanetModel(JaxModel):
     """Transit model wrapper for jaxoplanet."""
 
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(self, *, ld_from_S4=None, ld_from_file=None,
+                 ld_coeffs=None, log=None, **kwargs: Any) -> None:
         """Initialize the transit model.
 
         Parameters
         ----------
+        ld_from_S4 : str, optional
+            Source of coefficients calculated in Stage 4.
+        ld_from_file : str or os.PathLike, optional
+            Path identifying a custom coefficient file.
+        ld_coeffs : array-like, optional
+            Coefficients loaded from Stage 4 or the custom file.
+        log : Logedit, optional
+            Logger for model initialization.
         **kwargs : dict
             Additional parameters to pass to
             ``eureka.S5_lightcurve_fitting.models.Model.__init__()``.
@@ -126,8 +134,6 @@ class JaxoplanetModel(JaxModel):
         super().__init__(**kwargs)
         self.name = 'jaxoplanet transit'
         self.modeltype = 'physical'
-
-        log = kwargs.get('log')
 
         required = np.array(['Rs'])
         missing = np.array([name not in self.paramtitles for name in required])
@@ -145,39 +151,9 @@ class JaxoplanetModel(JaxModel):
         if ld_name not in ['uniform', 'linear', 'quadratic', 'kipping2013']:
             raise ValueError(f"Unsupported limb darkening model '{ld_name}'.")
 
-        self.ld_from_S4 = kwargs.get('ld_from_S4')
-        ld_func = ld_profile(ld_name, use_gen_ld=self.ld_from_S4)
-        len_params = len(inspect.signature(ld_func).parameters)
-        self.coeffs = [f'u{n}' for n in range(1, len_params)]
-
-        self.ld_from_file = kwargs.get('ld_from_file')
-
-        # Replace u parameters with generated limb-darkening values
-        if self.ld_from_S4 or self.ld_from_file:
-            log.writelog('Using the following limb-darkening values:')
-            self.ld_array = kwargs.get('ld_coeffs')
-            for c in range(self.nchannel_fitted):
-                chan = self.fitted_channels[c]
-                if self.ld_from_S4:
-                    ld_array = self.ld_array[len_params - 2]
-                else:
-                    ld_array = self.ld_array
-                for u in self.coeffs:
-                    index = np.where(np.array(self.paramtitles) == u)[0]
-                    if len(index) != 0:
-                        item = self.longparamlist[c][index[0]]
-                        param = int(item.split('_')[0][-1])
-                        ld_val = ld_array[chan][param - 1]
-                        log.writelog(f'{item}: {ld_val}')
-                        # Use the file value as the starting guess
-                        self.parameters.dict[item][0] = ld_val
-                        # In a normal prior, center at the file value
-                        if (self.parameters.dict[item][-1] == 'N'
-                                and self.recenter_ld_prior):
-                            self.parameters.dict[item][-3] = ld_val
-                        # Update the non-dictionary form as well
-                        setattr(self.parameters, item,
-                                self.parameters.dict[item])
+        configure_limb_darkening(
+            self, ld_from_S4=ld_from_S4, ld_from_file=ld_from_file,
+            ld_coeffs=ld_coeffs, log=log)
 
     def eval(
         self,

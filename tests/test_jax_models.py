@@ -404,14 +404,27 @@ def test_orbital_wrappers_jit_grad_and_astro_composition(name):
     )
 
 
-@pytest.mark.parametrize("nspots", [1, 2])
-def test_fleck_unit_contrast_matches_unspotted_transit(nspots):
-    """One spectral channel must retain its time axis and flux scale."""
-    spots = dict(spotrad=0.05, spotlat=20.0, spotlon=10.0, spotcon=1.0)
+@pytest.mark.parametrize("nspots", [0, 1, 2])
+@pytest.mark.parametrize("ecc,w", [(0., 90.), (0.05, 135.)])
+def test_fleck_unit_contrast_matches_unspotted_transit(nspots, ecc, w):
+    """One spectral channel must retain its time axis and flux scale.
+
+    Parameters
+    ----------
+    nspots : int
+        Number of spots with no contrast.
+    ecc : float
+        Orbital eccentricity of the planet.
+    w : float
+        Argument of periastron in degrees.
+    """
+    spots = {}
+    if nspots >= 1:
+        spots.update(spotrad=0.05, spotlat=20.0, spotlon=10.0, spotcon=1.0)
     if nspots == 2:
         spots.update(spotrad1=0.03, spotlat1=-30.0, spotlon1=45.0,
                      spotcon1=1.0)
-    pars = orbit(spotrot=1e12, spotstari=90.0, **spots)
+    pars = orbit(spotrot=1e12, spotstari=90.0, ecc=ecc, w=w, **spots)
     cfg = config(pars)
     model = jm.FleckTransitModel(**cfg)
     expected = models.BatmanTransitModel(**cfg).eval()
@@ -423,11 +436,8 @@ def test_fleck_unit_contrast_matches_unspotted_transit(nspots):
 
 
 @pytest.mark.parametrize('from_stage4', [False, True])
-@pytest.mark.parametrize('model_class',
-                         [jm.FleckTransitModel, models.FleckTransitModel],
-                         ids=['jax', 'legacy'])
 def test_fleck_loads_and_recenters_observation_coefficients(
-        tmp_path, from_stage4, model_class):
+        tmp_path, from_stage4):
     """Check the Fleck EPF values and normal prior means for two channels.
 
     Parameters
@@ -437,8 +447,6 @@ def test_fleck_loads_and_recenters_observation_coefficients(
     from_stage4 : bool
         Whether to supply the limb-darkening coefficients in Stage 4 format
         or as the array read from a custom coefficient file.
-    model_class : type
-        Fleck transit wrapper to exercise.
     """
     contrasts = tmp_path / 'spot_contrasts.txt'
     np.savetxt(contrasts, [0.3, 0.4])
@@ -450,7 +458,8 @@ def test_fleck_loads_and_recenters_observation_coefficients(
     for name in ['u1', 'u2', 'spotcon']:
         setattr(pars, f'{name}_ch1', pars.dict[name].copy())
     titles = ['u1', 'u2', 'spotcon']
-    model_class(**config(
+    assert models.FleckTransitModel is jm.FleckTransitModel
+    models.FleckTransitModel(**config(
         pars, paramtitles=titles,
         longparamlist=[titles, [f'{name}_ch1' for name in titles]],
         nchannel_fitted=2, fitted_channels=[0, 1], nints=[11, 11],
@@ -468,6 +477,43 @@ def test_fleck_loads_and_recenters_observation_coefficients(
         assert u1.value == u1.priorpar1 == ld[0]
         assert u2.value == ld[1]
         assert spotcon.value == spotcon.priorpar1 == contrast
+
+
+@pytest.mark.parametrize('model_class', [jm.JaxoplanetModel,
+                                        jm.JaxoplanetStarryModel,
+                                        jm.HarmonicaTransitModel])
+@pytest.mark.parametrize('from_stage4', [False, True])
+def test_transit_wrappers_apply_channel_limb_darkening(model_class,
+                                                       from_stage4):
+    """Verify that transit wrappers apply the selected channel's coefficients.
+
+    Parameters
+    ----------
+    model_class : type
+        Transit wrapper to configure.
+    from_stage4 : bool
+        Whether the coefficients come from Stage 4 or a custom file.
+    """
+    coefficients = np.array([[0.42, 0.28], [0.31, 0.11]])
+    pars = orbit()
+    titles = np.array(list(pars.dict))
+    pars.u1_ch1 = 0.2, 'free', 0.2, 0.1, 'N'
+    pars.u2_ch1 = 0.1, 'fixed'
+    names = [f'{name}_ch1' if name in ('u1', 'u2') else name
+             for name in titles]
+
+    model = model_class(**config(
+        pars, paramtitles=titles, longparamlist=[names], fitted_channels=[1],
+        ld_from_S4='exotic-ld' if from_stage4 else None,
+        ld_from_file=None if from_stage4 else 'custom_ld.txt',
+        ld_coeffs=[None, coefficients] if from_stage4 else coefficients,
+        recenter_ld_prior=True))
+
+    assert model.coeffs == ['u1', 'u2']
+    assert pars.u1_ch1.value == pars.u1_ch1.priorpar1 == coefficients[1, 0]
+    assert pars.u2_ch1.value == coefficients[1, 1]
+    assert pars.u1.value == 0.2
+    assert pars.u2.value == 0.1
 
 
 @pytest.mark.parametrize('channels,coefficients,recenter', [

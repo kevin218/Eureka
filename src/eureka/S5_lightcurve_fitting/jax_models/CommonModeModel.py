@@ -88,10 +88,35 @@ class CommonModeModel(JaxModel):
         """
         return np.isfinite(self.cm_flux)
 
-    def eval(self, channel=None, param_dict=None, **kwargs):
+    def eval(self, channel=None, param_dict=None, *, time=None, nints=None,
+             finite_covariates=False, **kwargs):
+        """Evaluate the common-mode correction for the selected channels.
+
+        Parameters
+        ----------
+        channel : int, optional
+            Channel to evaluate. Defaults to all fitted channels.
+        param_dict : dict, optional
+            Parameter overrides for the common-mode coefficients.
+        time : array-like, optional
+            Time axis aligned with the stored common-mode series. Defaults
+            to the stored time axis.
+        nints : sequence of int, optional
+            Number of exposures per channel. Defaults to the stored counts.
+        finite_covariates : bool, optional
+            Use a factor of one at missing measurements when the likelihood
+            excludes these observations separately. Defaults to False.
+        **kwargs : dict
+            Additional options forwarded by the composite model.
+
+        Returns
+        -------
+        jax.Array
+            Multiplicative correction factors in fitted channel order.
+        """
         return evaluate_common_mode_jax(
-            jnp.asarray(kwargs.get('time', self.time)),
-            jnp.asarray(self.cm_flux), kwargs.get('nints', self.nints),
+            jnp.asarray(self.time if time is None else time),
+            jnp.asarray(self.cm_flux), self.nints if nints is None else nints,
             self.multwhite, self._channels(channel)[1],
             self._prepare_param_dict(param_dict),
-            finite_covariates=kwargs.get('finite_covariates', False))
+            finite_covariates=finite_covariates)
