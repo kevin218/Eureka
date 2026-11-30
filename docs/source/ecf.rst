@@ -1819,7 +1819,7 @@ Available fitting parameters are:
 
 
 
-The ``PriorType`` can be U (Uniform), LU (Log Uniform), or N (Normal). If U/LU, then ``PriorPar1`` and ``PriorPar2`` are the lower and upper limits of the prior distribution. If N, then ``PriorPar1`` is the mean and ``PriorPar2`` is the stadard deviation of the Gaussian prior.
+The ``PriorType`` can be U (Uniform), LU (Log Uniform), N (Normal), or LN (Log Normal). If U, then ``PriorPar1`` and ``PriorPar2`` are the lower and upper limits of the prior distribution. If LU, then ``PriorPar1`` and ``PriorPar2`` are the natural logarithms of the lower and upper limits. If N, then ``PriorPar1`` is the mean and ``PriorPar2`` is the standard deviation of the Gaussian prior. If LN, then ``PriorPar1`` and ``PriorPar2`` are the mean and standard deviation of the natural logarithm of the parameter, which must be positive. All fitters accept these four prior types. The ``jaxopt`` and ``nuts`` fitters additionally truncate normal priors to the physical range of some parameters (e.g., ``ecc`` to [0, 1] and ``inc`` to at most 90 degrees).
 
 Here's an example fit parameter file:
 

@@ -3,9 +3,10 @@
 
 # Name       Value         Free?          PriorPar1    PriorPar2    PriorType
 # "Free?" can be free, fixed, white_free, white_fixed, shared, or independent
-# PriorType can be U (Uniform), LU (Log Uniform), or N (Normal).
+# PriorType can be U (Uniform), LU (Log Uniform), N (Normal), or LN (Log Normal).
 # If U/LU, PriorPar1 and PriorPar2 represent lower and upper limits of the parameter/log(the parameter).
 # If N, PriorPar1 is the mean and PriorPar2 is the standard deviation of a Gaussian prior.
+# If LN, PriorPar1 and PriorPar2 are the mean and standard deviation of log(the parameter).
 #-------------------------------------------------------------------------------------------------------
 # ------------------
 # ** Transit/eclipse parameters **
