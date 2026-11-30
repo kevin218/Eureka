@@ -2,7 +2,7 @@ import astropy.units as unit
 import fleck
 import numpy as np
 
-from ..utils import load_fleck_spot_contrasts
+from ..utils import load_spot_contrasts
 from .BatmanModels import BatmanTransitModel
 
 
@@ -27,8 +27,7 @@ class FleckTransitModel(BatmanTransitModel):
 
         self.spotcon_file = kwargs.get('spotcon_file')
         if self.spotcon_file:
-            load_fleck_spot_contrasts(self, self.spotcon_file,
-                                      log=kwargs.get('log'))
+            load_spot_contrasts(self, self.spotcon_file, log=kwargs.get('log'))
 
 
 class TransitModel():
