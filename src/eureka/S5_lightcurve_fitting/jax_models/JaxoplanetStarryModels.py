@@ -17,6 +17,7 @@ from jaxoplanet.starry.ylm import Ylm
 
 from ...lib.split_channels import split
 from ..limb_darkening_fit import ld_profile
+from ..utils import load_spot_contrasts
 from .AstroModel import compute_astroparams, eclipse_midpoint_jax
 from .JaxModel import JaxModel
 
@@ -450,61 +451,21 @@ class JaxoplanetStarryModel(JaxModel):
                         setattr(self.parameters, item,
                                 self.parameters.dict[item])
 
-        # Optional spot contrast file handling (as before)
+        spot_bases = {name.split('_', 1)[0] for name in self.parameters.dict}
+        self.spot_bases = sorted(
+            (name for name in spot_bases
+             if re.fullmatch(r'spotrad[0-9]*', name)),
+            key=lambda name: (int(name[len('spotrad'):] or 0), name))
         self.spotcon_file = getattr(self, 'spotcon_file', None)
         self.recenter_spotcon_prior = getattr(
             self, 'recenter_spotcon_prior', True
         )
 
         if self.spotcon_file:
-            try:
-                spot_coeffs = np.genfromtxt(self.spotcon_file)
-            except FileNotFoundError as exc:
-                raise Exception(
-                    f'The spot contrast file {self.spotcon_file} '
-                    'could not be found.'
-                ) from exc
-
-            nspots = len(
-                [
-                    s
-                    for s in self.parameters.dict.keys()
-                    if 'spotrad' in s and '_' not in s
-                ]
-            )
-
-            if len(spot_coeffs.shape) == 1:
-                spot_coeffs = np.repeat(
-                    spot_coeffs[np.newaxis, :], nspots, axis=0
-                )
-
-            log.writelog('Using the following spot contrast values:')
-            for c in range(self.nchannel_fitted):
-                chan = self.fitted_channels[c]
-                if c == 0 or self.nchannel_fitted == 1:
-                    chankey = ''
-                else:
-                    chankey = f'_ch{chan}'
-                for n in range(nspots):
-                    item = f'spotcon{n}{chankey}'
-                    if item in self.paramtitles:
-                        contrast_val = spot_coeffs[n, chan]
-                        log.writelog(f'{item}: {contrast_val}')
-                        self.parameters.dict[item][0] = contrast_val
-                        if (
-                            self.parameters.dict[item][-1] == 'N'
-                            and self.recenter_spotcon_prior
-                        ):
-                            self.parameters.dict[item][-3] = contrast_val
-                        setattr(self.parameters, item,
-                                self.parameters.dict[item])
-
-        # Precompute spot base names (no channel suffix), e.g. spotrad,
-        # spotrad1, etc.
-        self.spot_bases = sorted({
-            name.split('_')[0] for name in self.parameters.dict
-            if name.split('_')[0].startswith('spotrad')
-        })
+            contrast_names = tuple(name.replace('spotrad', 'spotcon', 1)
+                                   for name in self.spot_bases)
+            load_spot_contrasts(self, self.spotcon_file, log=log,
+                                contrast_names=contrast_names)
 
         # Degree of spherical harmonics for star/planet maps
         self.ydeg = getattr(self, 'ydeg', None)
