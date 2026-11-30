@@ -2,9 +2,8 @@
 from ..jax_models import (CentroidModel, CommonModeModel,
                           DampedOscillatorModel, ExpRampModel,
                           FleckTransitModel, HSTRampModel, LorentzianModel,
-                          PolynomialModel,
-                          QuasiLambertianPhaseCurve, SinusoidPhaseCurveModel,
-                          StepModel)
+                          PolynomialModel, QuasiLambertianPhaseCurve,
+                          SinusoidPhaseCurveModel, StepModel)
 from .AstroModel import AstroModel, PlanetParams
 from .BatmanModels import BatmanEclipseModel, BatmanTransitModel
 from .CatwomanModel import CatwomanTransitModel
