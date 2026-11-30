@@ -17,7 +17,7 @@ import pytest
 from astropy.table import Table
 from jax.flatten_util import ravel_pytree
 from numpyro.infer import init_to_value
-from numpyro.infer.util import initialize_model
+from numpyro.infer.util import initialize_model, log_density
 
 from eureka.S5_lightcurve_fitting import jax_models as jm
 from eureka.S5_lightcurve_fitting.jax_models.JaxModel import \
@@ -201,6 +201,34 @@ def test_hmc_excludes_missing_systematics_covariates(tmp_path, gp, covariate):
     np.testing.assert_allclose(
         info.param_info.potential_energy,
         shifted_info.param_info.potential_energy)
+
+
+@pytest.mark.parametrize('multwhite', [False, True])
+def test_hst_ramp_keeps_original_origin_for_clipped_exposures(multwhite):
+    time = np.linspace(100., 100.1, 11)
+    nints = [len(time)]
+    if multwhite:
+        time = np.r_[time, np.linspace(102., 102.09, 7)]
+        nints.append(7)
+    mask = np.zeros(len(time), dtype=bool)
+    mask[np.cumsum([0] + nints[:-1])] = True
+    masked_time = np.ma.array(time, mask=mask)
+    pars = parameters(h0=0.02, h1=10., h4=0.07, h5=0.001)
+    cfg = config(pars, multwhite=multwhite, nints=nints,
+                 nchannel_fitted=len(nints),
+                 fitted_channels=list(range(len(nints))))
+    flux = jm.HSTRampModel(**dict(cfg, time=time)).eval()
+    unc = np.full(len(time), 0.001)
+    ramp = jm.HSTRampModel(**dict(cfg, time=masked_time))
+    model = jm.CompositeJaxModel([ramp], **dict(cfg, time=masked_time))
+    np.testing.assert_allclose(model.eval()[~mask], flux[~mask])
+
+    time = masked_time.filled(np.nan)
+    function = make_numpyro_composite_model(model, time, flux, unc)
+    density = jax.jit(
+        lambda: log_density(function, (time, flux, unc), {}, {})[0])
+    expected = -np.count_nonzero(~mask)*np.log(0.001*np.sqrt(2*np.pi))
+    np.testing.assert_allclose(density(), expected)
 
 
 def test_compiled_hmc_gradient_matches_analytic_gaussian_posterior():
