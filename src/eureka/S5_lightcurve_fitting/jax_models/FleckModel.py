@@ -4,6 +4,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import fleck.jax as fleck
 import jax.numpy as jnp
 from jax.typing import ArrayLike
+from jaxoplanet.light_curves import limb_dark_light_curve
+from jaxoplanet.orbits.keplerian import Body, Central, OrbitalBody
 
 from ...lib.split_channels import split
 from ..limb_darkening_fit import configure_limb_darkening
@@ -87,7 +89,7 @@ def _build_spot_arrays(
         spot_lons.append(jnp.asarray(lon))
 
     if len(spot_rads) == 0:
-        # No valid spots: return empty arrays (fleck can handle this).
+        # Empty arrays select the unspotted transit below.
         zero = jnp.array([])
         return zero, zero, zero, zero
 
@@ -95,6 +97,8 @@ def _build_spot_arrays(
     spotlat_arr = jnp.stack(spot_lats)
     spotlon_arr = jnp.stack(spot_lons)
     # Repeat the same contrast value for every spot, as required by fleck.
+    if global_con is None:
+        global_con = 1.
     spotcon_arr = jnp.full(spotrad_arr.shape, global_con)
 
     return spotrad_arr, spotlat_arr, spotlon_arr, spotcon_arr
@@ -137,6 +141,8 @@ def evaluate_fleck_transit_model_jax(
     num_planets: int,
     param_dict: Dict[str, Any],
     spot_bases: List[str],
+    *,
+    pid: Optional[int] = None,
 ) -> ArrayLike:
     """Evaluate the fleck-based starspot + transit model in a JAX-pure way.
 
@@ -160,6 +166,8 @@ def evaluate_fleck_transit_model_jax(
         Flat parameter dictionary (decoded from the free parameter vector).
     spot_bases : list of str
         Base names for starspot radii (e.g. ``['spotrad', 'spotrad1', ...]``).
+    pid : int, optional
+        Index of the planet to evaluate. Defaults to all planets.
 
     Returns
     -------
@@ -168,6 +176,7 @@ def evaluate_fleck_transit_model_jax(
     """
     time_global = jnp.array(time_global)
     light_curves: List[ArrayLike] = []
+    planet_ids = range(num_planets) if pid is None else (pid,)
 
     for chan in fitted_channels:
         # Per-channel time array
@@ -185,46 +194,66 @@ def evaluate_fleck_transit_model_jax(
             spot_bases=spot_bases,
             channel=chan,
         )
+        valid_spots = ((spotrad <= 1.) & (jnp.abs(spotlat) <= 90.)
+                       & (jnp.abs(spotlon) <= 180.))
 
-        # Get star-oriented parameters (inclination, rotation) from pid=0
-        astro_star = compute_astroparams(param_dict, channel=chan, pid=0)
-        spotstari_deg = astro_star.get('spotstari')
-        spotrot = astro_star.get('spotrot')
+        star = None
+        if spotrad.size:
+            astro_star = compute_astroparams(param_dict, channel=chan, pid=0)
+            star = build_fleck_star(
+                time_chan, jnp.where(valid_spots, spotrad, 0.1),
+                jnp.where(valid_spots, spotlat, 0.),
+                jnp.where(valid_spots, spotlon, 0.), spotcon,
+                astro_star['spotstari'], astro_star['spotrot'])
 
-        star = build_fleck_star(
-            time_chan, spotrad, spotlat, spotlon, spotcon,
-            spotstari_deg, spotrot)
-
-        for pid in range(num_planets):
-            astro = compute_astroparams(param_dict, channel=chan, pid=pid)
+        for planet_id in planet_ids:
+            astro = compute_astroparams(param_dict, channel=chan,
+                                        pid=planet_id)
 
             # Handle negative rp (signal inversion) without upsetting fleck.
             rp_val = jnp.asarray(astro['rp'])
             inverse = rp_val < 0.
             rp_used = jnp.abs(rp_val)
 
-            lc_raw = star.transit_model(
-                t0=astro['t0'],
-                period=astro['per'],
-                rp=rp_used,
-                a=astro['a'],
-                inclination=astro['inc_rad'],
-                omega=astro['w_rad'],
-                ecc=astro['ecc'],
-                u1=astro['u1'],
-                u2=astro['u2'],
-                t0_rot=astro['t0']
-            )[0]
-            if not _FLECK_HAS_CONTRAST:
-                lc_raw = lc_raw[..., 0]
-            lc_raw = lc_raw.reshape(-1)
+            central = Central.from_orbital_properties(
+                period=astro['per'], semimajor=astro['a'])
+            orbit = OrbitalBody(central, Body(
+                period=astro['per'], radius=rp_used,
+                inclination=astro['inc_rad'], time_transit=astro['t0'],
+                eccentricity=astro['ecc'], omega_peri=astro['w_rad']))
+            if star is None:
+                # Fleck's spot-occultation scan requires at least one spot.
+                transit = limb_dark_light_curve(orbit, astro['u'])
+                lc_raw = 1. + transit(time_chan)
+            else:
+                # Fleck measures mean anomaly from its orbital epoch.
+                lc_raw = star.transit_model(
+                    t0=orbit.time_peri,
+                    period=astro['per'],
+                    rp=rp_used,
+                    a=astro['a'],
+                    inclination=astro['inc_rad'],
+                    omega=astro['w_rad'],
+                    ecc=astro['ecc'],
+                    u1=0. if astro['u1'] is None else astro['u1'],
+                    u2=0. if astro['u2'] is None else astro['u2'],
+                    t0_rot=astro['t0'],
+                )[0]
+                if not _FLECK_HAS_CONTRAST:
+                    lc_raw = lc_raw[..., 0]
+                lc_raw = lc_raw.reshape(-1)
+
+            # Normalize to the first finite model flux for the fitted c0.
+            first_finite = jnp.argmax(jnp.isfinite(lc_raw))
+            scale = lc_raw[first_finite]
+            lc_raw /= jnp.where(jnp.isfinite(scale) & (scale != 0.), scale, 1.)
 
             # Invert if rp < 0
             lc_planet = jnp.where(inverse, 2. - lc_raw, lc_raw)
 
             lc_chan *= lc_planet
 
-        light_curves.append(lc_chan)
+        light_curves.append(jnp.where(jnp.all(valid_spots), lc_chan, 1e6))
 
     return jnp.concatenate(light_curves)
 
@@ -232,11 +261,22 @@ def evaluate_fleck_transit_model_jax(
 class FleckTransitModel(JaxModel):
     """Transit model with star spots using ``fleck.jax``."""
 
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(self, *, ld_from_S4=None, ld_from_file=None, ld_coeffs=None,
+                 spotcon_file=None, log=None, **kwargs: Any) -> None:
         """Initialize the fleck model
 
         Parameters
         ----------
+        ld_from_S4 : str, optional
+            Source of coefficients calculated in Stage 4.
+        ld_from_file : str or os.PathLike, optional
+            Path identifying a custom coefficient file.
+        ld_coeffs : array-like, optional
+            Coefficients loaded from Stage 4 or the custom file.
+        spotcon_file : str or os.PathLike, optional
+            Text file with one spot contrast per wavelength channel.
+        log : Logedit, optional
+            Logger for model initialization.
         **kwargs : dict
             Additional parameters to pass to
             ``eureka.S5_lightcurve_fitting.models.Model.__init__()``.
@@ -247,13 +287,11 @@ class FleckTransitModel(JaxModel):
         self.name = 'fleck transit'
         self.modeltype = 'physical'
 
-        log = kwargs.get('log')
-        if kwargs.get('ld_from_S4') or kwargs.get('ld_from_file'):
+        if ld_from_S4 or ld_from_file:
             configure_limb_darkening(
-                self, ld_from_S4=kwargs.get('ld_from_S4'),
-                ld_from_file=kwargs.get('ld_from_file'),
-                ld_coeffs=kwargs.get('ld_coeffs'), log=log)
-        self.spotcon_file = kwargs.get('spotcon_file')
+                self, ld_from_S4=ld_from_S4, ld_from_file=ld_from_file,
+                ld_coeffs=ld_coeffs, log=log)
+        self.spotcon_file = spotcon_file
         if self.spotcon_file:
             load_spot_contrasts(self, self.spotcon_file, log=log)
 
@@ -268,6 +306,10 @@ class FleckTransitModel(JaxModel):
         self,
         param_dict: Optional[Dict[str, Any]] = None,
         channel: Optional[int] = None,
+        *,
+        pid: Optional[int] = None,
+        time: Optional[ArrayLike] = None,
+        nints: Optional[List[int]] = None,
         **kwargs: Any,
     ) -> ArrayLike:
         """Evaluate the fleck transit model.
@@ -278,8 +320,14 @@ class FleckTransitModel(JaxModel):
             If None, uses values from ``self.parameters`` (fitted mode).
         channel : int; optional
             If provided, only evaluate for the specified channel.
+        pid : int, optional
+            Index of the planet to evaluate. Defaults to all planets.
+        time : array-like, optional
+            Time axis for this evaluation. Defaults to the model's time axis.
+        nints : list of int, optional
+            Exposure counts for each channel. Defaults to the model's counts.
         **kwargs : dict
-            Reserved for future keyword arguments (unused).
+            Additional evaluation options from a composite model.
 
         Returns
         -------
@@ -294,11 +342,12 @@ class FleckTransitModel(JaxModel):
             fitted_channels = [channel]
 
         return evaluate_fleck_transit_model_jax(
-            time_global=kwargs.get('time', self.time),
-            nints=kwargs.get('nints', self.nints),
+            time_global=self.time if time is None else time,
+            nints=self.nints if nints is None else nints,
             multwhite=self.multwhite,
             fitted_channels=fitted_channels,
             num_planets=self.num_planets,
             param_dict=param_dict,
             spot_bases=self.spot_bases,
+            pid=pid,
         )

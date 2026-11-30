@@ -165,6 +165,10 @@ class CentroidModel(JaxModel):
         self,
         param_dict: Optional[dict[str, float]] = None,
         channel: Optional[int] = None,
+        *,
+        centroid: Optional[ArrayLike] = None,
+        nints: Optional[list[int]] = None,
+        finite_covariates: bool = False,
         **kwargs: Any
     ) -> ArrayLike:
         """
@@ -176,9 +180,15 @@ class CentroidModel(JaxModel):
             If None, uses values from self.parameters (i.e., fitted mode).
         channel : int; optional
             If specified, evaluates only for a given channel.
+        centroid : array-like, optional
+            Centroid series to evaluate. Defaults to the stored measurements.
+        nints : list of int, optional
+            Number of exposures per channel. Defaults to the stored counts.
+        finite_covariates : bool, optional
+            Use a factor of one at missing centroids when the likelihood
+            excludes these observations separately. Defaults to False.
         **kwargs : dict
-            May override ``centroid`` or ``nints``. Set ``finite_covariates``
-            when the likelihood excludes missing covariates separately.
+            Additional options forwarded by the composite model.
 
         Returns
         -------
@@ -187,8 +197,8 @@ class CentroidModel(JaxModel):
         """
         param_dict = self._prepare_param_dict(param_dict)
         channels = list(self._channels(channel)[1])
-        nints_global = kwargs.get('nints', self.nints)
-        data = jnp.asarray(kwargs.get('centroid', self.centroid))
+        nints_global = self.nints if nints is None else nints
+        data = jnp.asarray(self.centroid if centroid is None else centroid)
         pieces = []
         for chan in channels:
             piece = split([data], nints_global, chan)[
@@ -212,5 +222,5 @@ class CentroidModel(JaxModel):
             coeff_index_matrix=matrix,
             param_array=param_array,
             multwhite=self.multwhite,
-            finite_covariates=kwargs.get('finite_covariates', False),
+            finite_covariates=finite_covariates,
         )

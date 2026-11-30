@@ -149,13 +149,15 @@ def configure_limb_darkening(model, *, ld_from_S4=None, ld_from_file=None,
 
     model.ld_array = ld_coeffs
     values = ld_coeffs[ncoeffs - 1] if ld_from_S4 else ld_coeffs
+    parameter_indices = {name: index
+                         for index, name in enumerate(model.paramtitles)}
     if log is not None:
         log.writelog('Using the following limb-darkening values:')
     for position, chan in enumerate(model.fitted_channels):
         for index, name in enumerate(model.coeffs):
-            if name not in model.paramtitles:
+            if name not in parameter_indices:
                 continue
-            key = model.longparamlist[position][model.paramtitles.index(name)]
+            key = model.longparamlist[position][parameter_indices[name]]
             value = values[chan][index]
             if log is not None:
                 log.writelog(f'{key}: {value}')
