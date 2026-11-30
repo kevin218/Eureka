@@ -1,0 +1,68 @@
+# Eureka! Control File for Stage 5: Lightcurve Fitting with the JAX fitters
+
+# Stage 5 Documentation: https://eurekadocs.readthedocs.io/en/latest/ecf.html#stage-5
+# This template fits a transit with jaxoplanet. The jaxopt and nuts fitters require JAX-compatible models:
+# jaxoplanet, starry, harmonica_tr, fleck_tr, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step,
+# xpos, ypos, xwidth, ywidth, lorentzian, damped_osc, common_mode, and GP (with tinygp).
+
+ncpu            1 # With ncpu > 1, NUTS runs up to that many chains in parallel
+
+multwhite		False  # Are you simultaneously fitting multiple white lightcurves? (if so, use inputdirlist and see docs)
+
+allapers        False  # Run S5 on all of the apertures considered in S4? Otherwise will use newest output in the inputdir
+
+# Manual clipping in time
+manual_clip     None    # A list of lists specifying the start and end integration numbers for manual removal.
+
+fit_par         ./S5_fit_par_jax_template.epf   # What fitting epf do you want to use?
+fit_method      [jaxopt,nuts]                   # options are: jaxopt and nuts (can list multiple types separated by commas)
+run_myfuncs     [jaxoplanet,polynomial]         # See the list of JAX-compatible models above
+compute_ltt     False                           # The JAX models do not correct for the light travel time effect
+force_positivity False                          # Optional boolean for sinusoid_pc.  Set True to force positive phase variations.
+# ydeg            2                             # Integer specifying the spherical harmonic order to use with starry's phase curve and/or eclipse mapping model. Optional; will be inferred from your EPF settings if not provided.
+
+# Limb darkening controls
+# IMPORTANT: limb-darkening coefficients are not automatically fixed. Change them to 'fixed' in your .epf file if they should be fixed!
+use_generate_ld      None  # use the generated limb-darkening coefficients from Stage 4? Options: exotic-ld, spam, None. For exotic-ld and spam, the limb-darkening laws available are linear, quadratic, 3-parameter and 4-parameter non-linear.
+ld_file              None  # Fully qualified path to the location of a limb darkening file that you want to use
+ld_file_white        None  # Fully qualified path to the location of a limb darkening file that you want to use for the white-light light curve (required if ld_file is not None and any EPF parameters are set to white_free or white_fixed).
+recenter_ld_prior    True  # Set to True if you want your Gaussian prior on the 'free' limb-darkening coefficients to be centered around the model coefficients for each wavelength.
+
+# General fitter
+old_fitparams   None # filename relative to topdir that points to a fitparams csv to resume where you left off (set to None to start from scratch)
+
+# jaxopt fitter
+lsq_method      Powell  # The scipy.optimize.minimize optimization method to use. Gradient methods such as BFGS can stop early on precision loss when times are large absolute values (e.g., BMJD)
+lsq_tol         1e-7    # The tolerance for the optimization method
+lsq_maxiter     None    # Maximum number of iterations to perform. Set to None to use the default value
+
+# NumPyro NUTS sampler
+jaxopt_first    True    # Initialize NUTS with a jaxopt optimization (can help if your initial guess is quite poor)
+run_nburn       1000    # Number of warmup iterations per chain
+run_nsteps      1000    # Number of posterior draws per chain after warmup
+chains          3       # Number of independent chains
+dense_mass      False   # False for a diagonal mass matrix, True for a full one, or a list of parameter-name tuples for dense blocks
+nuts_regularize_mass_matrix True  # Regularize the mass matrix estimated during warmup
+
+#GP inputs
+kernel_inputs   ['time']     # options: time
+kernel_class    ['Matern32'] # jaxopt and nuts require a single Matern32 or SHO kernel
+GP_package      'tinygp'     # jaxopt and nuts require tinygp
+
+# Plotting controls
+interp          False   # Should astrophysical model be interpolated (useful for uneven sampling like that from HST)
+
+# Diagnostics
+isplots_S5      5       # Generate few (1), some (3), or many (5) figures (Options: 1 - 5)
+nbin_plot       None    # The number of bins that should be used for figures 5104 and 5304
+hide_plots      True    # If True, plots will automatically be closed rather than popping up
+verbose         True    # If True, more details will be printed about steps
+
+# Project directory
+topdir          /home/User/Data/JWST-Sim/NIRSpec/
+
+# Directories relative to topdir
+inputdir        Stage4   # The folder containing the outputs from Eureka!'s S4 pipeline (will be overwritten if calling S4 and S5 sequentially)
+outputdir       Stage5
+
+# inputdirlist    []       # A list of additional Stage 4 input folders to use in a joint white lightcurve fit (e.g., NIRSpec NRS1+NRS2, or NIRCam+MIRI). Only relevant if multwhite is set to True

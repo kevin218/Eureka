@@ -1354,6 +1354,54 @@ def test_phase_variation_plots_skip_masked_exposures(tmp_path, nbin_plot):
     assert list((tmp_path / "figs").glob("fig5304*"))
 
 
+def test_jax_template_pair_loads_and_fits(tmp_path):
+    """Check that the JAX demo ECF/EPF pair runs both JAX fitters.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary Stage 5 output directory.
+    """
+    from pathlib import Path
+
+    from astropy.table import Table
+
+    from eureka.lib.logedit import Logedit
+    from eureka.lib.readEPF import Parameters
+    from eureka.S5_lightcurve_fitting import s5_fit
+    from eureka.S5_lightcurve_fitting.s5_meta import S5MetaClass
+
+    demos = str(Path(__file__).resolve().parents[1] / "demos" / "JWST")
+    time = np.linspace(57394.524 - 0.12, 57394.524 + 0.12, 81)
+    meta = S5MetaClass(
+        folder=demos, file="S5_jax_template.ecf", eventlabel="synthetic",
+        topdir=str(tmp_path), inputdir="", outputdir=str(tmp_path) + "/",
+        isplots_S5=0, verbose=False, run_nburn=50, run_nsteps=50, chains=1,
+        spec_hw=1, bg_hw=2, sharedp=False, whitep=False, nints=[len(time)],
+        wave_low=np.array([1.0]), wave_hi=np.array([2.0]),
+        wave=np.array([1.5]))
+    meta.set_defaults()
+    fitters = ("jaxopt", "nuts")
+    assert all(fitter in meta.fit_method for fitter in fitters)
+    params = Parameters(demos, meta.fit_par)
+
+    truth = np.asarray(jm.JaxoplanetModel(**config(params, time=time)).eval())
+    rng = np.random.default_rng(0)
+    flux = np.ma.asarray(1.015 * truth + rng.normal(0., 2e-4, len(time)))
+    unc = np.ma.asarray(np.full(len(time), 2e-4))
+    log = Logedit(str(tmp_path / "stage5.log"))
+    longnames, titles, names, params = s5_fit.make_longparamlist(
+        meta, params, 1)
+    s5_fit.fit_channel(
+        meta, np.ma.asarray(time), flux, 0, unc, "synthetic", params, log,
+        longnames, "BMJD_TDB", titles, names, 1, None, None, None, None,
+        None)
+    for fitter in fitters:
+        result = Table.read(next(tmp_path.glob(f"S5_{fitter}_fitparams*")))
+        rp = result["Mean"][list(result["Parameter"]).index("rp")]
+        np.testing.assert_allclose(rp, 0.148, atol=0.005)
+
+
 @pytest.mark.parametrize("multwhite", [False, True])
 def test_common_mode_jit_and_analytic_values(tmp_path, multwhite):
     from astropy.table import Table
