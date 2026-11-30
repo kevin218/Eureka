@@ -1,6 +1,7 @@
 from typing import Any, Optional
 
 import jax.numpy as jnp
+import numpy as np
 from jax.typing import ArrayLike
 
 from ...lib.split_channels import split
@@ -12,7 +13,8 @@ def evaluate_centroid_model_jax(
     nints: list[int],
     coeff_index_matrix: ArrayLike,
     param_array: ArrayLike,
-    multwhite: bool
+    multwhite: bool,
+    finite_covariates: bool = False,
 ) -> ArrayLike:
     """Evaluate a multichannel centroid model in a JAX-pure way.
 
@@ -28,6 +30,8 @@ def evaluate_centroid_model_jax(
         Flattened parameter vector.
     multwhite : bool
         Whether this is a multwhite fit.
+    finite_covariates : bool, optional
+        Return unity at missing centroid values when masked by the caller.
 
     Returns
     -------
@@ -49,7 +53,10 @@ def evaluate_centroid_model_jax(
 
         coeff_idx = coeff_index_matrix[chan, 0]
         coeff = param_array[coeff_idx]
-        lcpiece = 1 + coeff * centroid
+        valid = jnp.isfinite(centroid)
+        lcpiece = 1 + coeff * jnp.where(valid, centroid, 0.)
+        if not finite_covariates:
+            lcpiece = jnp.where(valid, lcpiece, jnp.nan)
 
         lcfinal = lcfinal.at[offset:offset + len(centroid)].set(lcpiece)
         offset += len(centroid)
@@ -106,7 +113,8 @@ class CentroidModel(JaxModel):
             Original centroid measurements along the selected `axis`.
         """
         if hasattr(centroid_array, 'filled'):
-            centroid_array = centroid_array.filled(jnp.nan)
+            centroid_array = np.ma.asarray(centroid_array, dtype=float)
+            centroid_array = centroid_array.filled(np.nan)
         self._centroid = centroid_array
 
     def build_coeff_index_matrix(
@@ -140,6 +148,10 @@ class CentroidModel(JaxModel):
             index_matrix.append([idx])
         return jnp.array(index_matrix)
 
+    def valid_covariates(self):
+        """Identify exposures with a finite centroid measurement."""
+        return np.isfinite(self.centroid)
+
     def eval(
         self,
         param_dict: Optional[dict[str, float]] = None,
@@ -156,7 +168,8 @@ class CentroidModel(JaxModel):
         channel : int; optional
             If specified, evaluates only for a given channel.
         **kwargs : dict
-            Optional extra keyword arguments (unused).
+            May override `centroid` or `nints`. Set `finite_covariates` when
+            the likelihood excludes missing covariates separately.
 
         Returns
         -------
@@ -171,6 +184,7 @@ class CentroidModel(JaxModel):
         for chan in channels:
             piece = split([data], nints_global, chan)[
                 0] if self.multwhite else data
+            piece = jnp.where(jnp.isfinite(piece), piece, jnp.nan)
             pieces.append(piece - jnp.nanmean(piece))
         data_local = jnp.concatenate(pieces) if self.multwhite else pieces[0]
         nints = [len(piece) for piece in pieces]
@@ -189,4 +203,5 @@ class CentroidModel(JaxModel):
             coeff_index_matrix=matrix,
             param_array=param_array,
             multwhite=self.multwhite,
+            finite_covariates=kwargs.get('finite_covariates', False),
         )

@@ -14,6 +14,7 @@ from ..version import version
 from . import jax_lightcurve
 from . import jax_models as jm
 from . import models as m
+from .jax_models.JaxModel import valid_systematics_covariates
 from .s5_meta import S5MetaClass
 
 
@@ -1021,6 +1022,15 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
                                multwhite=lc_model.multwhite,
                                nints=lc_model.nints)
         modellist.append(t_cm)
+    valid_covariates = valid_systematics_covariates(
+        modellist, nchannel_fitted, lc_model.multwhite)
+    if not np.all(valid_covariates):
+        lc_model.flux = np.where(valid_covariates, lc_model.flux, np.nan)
+        if not np.any(np.isfinite(lc_model.flux)):
+            log.writelog(f"No valid data with systematics covariates for "
+                         f"channel {chan}, so skipping this fit.")
+            return meta, params
+
     if 'GP' in meta.run_myfuncs:
         t_GP = GPModel(meta.kernel_class, meta.kernel_inputs, lc_model,
                        parameters=params, fmt='r--', log=log,

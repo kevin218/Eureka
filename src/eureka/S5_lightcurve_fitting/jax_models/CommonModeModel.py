@@ -8,7 +8,8 @@ from .JaxModel import JaxModel
 
 
 def evaluate_common_mode_jax(time, cm_flux, nints, multwhite,
-                             fitted_channels, param_dict):
+                             fitted_channels, param_dict,
+                             finite_covariates=False):
     """Evaluate a quadratic decorrelation against a fixed time series."""
     pieces = []
     for chan in fitted_channels:
@@ -17,8 +18,12 @@ def evaluate_common_mode_jax(time, cm_flux, nints, multwhite,
         suffix = '' if chan == 0 else f'_ch{chan}'
         cm1 = param_dict.get(f'cm1{suffix}', param_dict.get('cm1', 0.))
         cm2 = param_dict.get(f'cm2{suffix}', param_dict.get('cm2', 0.))
+        valid = jnp.isfinite(x)
+        x = jnp.where(valid, x, 0.)
         piece = 1. + cm1 * x + cm2 * x**2
-        pieces.append(jnp.where(jnp.isfinite(t), piece, jnp.nan))
+        if not finite_covariates:
+            piece = jnp.where(valid & jnp.isfinite(t), piece, jnp.nan)
+        pieces.append(piece)
     return jnp.concatenate(pieces)
 
 
@@ -41,9 +46,14 @@ class CommonModeModel(JaxModel):
         common = np.ma.masked_invalid(table[meta.common_mode_name])
         self.cm_flux = np.ma.filled(common - common.mean(), np.nan)
 
+    def valid_covariates(self):
+        """Identify exposures with a finite common-mode measurement."""
+        return np.isfinite(self.cm_flux)
+
     def eval(self, channel=None, param_dict=None, **kwargs):
         return evaluate_common_mode_jax(
             jnp.asarray(kwargs.get('time', self.time)),
             jnp.asarray(self.cm_flux), kwargs.get('nints', self.nints),
             self.multwhite, self._channels(channel)[1],
-            self._prepare_param_dict(param_dict))
+            self._prepare_param_dict(param_dict),
+            finite_covariates=kwargs.get('finite_covariates', False))

@@ -159,6 +159,50 @@ def test_hmc_potential_compiles_with_accurate_gradients(gp, masked):
         lambda vector: info.potential_fn(unravel(vector)), theta)
 
 
+@pytest.mark.parametrize('gp', [False, True])
+@pytest.mark.parametrize('covariate', ['centroid', 'common_mode'])
+def test_hmc_excludes_missing_systematics_covariates(tmp_path, gp, covariate):
+    model, time, flux, unc = composite(gp=gp)
+    values = np.linspace(-0.2, 0.2, len(time))
+    missing = len(time) // 2
+    values[missing] = np.nan
+    if covariate == 'centroid':
+        name = 'xpos'
+        component = jm.CentroidModel(**config(
+            model.parameters, axis=name, centroid=np.ma.masked_invalid(values),
+            time=time))
+    else:
+        name = 'cm1'
+        path = tmp_path / 'common.ecsv'
+        Table({'common': values}).write(path, format='ascii.ecsv')
+        meta = SimpleNamespace(common_mode_file=str(path),
+                               common_mode_name='common', verbose=False)
+        log = SimpleNamespace(writelog=lambda *args, **kwargs: None)
+        component = jm.CommonModeModel(meta, log, **config(
+            model.parameters, time=time))
+    setattr(model.parameters, name, [0.02, 'free', 0., 0.1, 'N'])
+    model.components.insert(0, component)
+    model.freenames = model.freenames + [name]
+    start = {key: getattr(model.parameters, key).value
+             for key in model.freenames}
+    function = make_numpyro_composite_model(model, time, flux, unc)
+    info = initialize_model(
+        jax.random.PRNGKey(17), function, model_args=(time, flux, unc),
+        init_strategy=init_to_value(values=start))
+    theta, unravel = ravel_pytree(info.param_info.z)
+    assert_compiled_gradient(
+        lambda vector: info.potential_fn(unravel(vector)), theta)
+
+    shifted = flux.copy()
+    shifted[missing] += 1.
+    shifted_info = initialize_model(
+        jax.random.PRNGKey(17), function, model_args=(time, shifted, unc),
+        init_strategy=init_to_value(values=start))
+    np.testing.assert_allclose(
+        info.param_info.potential_energy,
+        shifted_info.param_info.potential_energy)
+
+
 def test_compiled_hmc_gradient_matches_analytic_gaussian_posterior():
     model, time, flux, unc = composite()
     function = make_numpyro_composite_model(model, time, flux, unc)

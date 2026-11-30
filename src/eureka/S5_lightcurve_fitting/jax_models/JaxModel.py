@@ -489,15 +489,26 @@ def evaluate_composite_gp(
     return flux
 
 
+def valid_systematics_covariates(components, nchannel_fitted, multwhite):
+    """Return a per-observation mask for fixed systematics inputs."""
+    masks = [component.valid_covariates() for component in components
+             if hasattr(component, 'valid_covariates')]
+    if not masks:
+        return True
+    valid = np.logical_and.reduce(masks)
+    return valid if multwhite else np.tile(valid, nchannel_fitted)
+
+
 def make_numpyro_composite_model(composite_model, time=None, flux=None,
                                  lc_unc=None):
     """Freeze model configuration and build a NumPyro function with no writes.
 
     Data and sampled parameters are explicit inputs to the numerical kernels.
-    The observation mask is fixed at construction for GP fits, so the number
-    of GP training points is static under JIT. Rebuild this function when the
-    mask or channel configuration changes. Non-JAX components remain supported
-    by the ordinary CompositeModel and derivative-free fitters.
+    The covariate mask is fixed, as is the full observation mask for GP fits,
+    so the number of GP training points is static under JIT. Rebuild this
+    function when the mask or channel configuration changes. Non-JAX
+    components remain supported by the ordinary CompositeModel and
+    derivative-free fitters.
     """
     model = deepcopy(composite_model)
     if time is not None:
@@ -506,6 +517,8 @@ def make_numpyro_composite_model(composite_model, time=None, flux=None,
         model.flux = np.ma.filled(flux, np.nan)
     if lc_unc is not None:
         model.lc_unc = np.ma.filled(lc_unc, np.nan)
+    valid_covariates = valid_systematics_covariates(
+        model.components, model.nchannel_fitted, model.multwhite)
 
     def validate(component):
         if not isinstance(component, JaxModel):
@@ -517,7 +530,8 @@ def make_numpyro_composite_model(composite_model, time=None, flux=None,
     for component in model.components:
         validate(component)
         if component.modeltype == 'GP' and hasattr(model, 'lc_unc'):
-            component.configure_mask(model.time, model.flux, model.lc_unc)
+            gp_flux = np.where(valid_covariates, model.flux, np.nan)
+            component.configure_mask(model.time, gp_flux, model.lc_unc)
 
     def numpyro_model(time, flux, lc_unc):
         param_dict = model._prepare_param_dict(model.sample_prior_dict())
@@ -539,7 +553,8 @@ def make_numpyro_composite_model(composite_model, time=None, flux=None,
         scatter = build_scatter_array_jax(
             lc_unc, time, model.nints, model.fitted_channels,
             model.nchannel_fitted, model.multwhite, param_dict)
-        fit_lc = evaluate_composite_model(model, param_dict, time=safe_time)
+        fit_lc = evaluate_composite_model(
+            model, param_dict, time=safe_time, finite_covariates=True)
         if model.GP:
             gps = [c for c in model.components if c.modeltype == 'GP']
             if len(gps) != 1:
@@ -549,7 +564,8 @@ def make_numpyro_composite_model(composite_model, time=None, flux=None,
         else:
             valid_time = (jnp.isfinite(time) if model.multwhite else
                           jnp.tile(jnp.isfinite(time), model.nchannel_fitted))
-            good = valid_time & jnp.isfinite(flux) & jnp.isfinite(lc_unc)
+            good = (valid_time & valid_covariates & jnp.isfinite(flux)
+                    & jnp.isfinite(lc_unc))
             # Finite substitutes avoid NaNs in masked distribution operations.
             mean = jnp.where(good, fit_lc, 0.)
             scale = jnp.where(good, scatter, 1.)
