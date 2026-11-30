@@ -76,5 +76,4 @@ dependencies:
     - tinygp
 platforms:
   - linux-64
-  - osx-64
   - osx-arm64

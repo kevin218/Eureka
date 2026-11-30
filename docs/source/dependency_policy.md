@@ -128,6 +128,11 @@ imports in a fresh environment. The oldest-practical constraints record
 the tested JAX 0.5 / NumPyro 0.19 stack; the latest-dependency lane can use
 newer releases without a package-wide JAX upper bound.
 
+The generated environment targets `linux-64` and `osx-arm64`. The standard
+install requires JAX 0.5 or newer, and upstream stopped publishing Intel
+macOS wheels starting with that release. The supported macOS install uses
+a native Apple Silicon Python.
+
 ## CI expectations
 
 The permanent compatibility lane is intentionally small. The current tested
