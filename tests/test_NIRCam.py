@@ -2,6 +2,7 @@ import os
 import sys
 import time as time_pkg
 from importlib import reload
+from pathlib import Path
 
 import numpy as np
 
@@ -57,6 +58,11 @@ def test_NIRCam(capsys, keep_s3_output, keep_s4_output):
                          old_datetime=s3_meta.datetime)
     assert os.path.exists(name)
     assert os.path.exists(name+os.sep+'figs')
+    assert s3_meta.ff_outlier
+    # This ECF subtracts the background row by row before trimming.
+    s3_log = Path(s3_meta.s3_logname).read_text()
+    assert 'Performing RxR background subtraction' in s3_log
+    assert 'Skipping background subtraction' in s3_log
 
     s3_cites = np.union1d(COMMON_IMPORTS[2], ["nircam"])
     assert np.array_equal(s3_meta.citations, s3_cites)
