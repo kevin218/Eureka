@@ -41,7 +41,8 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "License :: OSI Approved :: MIT License",
-    "Operating System :: OS Independent",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: POSIX :: Linux",
 ]
 dynamic = ["version", "dependencies", "optional-dependencies"]
 
@@ -109,7 +110,7 @@ src_paths = ["src"]
 
 [tool.unidep]
 channels = ["conda-forge"]
-platforms = ["linux-64", "osx-64", "osx-arm64"]
+platforms = ["linux-64", "osx-arm64"]
 dependencies = [
     { conda = "python>=3.11,<3.15" },
     { conda = "pip" },
