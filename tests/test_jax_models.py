@@ -1207,6 +1207,64 @@ def test_stage5_fit_channel_dispatch_and_plot(tmp_path, fitter, transit):
     assert list((tmp_path / "figs").glob("fig5101*"))
 
 
+@pytest.mark.parametrize("nbin_plot", [None, 10])
+def test_phase_variation_plots_skip_masked_exposures(tmp_path, nbin_plot):
+    """Check that masked exposures do not break phase-variation figures.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary Stage 5 output directory.
+    nbin_plot : int or None
+        Number of bins used by the phase-variation figures.
+    """
+    from eureka.lib.logedit import Logedit
+    from eureka.S5_lightcurve_fitting import s5_fit
+    from eureka.S5_lightcurve_fitting.s5_meta import S5MetaClass
+
+    pars = orbit(c0=1.0, AmpCos1=0.3)
+    pars.c0 = 1.0, "free", 0.9, 1.1, "U"
+    time = np.linspace(0.3, 0.7, 41)
+    mask = np.zeros(len(time), dtype=bool)
+    mask[5] = True
+    flux = np.ma.array(np.ones_like(time), mask=mask)
+    flux.data[mask] = np.nan
+    unc = np.ma.array(np.full(len(time), 0.001), mask=mask)
+    meta = S5MetaClass(
+        spec_hw=1,
+        bg_hw=2,
+        fit_par="",
+        fit_method=["jaxopt"],
+        eventlabel="synthetic",
+        run_myfuncs=["jaxoplanet", "sinusoid_pc", "polynomial"],
+        topdir=str(tmp_path),
+        inputdir="",
+        outputdir=str(tmp_path) + "/",
+        sharedp=False,
+        whitep=False,
+        nints=[len(time)],
+        wave_low=np.array([1.0]),
+        wave_hi=np.array([2.0]),
+        wave=np.array([1.5]),
+        isplots_S5=3,
+        nbin_plot=nbin_plot,
+        hide_plots=True,
+        verbose=False,
+        ncpu=1,
+        lsq_method="BFGS",
+    )
+    meta.set_defaults()
+    (tmp_path / "figs").mkdir()
+    log = Logedit(str(tmp_path / "stage5.log"))
+    longnames, titles, names, pars = s5_fit.make_longparamlist(meta, pars, 1)
+    s5_fit.fit_channel(
+        meta, np.ma.array(time, mask=mask), flux, 0, unc, "synthetic", pars,
+        log, longnames, "BJD", titles, names, 1, None, None, None, None,
+        None)
+    assert list((tmp_path / "figs").glob("fig5104*"))
+    assert list((tmp_path / "figs").glob("fig5304*"))
+
+
 @pytest.mark.parametrize("multwhite", [False, True])
 def test_common_mode_jit_and_analytic_values(tmp_path, multwhite):
     from astropy.table import Table
