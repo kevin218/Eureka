@@ -620,6 +620,27 @@ def test_fitters_save_and_reuse_model(tmp_path, fitter, gp):
     assert result.physeval(interp=True)[0].shape == flux.shape
 
 
+def test_jaxopt_does_not_save_after_reaching_iteration_limit(tmp_path):
+    from eureka.lib.logedit import Logedit
+    from eureka.S5_lightcurve_fitting import jax_fitters
+
+    model, time, flux, unc = composite()
+    model.parameters.c0 = 0.99, 'free', 0.8, 1.2, 'U'
+    lc = SimpleNamespace(
+        time=time, flux=flux, unc=unc, freenames=['c0'], nints=[len(time)],
+        nchannel_fitted=1)
+    meta = SimpleNamespace(
+        old_fitparams=None, verbose=False, isplots_S5=0,
+        run_myfuncs=['polynomial'], lsq_method='BFGS', lsq_tol=1e-8,
+        lsq_maxiter=0, outputdir=str(tmp_path) + '/')
+    log = Logedit(str(tmp_path / 'fit.log'))
+
+    with pytest.raises(RuntimeError, match=r'jaxopt failed.*BFGS: status'):
+        jax_fitters.jaxoptfitter(lc, model, meta, log)
+    assert not list(tmp_path.glob('S5_*'))
+    assert model.parameters.c0.value == 0.99
+
+
 def test_nuts_trace_plot_splits_posterior_into_saved_figures(tmp_path):
     """Exercise ArviZ conversion and plotting with the supported API."""
     import arviz as az

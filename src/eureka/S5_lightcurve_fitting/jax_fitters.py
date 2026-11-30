@@ -115,18 +115,32 @@ def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
         numpyro_model,
         init_strategy=numpyro.infer.init_to_value(values=start),
         optimizer=optimizer,
+        return_info=True,
     )
 
     log.writelog('Running jaxopt optimizer...')
-    map_soln = run_optim(
+    map_soln, info = run_optim(
         jax.random.PRNGKey(0),
         lc.time,
         lc.flux,
         lc.unc,
     )
 
-    # Get the best fit params
     fit_params = np.array([map_soln[name] for name in freenames])
+    if info is None:
+        message = 'jaxopt failed: the optimizer did not return a status.'
+        log.writelog(message)
+        raise RuntimeError(message)
+    termination = (f'{meta.lsq_method}: status {info.status}, '
+                   f'{info.iter_num} iterations, objective {info.fun_val}')
+    if (not info.success or not np.isfinite(info.fun_val)
+            or not np.all(np.isfinite(fit_params))):
+        message = ('jaxopt failed to find a finite, converged fit '
+                   f'({termination}).')
+        log.writelog(message)
+        raise RuntimeError(message)
+    log.writelog(f'jaxopt converged ({termination}).')
+
     model.update(fit_params)
     lc.unc_fit = np.asarray(build_scatter_array_jax(
         lc.unc, lc.time, lc.nints, model.fitted_channels,
