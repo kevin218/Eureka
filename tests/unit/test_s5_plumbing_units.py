@@ -10,6 +10,7 @@ from eureka.lib.readEPF import Parameters
 from eureka.S5_lightcurve_fitting import (fitters, likelihood, models, s5_fit,
                                           utils)
 from eureka.S5_lightcurve_fitting.lightcurve import LightCurve
+from eureka.S6_planet_spectra import s6_spectra
 
 
 class _FlatModel(models.Model):
@@ -391,6 +392,47 @@ def test_save_fit_writes_fitparams_and_stage5_table(monkeypatch, tmp_path):
     np.testing.assert_allclose(captured['bin_width'], [0.25])
     np.testing.assert_allclose(captured['model_lc'], [1.0, 1.0])
     np.testing.assert_allclose(captured['residuals'], [0.1, -0.1])
+
+
+@pytest.mark.parametrize('shared', [False, True])
+@pytest.mark.parametrize('fitter', ['jaxopt', 'exoplanet'])
+def test_stage6_reads_saved_point_estimates(tmp_path, shared, fitter):
+    directory = str(tmp_path) + '/'
+    time = np.arange(3.)
+    expected = np.array([-0.01, 0.02])
+    meta = SimpleNamespace(
+        inputdir=directory, outputdir=directory, expand=1, spec_hw=3, bg_hw=7,
+        eventlabel='evt', wave_low=np.array([1., 2.]), multwhite=False,
+        wave_hi=np.array([1.5, 2.5]), nspecchan=2, sharedp=shared,
+        y_param_basic='fp', y_param='fp', planetNumber=0, channelNumber=0)
+    groups = [[0, 1]] if shared else [[0], [1]]
+    for channels in groups:
+        names = ['fp', 'fp_ch1'] if shared else ['fp']
+        flux = np.ones(len(time) * len(channels))
+        component = _FlatModel(values=flux)
+        model = models.CompositeModel(
+            [component], time=time, nchannel_fitted=len(channels),
+            fitted_channels=channels)
+        lc = SimpleNamespace(
+            white=False, share=shared, channel=channels[0], nchannel=2,
+            fitted_channels=channels, time=time, flux=flux, unc_fit=0.1*flux)
+        results = Table({'Parameter': names, 'Mean': expected[channels]})
+        fitters.save_fit(meta, lc, model, fitter, results, names)
+
+    methods = f'[{fitter}]' if shared else [fitter]
+    log = RecordingLog()
+    parse = (s6_spectra.parse_s5_saves if shared
+             else s6_spectra.parse_unshared_saves)
+    meta = parse(meta, log, methods)
+    np.testing.assert_allclose(meta.spectrum_median, expected)
+    assert np.isnan(meta.spectrum_err).all()
+    np.testing.assert_allclose(
+        s6_spectra.load_s5_saves(meta, log, methods), expected[:, None])
+    meta = s6_spectra.compute_fp(meta, log, methods)
+    np.testing.assert_allclose(meta.spectrum_median, expected)
+    assert np.isnan(meta.spectrum_err).all()
+    assert np.isnan(meta.upper_limits_3sig).all()
+    assert not meta.upper_limits_bool.any()
 
 
 def test_utils_rebin_spec_preserves_integrated_flux_for_constant_spectrum():
