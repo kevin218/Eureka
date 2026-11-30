@@ -738,6 +738,19 @@ def initialize_emcee_walkers(meta, log, ndim, lsq_sol, freepars, prior1,
     u = np.where(priortype == 'U')[0]
     lu = np.where(priortype == 'LU')[0]
     n = np.where(priortype == 'N')[0]
+    ln = np.where(priortype == 'LN')[0]
+    if np.any(freepars[ln] <= 0):
+        raise ValueError('Parameters with log-normal priors must start at '
+                         'positive values.')
+    # Log-normal parameters are perturbed multiplicatively so that every
+    # walker stays positive.
+    ln_step = 0.1*prior2[ln]
+
+    def perturb(count):
+        walkers = freepars + step_size*np.random.randn(count, ndim)
+        walkers[:, ln] = freepars[ln]*np.exp(
+            ln_step*np.random.randn(count, len(ln)))
+        return walkers
     if lsq_sol is not None and lsq_sol.cov_mat is not None:
         step_size = np.diag(lsq_sol.cov_mat)
         if np.any(step_size == 0.):
@@ -788,8 +801,7 @@ def initialize_emcee_walkers(meta, log, ndim, lsq_sol, freepars, prior1,
                                     np.exp(prior1[lu[ind_min_LU]]))/2.
 
     # Generate the walker positions
-    pos = np.array([freepars + step_size*np.random.randn(ndim)
-                    for i in range(nwalkers)])
+    pos = perturb(nwalkers)
 
     # Make sure the walker positions obey the priors
     in_range = np.array([((prior1[u] <= ii).all() and (ii <= prior2[u]).all())
@@ -822,10 +834,7 @@ def initialize_emcee_walkers(meta, log, ndim, lsq_sol, freepars, prior1,
         else:
             remove_zeroth = False
             new_nwalkers = nwalkers-len(pos)
-        pos = np.append(pos, np.array([freepars +
-                                       step_size*np.random.randn(ndim)
-                                       for i in range(new_nwalkers)
-                                       ]).reshape(-1, ndim), axis=0)
+        pos = np.append(pos, perturb(new_nwalkers), axis=0)
         if remove_zeroth:
             pos = pos[1:]
         in_range = np.array([((prior1[u] <= ii).all() and
@@ -1303,7 +1312,7 @@ def group_variables(model):
                 # If prior bounds are specified but not the prior type
                 raise IndexError("If you want to specify prior parameters, you"
                                  " must also specify the prior type: 'U', 'LU'"
-                                 ", or 'N'.")
+                                 ", 'N', or 'LN'.")
             else:
                 # If no prior is specified,
                 # assume uniform prior with infinite bounds.

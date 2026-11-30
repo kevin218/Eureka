@@ -102,11 +102,13 @@ def lnprior(theta, prior1, prior2, priortype, freenames):
     theta : ndarray
         The current estimate of the fitted parameters.
     prior1 : ndarray
-        The lower-bound for uniform/log uniform priors, or mean for
-        normal priors.
+        The lower bound for uniform priors, the natural-log lower bound for
+        log-uniform priors, the mean for normal priors, or the mean of
+        ln(theta) for log-normal priors.
     prior2 : ndarray
-        The upper-bound for uniform/log uniform priors, or std. dev. for
-        normal priors.
+        The upper bound for uniform priors, the natural-log upper bound for
+        log-uniform priors, the standard deviation for normal priors, or
+        the standard deviation of ln(theta) for log-normal priors.
     priortype : ndarray
         Keywords indicating the type of prior for each free parameter.
     freenames : iterable
@@ -122,16 +124,24 @@ def lnprior(theta, prior1, prior2, priortype, freenames):
         if (priortype[i] == 'U' and np.logical_or(theta[i] < prior1[i],
                                                   theta[i] > prior2[i])):
             return -np.inf
-        elif (priortype[i] == 'LU' and
-              np.logical_or(np.log(theta[i]) < prior1[i],
-                            np.log(theta[i]) > prior2[i])):
+        elif priortype[i] in ['LU', 'LN'] and theta[i] <= 0:
             return -np.inf
+        elif priortype[i] == 'LU':
+            if np.logical_or(np.log(theta[i]) < prior1[i],
+                             np.log(theta[i]) > prior2[i]):
+                return -np.inf
+            # A log-uniform density is proportional to 1/theta
+            lnprior_prob -= np.log(theta[i])
         elif priortype[i] == 'N':
             z = (theta[i] - prior1[i]) / prior2[i]
             lnprior_prob -= .5 * np.sum(
                 z**2 + np.log(2.0 * np.pi * prior2[i]**2))
-        elif priortype[i] not in ['U', 'LU', 'N']:
-            raise ValueError("PriorType must be 'U', 'LU', or 'N'")
+        elif priortype[i] == 'LN':
+            z = (np.log(theta[i]) - prior1[i]) / prior2[i]
+            lnprior_prob -= (.5 * (z**2 + np.log(2.0 * np.pi * prior2[i]**2))
+                             + np.log(theta[i]))
+        elif priortype[i] not in ['U', 'LU', 'N', 'LN']:
+            raise ValueError("PriorType must be 'U', 'LU', 'N', or 'LN'")
 
         # Force scatter_ppm and scatter_mult to be positive
         if "scatter_ppm" in freenames:
@@ -164,11 +174,13 @@ def lnprob(theta, lc, model, prior1, prior2, priortype, freenames):
     model : eureka.S5_lightcurve_fitting.models.CompositeModel
         The composite model to fit.
     prior1 : ndarray
-        The lower-bound for uniform/log uniform priors, or mean for
-        normal priors.
+        The lower bound for uniform priors, the natural-log lower bound for
+        log-uniform priors, the mean for normal priors, or the mean of
+        ln(theta) for log-normal priors.
     prior2 : ndarray
-        The upper-bound for uniform/log uniform priors, or std. dev. for
-        normal priors.
+        The upper bound for uniform priors, the natural-log upper bound for
+        log-uniform priors, the standard deviation for normal priors, or
+        the standard deviation of ln(theta) for log-normal priors.
     priortype : ndarray
         Keywords indicating the type of prior for each free parameter.
     freenames : iterable
@@ -227,7 +239,27 @@ def transform_log_uniform(x, a, b):
     float
         The log-uniform prior transform.
     """
-    return a * (b / a)**x
+    return np.exp(a + (b - a) * x)
+
+
+def transform_log_normal(x, mu, sigma):
+    """The log-normal prior transform function needed for dynesty.
+
+    Parameters
+    ----------
+    x : float
+        The position at which to calculate the prior.
+    mu : float
+        The mean of the parameter's natural logarithm.
+    sigma : float
+        The standard deviation of the parameter's natural logarithm.
+
+    Returns
+    -------
+    float
+        The log-normal prior transform.
+    """
+    return np.exp(norm.ppf(x, loc=mu, scale=sigma))
 
 
 def transform_normal(x, mu, sigma):
@@ -258,11 +290,13 @@ def ptform(theta, prior1, prior2, priortype):
     theta : ndarray
         The current estimate of the fitted parameters.
     prior1 : ndarray
-        The lower-bound for uniform/log uniform priors, or mean for
-        normal priors.
+        The lower bound for uniform priors, the natural-log lower bound for
+        log-uniform priors, the mean for normal priors, or the mean of
+        ln(theta) for log-normal priors.
     prior2 : ndarray
-        The upper-bound for uniform/log uniform priors, or std. dev. for
-        normal priors.
+        The upper bound for uniform priors, the natural-log upper bound for
+        log-uniform priors, the standard deviation for normal priors, or
+        the standard deviation of ln(theta) for log-normal priors.
     priortype : ndarray
         Keywords indicating the type of prior for each free parameter.
 
@@ -280,8 +314,10 @@ def ptform(theta, prior1, prior2, priortype):
             p[i] = transform_log_uniform(theta[i], prior1[i], prior2[i])
         elif priortype[i] == 'N':
             p[i] = transform_normal(theta[i], prior1[i], prior2[i])
+        elif priortype[i] == 'LN':
+            p[i] = transform_log_normal(theta[i], prior1[i], prior2[i])
         else:
-            raise ValueError("PriorType must be 'U', 'LU', or 'N'")
+            raise ValueError("PriorType must be 'U', 'LU', 'N', or 'LN'")
     return p
 
 

@@ -79,7 +79,8 @@ def test_lnprior_handles_uniform_log_uniform_normal_and_scatter_bounds():
     result = likelihood.lnprior(theta, prior1, prior2, priortype, freenames)
 
     expected_normal = -0.5*(((1.5-1.0)/0.5)**2 + np.log(2*np.pi*0.5**2))
-    assert result == pytest.approx(expected_normal)
+    # The log-uniform density is proportional to 1/theta.
+    assert result == pytest.approx(expected_normal - np.log(10.0))
     assert likelihood.lnprior(np.array([1.5, 10, 1.5, 2.0]), prior1, prior2,
                               priortype, freenames) == -np.inf
     assert likelihood.lnprior(np.array([0.5, 0.5, 1.5, 2.0]), prior1, prior2,
@@ -94,12 +95,35 @@ def test_lnprior_rejects_unknown_prior_type_and_ptform_transforms():
         likelihood.lnprior(np.array([1.0]), np.array([0.0]), np.array([1.0]),
                            np.array(['bad']), ['x'])
 
-    result = likelihood.ptform(np.array([0.25, 0.5, 0.5]),
-                               np.array([2.0, 1.0, 10.0]),
-                               np.array([6.0, 100.0, 2.0]),
-                               np.array(['U', 'LU', 'N']))
-    np.testing.assert_allclose(result[:2], [3.0, 10.0])
-    assert result[2] == pytest.approx(10.0)
+    result = likelihood.ptform(np.array([0.25, 0.5, 0.5, 0.5]),
+                               np.array([2.0, np.log(1.0), 10.0, 1.0]),
+                               np.array([6.0, np.log(100.0), 2.0, 0.5]),
+                               np.array(['U', 'LU', 'N', 'LN']))
+    np.testing.assert_allclose(result, [3.0, 10.0, 10.0, np.e])
+
+
+def test_log_priors_match_scipy_densities_and_quantiles():
+    """Log-uniform and log-normal priors use natural-log parameters."""
+    from scipy import stats
+
+    theta = np.array([0.3, 2.0])
+    prior1 = np.array([np.log(0.1), 0.2])
+    prior2 = np.array([np.log(10.0), 0.7])
+    priortype = np.array(['LU', 'LN'])
+    expected = (stats.loguniform(0.1, 10.0).logpdf(theta[0]) +
+                np.log(np.log(100.0)) +
+                stats.lognorm(0.7, scale=np.exp(0.2)).logpdf(theta[1]))
+    assert likelihood.lnprior(theta, prior1, prior2, priortype,
+                              ['a', 'b']) == pytest.approx(expected)
+    for bad in ([0.3, -2.0], [-0.3, 2.0], [20.0, 2.0]):
+        assert likelihood.lnprior(np.array(bad), prior1, prior2, priortype,
+                                  ['a', 'b']) == -np.inf
+
+    quantiles = np.array([0.1, 0.8])
+    np.testing.assert_allclose(
+        likelihood.ptform(quantiles, prior1, prior2, priortype),
+        [stats.loguniform(0.1, 10.0).ppf(0.1),
+         stats.lognorm(0.7, scale=np.exp(0.2)).ppf(0.8)])
 
 
 def test_ln_like_and_lnprob_match_manual_gaussian_result():
@@ -298,6 +322,23 @@ def test_initialize_emcee_walkers_stays_within_uniform_and_log_priors():
     assert np.all((np.log(pos[:, 1]) >= np.log(1.0)) &
                   (np.log(pos[:, 1]) <= np.log(100.0)))
     assert np.all(pos[:, 1] > 0)
+
+
+def test_initialize_emcee_walkers_keeps_log_normal_parameters_positive():
+    """Log-normal walkers are perturbed multiplicatively around the start."""
+    np.random.seed(1234)
+    meta = SimpleNamespace(run_nwalkers=200, verbose=False)
+    pos, nwalkers = fitters.initialize_emcee_walkers(
+        meta, RecordingLog(), ndim=2, lsq_sol=None,
+        freepars=np.array([0.5, 1e-3]), prior1=np.array([0.0, -7.0]),
+        prior2=np.array([1.0, 30.0]), priortype=np.array(['U', 'LN']))
+    assert nwalkers == 200
+    assert np.all(pos[:, 1] > 0)
+    with pytest.raises(ValueError, match='positive'):
+        fitters.initialize_emcee_walkers(
+            meta, RecordingLog(), ndim=1, lsq_sol=None,
+            freepars=np.array([-1.0]), prior1=np.array([0.0]),
+            prior2=np.array([1.0]), priortype=np.array(['LN']))
 
 
 @pytest.mark.parametrize('uniform_start, log_uniform_start', [
