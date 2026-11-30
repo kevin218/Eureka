@@ -516,6 +516,35 @@ def test_transit_wrappers_apply_channel_limb_darkening(model_class,
     assert pars.u2.value == 0.1
 
 
+@pytest.mark.parametrize("law", ["uniform", "linear"])
+@pytest.mark.parametrize("name,extra", [
+    ("JaxoplanetModel", {}),
+    ("FleckTransitModel", {}),
+    ("FleckTransitModel", dict(spotrad=0.05, spotlat=20.0, spotlon=10.0,
+                               spotcon=1.0, spotrot=1e12, spotstari=90.0)),
+    ("HarmonicaTransitModel", {}),
+    ("JaxoplanetStarryModel", dict(fp=0.0)),
+])
+def test_transits_ignore_inactive_limb_darkening(law, name, extra):
+    """Check Batman parity when the EPF retains unused coefficients.
+
+    Parameters
+    ----------
+    law : str
+        Declared limb-darkening law.
+    name : str
+        JAX transit wrapper to evaluate.
+    extra : dict
+        Additional parameters, such as a unit-contrast spot.
+    """
+    # u1 and u2 stay in the EPF; only the law's leading terms are active.
+    cfg = config(orbit(limb_dark=law, u1=0.4, u2=0.3, **extra),
+                 time=np.linspace(-0.05, 0.05, 41))
+    expected = models.BatmanTransitModel(**cfg).eval()
+    actual = getattr(jm, name)(**cfg).eval()
+    np.testing.assert_allclose(actual, expected, atol=2e-6, rtol=0)
+
+
 @pytest.mark.parametrize('channels,coefficients,recenter', [
     ([0, 1], [[0.3, 0.4, 0.5], [0.6, 0.7, 0.8]], True),
     ([0], [[0.3, 0.4, 0.5]], True),
