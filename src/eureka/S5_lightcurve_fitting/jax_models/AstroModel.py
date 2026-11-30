@@ -292,9 +292,23 @@ def orbital_phase_jax(astro, time):
     return jnp.where(ecc == 0., circular_phase, eccentric_phase)
 
 
-def eclipse_midpoint_jax(astro):
-    """Return the first secondary conjunction after the reference transit."""
-    if astro.get('t_secondary') is not None:
+def eclipse_midpoint_jax(astro, use_t_secondary=True):
+    """Return the first secondary conjunction after the reference transit.
+
+    Parameters
+    ----------
+    astro : dict
+        Output of :func:`compute_astroparams`.
+    use_t_secondary : bool; optional
+        If True (default), return ``t_secondary`` when it is defined.
+        If False, always return the conjunction predicted by the orbit.
+
+    Returns
+    -------
+    float or jnp.ndarray
+        The time of secondary eclipse.
+    """
+    if use_t_secondary and astro.get('t_secondary') is not None:
         return astro['t_secondary']
     ecc = astro['ecc']
     omega = astro['w_rad']
