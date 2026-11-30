@@ -225,6 +225,22 @@ def plot_phase_variations(lc, model, meta, fitter, isTitle=True):
             time = lc.time
             new_timet = new_time
 
+        # JAX light curves store masked exposures as NaNs, so mask any
+        # invalid point before binning or setting the axis limits.
+        invalid = np.zeros(np.shape(time), dtype=bool)
+        for values in (time, flux, unc):
+            invalid |= ~np.isfinite(np.ma.filled(
+                np.ma.asarray(values, dtype=float), np.nan))
+        time, flux, unc = [np.ma.masked_where(invalid, np.ma.getdata(values))
+                           for values in (time, flux, unc)]
+        invalid_model = ~(np.isfinite(np.ma.filled(
+            np.ma.asarray(model_phys, dtype=float), np.nan)) &
+            np.isfinite(np.ma.filled(
+                np.ma.asarray(new_timet, dtype=float), np.nan)))
+        model_phys, new_timet = [
+            np.ma.masked_where(invalid_model, np.ma.getdata(values))
+            for values in (model_phys, new_timet)]
+
         # Get binned data and times
         if not meta.nbin_plot or meta.nbin_plot > len(time):
             binned_time = time
@@ -232,9 +248,12 @@ def plot_phase_variations(lc, model, meta, fitter, isTitle=True):
             binned_unc = unc
         else:
             nbin_plot = meta.nbin_plot
-            binned_time = util.binData_time(time, time, nbin=nbin_plot)
-            binned_flux = util.binData_time(flux, time, nbin=nbin_plot)
-            binned_unc = util.binData_time(unc, time, nbin=nbin_plot, err=True)
+            binned_time = np.ma.masked_invalid(util.binData_time(
+                time, time, mask=invalid, nbin=nbin_plot))
+            binned_flux = np.ma.masked_invalid(util.binData_time(
+                flux, time, mask=invalid, nbin=nbin_plot))
+            binned_unc = np.ma.masked_invalid(util.binData_time(
+                unc, time, mask=invalid, nbin=nbin_plot, err=True))
 
         # Setup the figure
         fig = plt.figure(5104)
@@ -353,6 +372,8 @@ def plot_rms(lc, model, meta, fitter):
         else:
             time = lc.time
 
+        # JAX light curves store masked exposures as NaN times
+        time = np.ma.masked_invalid(time)
         residuals = np.ma.masked_invalid(flux-model_lc)
         residuals = residuals[np.ma.argsort(time)]
 
