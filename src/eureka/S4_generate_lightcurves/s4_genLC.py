@@ -433,13 +433,14 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
                     else:
                         log.writelog(
                             "    No indices found in this wavelength range.")
-                    lc_data, lc_err = compute_spectral_lightcurve(
+                    lc_data, lc_err, lc_mask = compute_spectral_lightcurve(
                         spec.optspec.values, spec.opterr.values,
-                        spec.optmask.values, index)
+                        spec.optmask.values, index, return_mask=True)
                     lc['data'][i] = lc_data
                     lc['err'][i] = lc_err
+                    lc['mask'][i] = lc_mask
                     if 'skylev' in list(spec.keys()):
-                        lc_skylev, lc_skyerr = compute_spectral_lightcurve(
+                        lc_skylev, lc_skyerr = compute_spectral_background(
                             spec.skylev.values, spec.skyerr.values,
                             spec.optmask.values, index)
                         lc['skylev'][i] = lc_skylev
@@ -530,7 +531,7 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
                     lc['skyerr_white'].attrs['time_units'] = time_units
                     lc['skyerr_white'].attrs['flux_units'] = flux_units
 
-                    lc_skylev, lc_skyerr = compute_spectral_lightcurve(
+                    lc_skylev, lc_skyerr = compute_spectral_background(
                         spec.skylev.values, spec.skyerr.values,
                         spec.optmask.values, index)
                     lc['skylev_white'][:] = lc_skylev.data
@@ -735,15 +736,52 @@ def compute_wavelength_bins(meta, wave_1d, log):
 
 def compute_spectral_lightcurve(optspec, opterr, optmask, index,
                                 return_mask=False):
-    """Average spectral columns and propagate errors for one S4 bandpass."""
+    """Average spectral columns, correcting for temporarily masked values.
+
+    Column medians estimate the typical share of the bandpass contributed by
+    each column. This assumes those shares are approximately constant in time.
+    """
     optspec_ma = np.ma.masked_where(optmask[:, index], optspec[:, index])
     opterr_ma = np.ma.masked_where(optmask[:, index], opterr[:, index])
-    lc_data = np.ma.mean(optspec_ma, axis=1)
-    lc_err = (np.sqrt(np.ma.sum(opterr_ma**2, axis=1)) /
-              np.ma.MaskedArray.count(opterr_ma, axis=1))
+    # Use the same valid measurements for the flux and its uncertainty.
+    optspec_ma = np.ma.masked_invalid(optspec_ma)
+    opterr_ma = np.ma.masked_invalid(opterr_ma)
+    mask = (np.ma.getmaskarray(optspec_ma) |
+            np.ma.getmaskarray(opterr_ma))
+    optspec_ma = np.ma.array(optspec_ma, mask=mask)
+    opterr_ma = np.ma.array(opterr_ma, mask=mask)
+
+    # The median represents each column's typical share of the bandpass.
+    # Columns with no valid values are excluded from the reference.
+    levels = np.ma.median(optspec_ma, axis=0)
+    n_columns = np.ma.count(levels)
+    available_levels = np.ma.array(
+        np.broadcast_to(levels.data, optspec_ma.shape), mask=mask)
+    total_level = np.ma.sum(levels)
+    available_level = np.ma.sum(available_levels, axis=1)
+    available_level = np.ma.masked_less_equal(available_level, 0)
+    if n_columns == 0 or np.ma.is_masked(total_level) or total_level <= 0:
+        lc_data = np.ma.masked_all(optspec_ma.shape[0])
+        lc_err = np.ma.masked_all(optspec_ma.shape[0])
+    else:
+        scale = np.ma.array(
+            total_level / (n_columns * available_level.filled(1)),
+            mask=np.ma.getmaskarray(available_level))
+        lc_data = np.ma.sum(optspec_ma, axis=1) * scale
+        lc_err = np.sqrt(np.ma.sum(opterr_ma**2, axis=1)) * scale
     if return_mask:
         return lc_data, lc_err, np.ma.getmaskarray(lc_data)
     return lc_data, lc_err
+
+
+def compute_spectral_background(skylev, skyerr, optmask, index):
+    """Average background columns and propagate their uncertainties."""
+    skylev_ma = np.ma.masked_where(optmask[:, index], skylev[:, index])
+    skyerr_ma = np.ma.masked_where(optmask[:, index], skyerr[:, index])
+    level = np.ma.mean(skylev_ma, axis=1)
+    error = (np.sqrt(np.ma.sum(skyerr_ma**2, axis=1)) /
+             np.ma.MaskedArray.count(skyerr_ma, axis=1))
+    return level, error
 
 
 def load_specific_s3_meta_info(meta):

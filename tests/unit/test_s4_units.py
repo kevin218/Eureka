@@ -258,7 +258,7 @@ def test_compute_wavelength_bins_raises_when_pixel_range_is_missing():
 
 
 def test_compute_spectral_lightcurve_averages_masked_columns_and_errors():
-    """S4 spectral binning should average flux and propagate uncertainties."""
+    """S4 binning accounts for missing columns in flux and uncertainty."""
     optspec = np.array([[10.0, 12.0, 14.0],
                         [20.0, 22.0, 24.0]])
     opterr = np.array([[1.0, 2.0, 3.0],
@@ -270,8 +270,8 @@ def test_compute_spectral_lightcurve_averages_masked_columns_and_errors():
         optspec, opterr, optmask, np.array([0, 1, 2]), return_mask=True
     )
 
-    np.testing.assert_allclose(lc_data, [12.0, 22.0])
-    np.testing.assert_allclose(lc_err, [np.sqrt(10)/2, np.sqrt(56)/3])
+    np.testing.assert_allclose(lc_data, [24*56/102, 22.0])
+    np.testing.assert_allclose(lc_err, [np.sqrt(10)*56/102, np.sqrt(56)/3])
     np.testing.assert_array_equal(lc_mask, [False, False])
 
 
