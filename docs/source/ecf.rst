@@ -56,6 +56,28 @@ minimum_sigclip_groups
 ''''''''''''''''''''''
 The minimum number of groups to switch the jump detection to use sigma clipping. The default is 100.
 
+The following optional jump-step settings default to ``None``, which leaves the installed JWST pipeline's coded default unchanged. Stage 1 does not apply CRDS parameter reference files; it still uses CRDS calibration reference files. See the `JWST jump-step arguments <https://jwst-pipeline.readthedocs.io/en/latest/jwst/jump/arguments.html>`__ for further details.
+
+expand_large_events
+'''''''''''''''''''
+Boolean. Enable expanded flagging of large cosmic-ray events (snowballs) in near-infrared detectors. This requires the jump step to run.
+
+expand_factor
+'''''''''''''
+Floating-point factor used to expand the flagged area around a snowball.
+
+min_jump_to_flag_neighbors
+''''''''''''''''''''''''''
+Minimum jump significance, in sigma, for flagging neighboring pixels. This also affects ordinary jump detection, not just snowballs.
+
+sat_required_snowball
+'''''''''''''''''''''
+Boolean. Require a saturated core when identifying a snowball, except near the detector edge as controlled by ``edge_size``.
+
+edge_size
+'''''''''
+Distance in pixels from the detector edge within which a saturated core is not required for snowball detection.
+
 skip_*
 ''''''
 If True, skip the named step.
