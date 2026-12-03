@@ -56,7 +56,7 @@ def trace_inputs(subarray='SUBSTRIP256', yoffset=0., xoffset=0.,
 @pytest.mark.parametrize('subarray', ['SUBSTRIP256', 'SUBSTRIP96'])
 @pytest.mark.parametrize('yoffset', [0., -2.5, 3.])
 def test_jwst_traces_and_additional_yoffset(reference_model, subarray,
-                                          yoffset):
+                                            yoffset):
     model, retrieve = reference_model
     data, meta, log = trace_inputs(subarray=subarray, yoffset=yoffset)
     expected = [pastasoss.get_soss_traces(245.85, order, subarray, model)
@@ -122,7 +122,7 @@ def test_xoffset_uses_reference_pupil_position_and_pivots(
 @pytest.mark.parametrize('pwcpos', [245.6, 246.])
 @pytest.mark.parametrize('xoffset', [-1e-8, 1e-8])
 def test_small_xoffset_approaches_jwst_trace(reference_model, subarray,
-                                            pwcpos, xoffset):
+                                             pwcpos, xoffset):
     """A small shift must not switch geometry or refit the reference trace."""
     model, _ = reference_model
     # Include structure that an eighth-order polynomial cannot reproduce.
@@ -232,7 +232,7 @@ def test_header_dither_threshold(reference_model, subarray, axis,
 @pytest.mark.parametrize('pwcpos', [245.6, 246.])
 @pytest.mark.parametrize('xoffset', [-2.3, 2.3])
 def test_xoffset_preserves_pupil_dependent_wavecal(reference_model, pwcpos,
-                                                  xoffset):
+                                                   xoffset):
     """Evaluate an independent quadratic wavecal, including mixed terms."""
     model, _ = reference_model
     for wavecal in model.wavecal_models:
@@ -282,7 +282,7 @@ def test_xoffset_keeps_columns_aligned_when_rotation_trims(reference_model,
 @pytest.mark.parametrize('pwcpos', [245.6, 246.])
 @pytest.mark.parametrize('xoffset', [-2., 2.])
 def test_xoffset_updates_columns_trimmed_before_translation(reference_model,
-                                                           pwcpos, xoffset):
+                                                            pwcpos, xoffset):
     """A translated trace may enter or leave columns at the detector edge."""
     model, _ = reference_model
     trace = next(t for t in model.traces if t.spectral_order == 1)
@@ -436,7 +436,7 @@ def test_median_frame_plots_requested_orders_with_valid_wavelengths(
         'flux': (['y', 'x'], np.arange(12.).reshape(3, 4)),
         'trace': (['x', 'order'], np.full((4, 2), 100.)),
         'wave_1d': (['x', 'order'], [[np.nan, 1.], [1., np.inf],
-                                    [2., 2.], [np.nan, np.nan]]),
+                                     [2., 2.], [np.nan, np.nan]]),
     }, coords={'x': np.arange(4), 'y': np.arange(3), 'order': [1, 2]},
         attrs={'mhdr': {'SUBARRAY': subarray}})
     meta = SimpleNamespace(inst='niriss', orders=orders, all_orders=[1, 2],

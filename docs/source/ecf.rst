@@ -689,15 +689,15 @@ If True, use the estimated per-pixel uncertainties during extraction. Default is
 
 betahw
 ''''''
-Half-width, in pixels, of the box used to estimate the centroid for aperture photometry. Default is ``None``.
+Half-width, in pixels, of the target-centered box used to calculate the noise-pixel parameter for aperture photometry. If ``None``, noise-pixel aperture scaling is skipped and the configured ``photap`` is used. Default is ``None``.
 
 cutoff
 ''''''
-Flux cutoff used when masking pixels during NIRSpec calibrated-spectra processing. Default is ``1e-4``.
+Flux cutoff, in MJy, used when masking pixels during NIRSpec calibrated-spectra processing. Default is ``1e-4`` MJy.
 
 wave_pixel_offset
 '''''''''''''''''
-Optional pixel offset applied to the NIRCam wavelength solution. Default is ``None``.
+Optional pixel offset applied to the polynomial NIRCam wavelength solution. Default is ``None``, which does not apply an offset.
 
 bg_deg
 ''''''
@@ -939,7 +939,7 @@ Start and End of the wavelength range being considered. Set to None to use the s
 
 wave_low & wave_hi
 ''''''''''''''''''
-Lower and upper wavelength edges to use for each spectral bin. These may be supplied as arrays.
+Lower and upper wavelength edges to use for each spectral bin. If specified, these must be lists or arrays.
 
 wave_input
 ''''''''''

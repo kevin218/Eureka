@@ -36,28 +36,27 @@ class Eureka_SuperBiasStep(Step):
     def process(self, input):
 
         # Open the input data model
-        input_model = self.prepare_output(input, open_as_ramp=True)
+        with self.prepare_output(input, open_as_ramp=True) as input_model:
 
-        # Get the name of the superbias reference file to use
-        self.bias_name = self.get_reference_file(input_model, 'superbias')
-        self.log.info('Using SUPERBIAS reference file %s', self.bias_name)
+            # Get the name of the superbias reference file to use
+            self.bias_name = self.get_reference_file(input_model, 'superbias')
+            self.log.info('Using SUPERBIAS reference file %s', self.bias_name)
 
-        # Check for a valid reference file
-        if self.bias_name == 'N/A':
-            self.log.warning('No SUPERBIAS reference file found')
-            self.log.warning('Superbias step will be skipped')
-            input_model.meta.cal_step.superbias = 'SKIPPED'
-            return input_model
+            # Check for a valid reference file
+            if self.bias_name == 'N/A':
+                self.log.warning('No SUPERBIAS reference file found')
+                self.log.warning('Superbias step will be skipped')
+                input_model.meta.cal_step.superbias = 'SKIPPED'
+                return input_model
 
-        # Open the superbias ref file data model
-        bias_model = datamodels.SuperBiasModel(self.bias_name)
+            # Open the superbias ref file data model
+            with datamodels.SuperBiasModel(self.bias_name) as bias_model:
 
-        # Do the bias subtraction
-        result = bias_sub.do_correction(input_model, bias_model,
-                                        self.s1_meta, self.s1_log)
+                # Do the bias subtraction
+                result = bias_sub.do_correction(input_model, bias_model,
+                                                self.s1_meta, self.s1_log)
 
-        # Close the superbias reference file model and set step status complete
-        bias_model.close()
-        result.meta.cal_step.superbias = 'COMPLETE'
+            # Set step status complete after closing the reference model.
+            result.meta.cal_step.superbias = 'COMPLETE'
 
-        return result
+            return result
