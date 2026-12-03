@@ -183,6 +183,17 @@ class EurekaS1Pipeline(Detector1Pipeline):
         self.jump.maximum_cores = meta.maximum_cores
         self.jump.rejection_threshold = meta.jump_rejection_threshold
         self.jump.minimum_sigclip_groups = meta.minimum_sigclip_groups
+        if meta.expand_large_events is not None:
+            self.jump.expand_large_events = meta.expand_large_events
+        if meta.expand_factor is not None:
+            self.jump.expand_factor = meta.expand_factor
+        if meta.min_jump_to_flag_neighbors is not None:
+            self.jump.min_jump_to_flag_neighbors = \
+                meta.min_jump_to_flag_neighbors
+        if meta.sat_required_snowball is not None:
+            self.jump.sat_required_snowball = meta.sat_required_snowball
+        if meta.edge_size is not None:
+            self.jump.edge_size = meta.edge_size
         self.clean_flicker_noise.skip = meta.skip_clean_flicker_noise
         self.gain_scale.skip = meta.skip_gain_scale
 

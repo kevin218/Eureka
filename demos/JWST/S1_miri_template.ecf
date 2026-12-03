@@ -19,6 +19,11 @@ skip_ramp_fitting   False
 
 #Pipeline stages parameters
 jump_rejection_threshold  4.0 # float, default is 4.0, CR sigma rejection threshold. Usually recommend a larger value for TSO data.
+expand_large_events       None # Set True to flag near-IR snowballs
+expand_factor             None # Expansion factor for snowball flagging
+min_jump_to_flag_neighbors None # Minimum jump significance for flagging neighbors
+sat_required_snowball     None # Require a saturated snowball core
+edge_size                 None # Detector-edge distance in pixels
 rscd_group_skip1    None      # Initial groups to flag in integration 1; None uses rscd_group_skip
 rscd_group_skip     1         # Initial groups to flag in integrations 2+; None uses CRDS
 
