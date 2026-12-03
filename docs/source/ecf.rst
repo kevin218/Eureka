@@ -206,11 +206,11 @@ Set True to perform row-by-row background subtraction (only useful for NIRCam).
 
 bg_x1
 '''''
-The pixel number for the end of the left background region for row-by-row background subtraction. The background region goes from the left of the subarray to this pixel.
+The pixel number for the left edge of the region excluded from row-by-row background subtraction (i.e., the first column that is *not* used as background). Columns to the left of this pixel are used as background. Pixel numbers are for the full, untrimmed detector frame (not relative to ``xwindow``).
 
 bg_x2
 '''''
-The pixel number for the start of the right background region for row-by-row background subtraction. The background region goes from this pixel to the right of the subarray.
+The pixel number for the right edge of the region excluded from row-by-row background subtraction (i.e., the last column that is *not* used as background). Columns to the right of this pixel are used as background. All columns between ``bg_x1`` and ``bg_x2`` are excluded from the background fit, so these should enclose the spectrum. Pixel numbers are for the full, untrimmed detector frame (not relative to ``xwindow``).
 
 masktrace
 '''''''''
@@ -681,11 +681,11 @@ Set True to perform row-by-row background subtraction (only useful for NIRCam).
 
 bg_x1
 '''''
-The pixel number for the end of the left background region for row-by-row background subtraction. The background region goes from the left of the subarray to this pixel.
+The pixel number for the left edge of the region excluded from row-by-row background subtraction (i.e., the first column that is *not* used as background). Columns to the left of this pixel are used as background. Pixel numbers are for the full, untrimmed detector frame (not relative to ``xwindow``).
 
 bg_x2
 '''''
-The pixel number for the start of the right background region for row-by-row background subtraction. The background region goes from this pixel to the right of the subarray.
+The pixel number for the right edge of the region excluded from row-by-row background subtraction (i.e., the last column that is *not* used as background). Columns to the right of this pixel are used as background. All columns between ``bg_x1`` and ``bg_x2`` are excluded from the background fit, so these should enclose the spectrum. Pixel numbers are for the full, untrimmed detector frame (not relative to ``xwindow``).
 
 p3thresh
 ''''''''
