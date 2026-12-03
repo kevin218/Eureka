@@ -174,7 +174,7 @@ def test_fitbg_recovers_linear_background_while_ignoring_source_region():
     meta = SimpleNamespace(bg_method='std', outputdir='')
 
     bg, outmask = background.fitbg(
-        data, meta, mask, x1=3, x2=5, deg=1, threshold=5, isplots=0
+        data, meta, mask, x1=3, x2=6, deg=1, threshold=5, isplots=0
     )
 
     np.testing.assert_allclose(bg, expected, atol=1e-12)
@@ -192,7 +192,7 @@ def test_fitbg_masks_background_outlier_before_refitting_polynomial():
     meta = SimpleNamespace(bg_method='median', outputdir='')
 
     bg, outmask = background.fitbg(
-        data, meta, mask, x1=8, x2=11, deg=1, threshold=5, isplots=0
+        data, meta, mask, x1=8, x2=12, deg=1, threshold=5, isplots=0
     )
 
     assert outmask[2, 16]
