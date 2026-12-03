@@ -227,6 +227,36 @@ def test_clip_outliers_masks_or_replaces_known_time_series_outlier():
     assert filled[10] == -99
 
 
+def test_clip_outliers_boxcar_preserves_input_masks():
+    """Boxcar filling must not unmask points masked before clipping."""
+    data = np.ones(7)
+    input_mask = np.zeros(7, dtype=bool)
+    input_mask[3] = True
+
+    filled, outliers, noutliers = clipping.clip_outliers(
+        data, RecordingLog(), wavelength=2.0, mask=input_mask, sigma=10,
+        box_width=3, fill_value='boxcar'
+    )
+
+    assert noutliers == 0
+    np.testing.assert_array_equal(outliers, input_mask)
+    np.testing.assert_array_equal(np.ma.getmaskarray(filled), input_mask)
+
+
+def test_clip_outliers_boxcar_masks_all_invalid_series():
+    """An all-invalid series must not become unmasked NaN values."""
+    data = np.full(5, np.nan)
+
+    filled, outliers, noutliers = clipping.clip_outliers(
+        data, RecordingLog(), wavelength=2.0, sigma=3, box_width=3,
+        fill_value='boxcar'
+    )
+
+    assert noutliers == 0
+    assert np.all(outliers)
+    assert np.all(np.ma.getmaskarray(filled))
+
+
 def test_trimimage_pads_out_of_bounds_pixels_and_carries_mask_uncertainty():
     """Image trimming should preserve in-bounds pixels and mask padding."""
     data = np.arange(25).reshape(5, 5)
@@ -305,3 +335,22 @@ def test_metaclass_missing_file_requires_kwargs(tmp_path):
     """MetaClass should fail clearly when an ECF file is missing."""
     with pytest.raises(ValueError, match='does not exist'):
         readECF.MetaClass(folder=str(tmp_path), file='missing.ecf')
+
+
+def test_metaclass_writes_legacy_mad_parameter(tmp_path):
+    """Writing an ECF preserves legacy MAD parameter names."""
+    ecf = tmp_path/'S4_demo.ecf'
+    ecf.write_text(
+        'topdir "."\n'
+        'inputdir "input"\n'
+        'outputdir "output"\n'
+        'mad_sigma 7\n'
+    )
+
+    meta = readECF.MetaClass(folder=str(tmp_path), file='S4_demo.ecf',
+                             stage=4)
+    assert meta.maed_sigma == 7
+    meta.maed_sigma = 3
+    meta.write(str(tmp_path))
+
+    assert 'mad_sigma 3' in ecf.read_text()
