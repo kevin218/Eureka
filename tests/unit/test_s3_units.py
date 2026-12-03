@@ -199,6 +199,22 @@ def test_fitbg_masks_background_outlier_before_refitting_polynomial():
     np.testing.assert_allclose(bg, expected, atol=1e-12)
 
 
+def test_fitbg_negative_degree_uses_median_of_unmasked_background_pixels():
+    """Check deg<0 takes the median of good background pixels only."""
+    data = np.full((4, 20), 10.)
+    data[:, 8:12] += 100
+    data[1, 2] = 1000
+    mask = np.zeros_like(data, dtype=bool)
+    mask[1, 2] = True
+    meta = SimpleNamespace(bg_method='std', outputdir='')
+
+    bg, _ = background.fitbg(
+        data, meta, mask, x1=8, x2=11, deg=-1, threshold=5, isplots=0
+    )
+
+    np.testing.assert_allclose(bg, 10.)
+
+
 def test_fitbg2_uses_explicit_background_mask_regions():
     """Validate complex background masks for orders/source regions."""
     y, x = np.indices((4, 9), dtype=float)
