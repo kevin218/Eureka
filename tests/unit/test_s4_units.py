@@ -88,6 +88,7 @@ def test_get_outliers_flags_noisy_spectral_column_and_returns_plot_payload():
 
     np.testing.assert_array_equal(flagged, [noisy_col])
     assert pp['maed'][noisy_col] > 1e5
+    assert pp['x'][-1] == nwave - 1
     assert pp['x_maed_outliers'].tolist() == [noisy_col]
     assert set(pp) == {
         'x', 'x_mask', 'x_maed_outliers', 'x_dev_outliers', 'maed', 'dev',
