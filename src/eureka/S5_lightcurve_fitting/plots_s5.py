@@ -2,19 +2,18 @@ import os
 import warnings
 from copy import deepcopy
 
+import arviz as az
+import corner
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import rcParams
 from matplotlib.patches import Ellipse
+from scipy import stats
 
 try:
     from mc3.stats import time_avg
 except ModuleNotFoundError:
     time_avg = None
-import arviz as az
-import astropy.units as unit
-import corner
-from scipy import stats
 
 try:
     from harmonica import HarmonicaTransit
