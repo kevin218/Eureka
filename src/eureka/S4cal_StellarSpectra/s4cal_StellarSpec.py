@@ -18,6 +18,29 @@ from .plots_s4cal import plot_stellarSpec, plot_whitelc
 from .s4cal_meta import S4cal_MetaClass
 
 
+def shift_t0_to_window(t0, period, time):
+    '''Shift t0 by an integer number of orbits to the occultation closest to
+    the middle of the observations.
+
+    Parameters
+    ----------
+    t0 : float
+        The time of mid-occultation.
+    period : float
+        The orbital period (in the same units as t0).
+    time : np.ndarray
+        The observation times (in the same units as t0).
+
+    Returns
+    -------
+    float
+        The shifted time of mid-occultation. This is unchanged if t0 is
+        already the occultation closest to the mean observation time.
+    '''
+    n_orbits = np.round((np.mean(time)-t0)/period)
+    return t0 + n_orbits*period
+
+
 def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
     '''Generate median calibrated stellar spectra using in-occultation data
     and out-of-occultation baseline.  The outputs also include the standard
@@ -135,10 +158,8 @@ def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
         ars = meta.ars
         cosi = np.cos(meta.inc*np.pi/180)
 
-        # This code snippet will automatically make sure t0 is within
-        # the current observation window
-        nOrbits = (np.mean(spec.time.data)-t0) // p + 1
-        t0 += nOrbits*p
+        # Make sure t0 is within the current observation window
+        t0 = shift_t0_to_window(t0, p, spec.time.data)
 
         # total occultation duration
         if meta.t14 is None:

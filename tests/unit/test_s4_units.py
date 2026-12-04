@@ -6,6 +6,7 @@ from astropy.convolution import Box1DKernel, convolve
 from tests.unit.helpers import RecordingLog
 
 from eureka.S4_generate_lightcurves import drift, outliers, s4_genLC
+from eureka.S4cal_StellarSpectra import s4cal_StellarSpec as s4cal
 
 
 class _Values:
@@ -287,3 +288,26 @@ def test_compute_spectral_lightcurve_masks_fully_masked_integrations():
     assert lc_data[1] == pytest.approx(20.0)
     assert lc_err[1] == pytest.approx(2.0)
     np.testing.assert_array_equal(lc_mask, [True, False])
+
+
+@pytest.mark.parametrize('t0', [61287.1873, 61287.3, 61287.2173 + 5.3588,
+                                61287.1873 - 68*5.3588])
+def test_s4cal_shift_t0_to_window_keeps_or_moves_t0_into_window(t0):
+    """t0 should end up within half a period of the mean observation time."""
+    time = np.linspace(61287.0473, 61287.3870, 100)
+    period = 5.3588
+
+    shifted = s4cal.shift_t0_to_window(t0, period, time)
+
+    assert abs(shifted - np.mean(time)) <= period/2
+    assert (shifted - t0)/period == pytest.approx(
+        round((shifted - t0)/period))
+
+
+def test_s4cal_shift_t0_to_window_does_not_move_t0_already_in_window():
+    """Regression test: t0 earlier than the mean time was shifted an orbit."""
+    time = np.linspace(61287.0473, 61287.3870, 100)
+
+    shifted = s4cal.shift_t0_to_window(61287.1873, 5.3588, time)
+
+    assert shifted == pytest.approx(61287.1873)
