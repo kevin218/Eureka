@@ -63,7 +63,7 @@ def read(filename, data, meta, log):
         dq = hdulist['DQ', 1].data
         v0 = hdulist['VAR_RNOISE', 1].data
         int_times = hdulist['INT_TIMES', 1].data
-        
+
         if 'INT_TIMES_STRIPE' in hdulist:
             # Record stripe times if using superstripe readout mode
             int_times_stripe = hdulist['INT_TIMES_STRIPE', 1].data
