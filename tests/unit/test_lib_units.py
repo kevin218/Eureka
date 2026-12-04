@@ -7,11 +7,28 @@ import pytest
 from astropy.utils.exceptions import AstropyUserWarning
 from tests.unit.helpers import RecordingLog
 
-from eureka.lib import (clipping, gaussian, imageedit, interp2d, meanerr,
-                        naninterp1d, readECF, smooth, sort_nicely, util)
+from eureka.lib import (centroid, clipping, gaussian, imageedit, interp2d,
+                        meanerr, naninterp1d, readECF, smooth, sort_nicely, util)
 from eureka.lib.readEPF import Parameters
 from eureka.lib.split_channels import get_trim, split
 from eureka.S5_lightcurve_fitting import models
+
+
+def test_ctrgauss_trim_includes_both_sides_of_each_axis(monkeypatch):
+    data = np.arange(81.0).reshape(9, 9)
+    mask = np.zeros_like(data, dtype=bool)
+    mask[6, 6] = True
+
+    def fit(image, indarr, guess, mask):
+        assert image.shape == (5, 5)
+        assert mask.shape == (5, 5)
+        assert mask[-1, -1]
+        return np.array([1, 1, 2, 2, 1]), None
+
+    monkeypatch.setattr(centroid.g, 'fitgaussian', fit)
+    np.testing.assert_array_equal(
+        centroid.ctrgauss(data, guess=np.array([4, 4]), mask=mask, trim=2),
+        [4, 4])
 
 
 def test_gaussian_1d_matches_analytic_pdf_and_background():
