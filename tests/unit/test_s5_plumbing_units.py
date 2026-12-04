@@ -8,7 +8,7 @@ from tests.unit.helpers import RecordingLog
 
 from eureka.lib.readEPF import Parameters
 from eureka.S5_lightcurve_fitting import (fitters, likelihood, models, s5_fit,
-                                          utils)
+                                          s5_meta, utils)
 from eureka.S5_lightcurve_fitting.lightcurve import LightCurve
 
 
@@ -119,21 +119,49 @@ def test_dynesty_sampling_name_preserves_string_method(method):
     assert fitters._get_dynesty_sampling_name(sampler) == method
 
 
+def _emcee_meta(**kwargs):
+    values = dict(spec_hw=5, bg_hw=10, fit_par='params', fit_method=['emcee'],
+                  run_myfuncs=[], run_nsteps=10, run_nwalkers=6, run_nburn=2,
+                  topdir='.')
+    values.update(kwargs)
+    meta = SimpleNamespace(**values)
+    s5_meta.S5MetaClass.set_defaults(meta)
+    return meta
+
+
 @pytest.mark.parametrize('stretch_scale', [1.5, 2.0, 7.0])
-def test_emcee_stretch_scale_configures_sampler_move(stretch_scale):
-    """The configured scale must reach emcee's active proposal move."""
-    move = fitters._get_emcee_move(stretch_scale)
-    sampler = fitters.emcee.EnsembleSampler(
-        6, 2, lambda x: -np.sum(x**2), moves=move
-    )
+def test_emcee_stretch_scale_configures_sampler_move(stretch_scale, monkeypatch):
+    meta = _emcee_meta(stretch_scale=stretch_scale)
+    meta.ncpu = 1
+    meta.isplots_S5 = 0
+    monkeypatch.setattr(fitters, 'group_variables',
+                        lambda model: ([0, 0], [0, 0], [1, 1], [], []))
+    monkeypatch.setattr(fitters, 'initialize_emcee_walkers',
+                        lambda *args: (np.zeros((6, 2)), 6))
+    monkeypatch.setattr(fitters, 'lnprob', lambda *args: 0)
 
-    assert sampler._moves[0].a == pytest.approx(stretch_scale)
+    class SamplerReached(Exception):
+        pass
+
+    def capture_sampler(*args, **kwargs):
+        assert isinstance(kwargs['moves'], fitters.emcee.moves.StretchMove)
+        assert kwargs['moves'].a == pytest.approx(stretch_scale)
+        raise SamplerReached
+
+    monkeypatch.setattr(fitters.emcee, 'EnsembleSampler', capture_sampler)
+    with pytest.raises(SamplerReached):
+        fitters.emceefitter(SimpleNamespace(freenames=['a', 'b']), None,
+                            meta, RecordingLog())
 
 
-@pytest.mark.parametrize('stretch_scale', [1.0, 0.5, -2.0])
+def test_emcee_stretch_scale_defaults_to_two():
+    assert _emcee_meta().stretch_scale == 2.0
+
+
+@pytest.mark.parametrize('stretch_scale', [1.0, 0.5, -2.0, np.nan])
 def test_emcee_stretch_scale_rejects_invalid_values(stretch_scale):
     with pytest.raises(ValueError, match='must be greater than 1'):
-        fitters._get_emcee_move(stretch_scale)
+        _emcee_meta(stretch_scale=stretch_scale)
 
 
 def test_update_uncertainty_applies_scatter_mult_per_channel():

@@ -149,6 +149,8 @@ class S5MetaClass(MetaClass):
             self.run_nwalkers = getattr(self, 'run_nwalkers')
             self.run_nburn = getattr(self, 'run_nburn')
             self.stretch_scale = getattr(self, 'stretch_scale', 2.0)
+            if not self.stretch_scale > 1:
+                raise ValueError('stretch_scale must be greater than 1.')
 
         # dynesty inputs
         self.run_nlive = getattr(self, 'run_nlive', 'min')
