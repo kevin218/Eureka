@@ -101,7 +101,7 @@ Installing with the repository ``environment.yml``
 The repository also includes an ``environment.yml`` file for users who want the
 repository-managed conda environment. This file is generated from
 ``pyproject.toml`` and should not be edited manually. It currently constrains
-the repository-managed conda environment to Python 3.11-3.12 on
+the repository-managed conda environment to Python 3.11-3.14 on
 ``linux-64`` and native Apple Silicon (``osx-arm64``) for versions that
 include JAX support.
 

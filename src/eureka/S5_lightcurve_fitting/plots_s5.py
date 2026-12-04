@@ -1,26 +1,26 @@
 import os
-import sys
+import warnings
 from copy import deepcopy
 
+import arviz as az
+import astropy.units as unit
+import corner
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import rcParams
 from matplotlib.patches import Ellipse
+from scipy import stats
 
 try:
     from mc3.stats import time_avg
 except ModuleNotFoundError:
-    print("Could not import MC3. No RMS time-averaging plots will be made.")
-import arviz as az
-import corner
-from scipy import stats
+    time_avg = None
 
 try:
     from harmonica import HarmonicaTransit
 except ModuleNotFoundError:
     # Harmonica hasn't been installed
     pass
-import warnings
 
 warnings.filterwarnings("ignore", message='Ignoring specified arguments in '
                                           'this call because figure with num')
@@ -349,12 +349,14 @@ def plot_rms(lc, model, meta, fitter):
         raise ValueError(f'Expected type str for fitter, instead received a '
                          f'{type(fitter)}')
 
+    if time_avg is None:
+        warnings.warn("Could not import MC3. No RMS time-averaging plots will "
+                      "be made.")
+        return
+
     model_eval = model.eval(incl_GP=True)
 
     for channel in lc.fitted_channels:
-        if 'mc3.stats' not in sys.modules:
-            # If MC3 failed to load, exit for loop
-            break
         flux = deepcopy(lc.flux)
         model_lc = deepcopy(model_eval)
 
