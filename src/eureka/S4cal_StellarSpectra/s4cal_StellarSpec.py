@@ -10,9 +10,8 @@ import astraeus.xarrayIO as xrio
 import numpy as np
 import scipy.interpolate as spi
 
-from ..lib import logedit
+from ..lib import logedit, util
 from ..lib import manageevent as me
-from ..lib import util
 from ..S3_data_reduction.sigrej import sigrej
 from ..version import version
 from .plots_s4cal import plot_stellarSpec, plot_whitelc
@@ -93,7 +92,8 @@ def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
         meta.filename_S3_SpecData.split(os.path.sep)[-1])
     log.writelog(f"Loading S3 save file:\n{specData_savefile}",
                  mute=(not meta.verbose))
-    spec = xrio.readXR(specData_savefile)
+    with xrio.readXR(specData_savefile) as spec:
+        spec.load()
 
     # Select specific spectral order
     if meta.s4_order is not None:
@@ -254,4 +254,5 @@ def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
     if meta.isplots_S4cal >= 2:
         plot_stellarSpec(meta, ds)
 
+    log.closelog()
     return meta, spec, ds

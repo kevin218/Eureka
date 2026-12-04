@@ -11,10 +11,9 @@ from astropy.io import fits
 from tqdm import tqdm
 
 from ..lib import suntimecorr, utc_tt, util
-from . import background
+from . import background, nircam, plots_s3, sigrej, source_pos
 from . import bright2flux as b2f
 from . import hst_scan as hst
-from . import nircam, plots_s3, sigrej, source_pos
 
 
 def preparation_step(meta, log):
@@ -414,7 +413,8 @@ def read(filename, data, meta, log):
         The current log.
     '''
     # Determine image size and filter/grism
-    with fits.open(filename) as hdulist:
+    # Returned arrays must remain usable without locking the source FITS file.
+    with fits.open(filename, memmap=False) as hdulist:
         data.attrs['filename'] = filename
         data.attrs['mhdr'] = hdulist[0].header
         data.attrs['shdr'] = hdulist[1].header
