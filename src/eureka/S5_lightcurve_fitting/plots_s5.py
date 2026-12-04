@@ -3,7 +3,6 @@ import warnings
 from copy import deepcopy
 
 import arviz as az
-import astropy.units as unit
 import corner
 import matplotlib.pyplot as plt
 import numpy as np
