@@ -8,7 +8,8 @@ from astropy.utils.exceptions import AstropyUserWarning
 from tests.unit.helpers import RecordingLog
 
 from eureka.lib import (centroid, clipping, gaussian, imageedit, interp2d,
-                        meanerr, naninterp1d, readECF, smooth, sort_nicely, util)
+                        meanerr, naninterp1d, readECF, smooth, sort_nicely,
+                        util)
 from eureka.lib.readEPF import Parameters
 from eureka.lib.split_channels import get_trim, split
 from eureka.S5_lightcurve_fitting import models
