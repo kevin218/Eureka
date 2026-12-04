@@ -10,6 +10,7 @@ from eureka.lib.readEPF import Parameters
 from eureka.S5_lightcurve_fitting import (fitters, likelihood, models, s5_fit,
                                           utils)
 from eureka.S5_lightcurve_fitting.lightcurve import LightCurve
+from eureka.S6_planet_spectra import s6_spectra
 
 
 class _FlatModel(models.Model):
@@ -78,7 +79,8 @@ def test_lnprior_handles_uniform_log_uniform_normal_and_scatter_bounds():
     result = likelihood.lnprior(theta, prior1, prior2, priortype, freenames)
 
     expected_normal = -0.5*(((1.5-1.0)/0.5)**2 + np.log(2*np.pi*0.5**2))
-    assert result == pytest.approx(expected_normal)
+    # The log-uniform density is proportional to 1/theta.
+    assert result == pytest.approx(expected_normal - np.log(10.0))
     assert likelihood.lnprior(np.array([1.5, 10, 1.5, 2.0]), prior1, prior2,
                               priortype, freenames) == -np.inf
     assert likelihood.lnprior(np.array([0.5, 0.5, 1.5, 2.0]), prior1, prior2,
@@ -93,12 +95,35 @@ def test_lnprior_rejects_unknown_prior_type_and_ptform_transforms():
         likelihood.lnprior(np.array([1.0]), np.array([0.0]), np.array([1.0]),
                            np.array(['bad']), ['x'])
 
-    result = likelihood.ptform(np.array([0.25, 0.5, 0.5]),
-                               np.array([2.0, 1.0, 10.0]),
-                               np.array([6.0, 100.0, 2.0]),
-                               np.array(['U', 'LU', 'N']))
-    np.testing.assert_allclose(result[:2], [3.0, 10.0])
-    assert result[2] == pytest.approx(10.0)
+    result = likelihood.ptform(np.array([0.25, 0.5, 0.5, 0.5]),
+                               np.array([2.0, np.log(1.0), 10.0, 1.0]),
+                               np.array([6.0, np.log(100.0), 2.0, 0.5]),
+                               np.array(['U', 'LU', 'N', 'LN']))
+    np.testing.assert_allclose(result, [3.0, 10.0, 10.0, np.e])
+
+
+def test_log_priors_match_scipy_densities_and_quantiles():
+    """Log-uniform and log-normal priors use natural-log parameters."""
+    from scipy import stats
+
+    theta = np.array([0.3, 2.0])
+    prior1 = np.array([np.log(0.1), 0.2])
+    prior2 = np.array([np.log(10.0), 0.7])
+    priortype = np.array(['LU', 'LN'])
+    expected = (stats.loguniform(0.1, 10.0).logpdf(theta[0]) +
+                np.log(np.log(100.0)) +
+                stats.lognorm(0.7, scale=np.exp(0.2)).logpdf(theta[1]))
+    assert likelihood.lnprior(theta, prior1, prior2, priortype,
+                              ['a', 'b']) == pytest.approx(expected)
+    for bad in ([0.3, -2.0], [-0.3, 2.0], [20.0, 2.0]):
+        assert likelihood.lnprior(np.array(bad), prior1, prior2, priortype,
+                                  ['a', 'b']) == -np.inf
+
+    quantiles = np.array([0.1, 0.8])
+    np.testing.assert_allclose(
+        likelihood.ptform(quantiles, prior1, prior2, priortype),
+        [stats.loguniform(0.1, 10.0).ppf(0.1),
+         stats.lognorm(0.7, scale=np.exp(0.2)).ppf(0.8)])
 
 
 def test_ln_like_and_lnprob_match_manual_gaussian_result():
@@ -299,6 +324,23 @@ def test_initialize_emcee_walkers_stays_within_uniform_and_log_priors():
     assert np.all(pos[:, 1] > 0)
 
 
+def test_initialize_emcee_walkers_keeps_log_normal_parameters_positive():
+    """Log-normal walkers are perturbed multiplicatively around the start."""
+    np.random.seed(1234)
+    meta = SimpleNamespace(run_nwalkers=200, verbose=False)
+    pos, nwalkers = fitters.initialize_emcee_walkers(
+        meta, RecordingLog(), ndim=2, lsq_sol=None,
+        freepars=np.array([0.5, 1e-3]), prior1=np.array([0.0, -7.0]),
+        prior2=np.array([1.0, 30.0]), priortype=np.array(['U', 'LN']))
+    assert nwalkers == 200
+    assert np.all(pos[:, 1] > 0)
+    with pytest.raises(ValueError, match='positive'):
+        fitters.initialize_emcee_walkers(
+            meta, RecordingLog(), ndim=1, lsq_sol=None,
+            freepars=np.array([-1.0]), prior1=np.array([0.0]),
+            prior2=np.array([1.0]), priortype=np.array(['LN']))
+
+
 @pytest.mark.parametrize('uniform_start, log_uniform_start', [
     pytest.param(-2.0, 2.0, id='both-lower'),
     pytest.param(4.0, 32.0, id='both-upper'),
@@ -391,6 +433,62 @@ def test_save_fit_writes_fitparams_and_stage5_table(monkeypatch, tmp_path):
     np.testing.assert_allclose(captured['bin_width'], [0.25])
     np.testing.assert_allclose(captured['model_lc'], [1.0, 1.0])
     np.testing.assert_allclose(captured['residuals'], [0.1, -0.1])
+
+
+@pytest.mark.parametrize('shared', [False, True])
+@pytest.mark.parametrize('fitter', ['jaxopt', 'exoplanet'])
+def test_stage6_reads_saved_point_estimates(tmp_path, shared, fitter):
+    """Round-trip Stage 5 point estimates through Stage 6 spectrum loaders.
+
+    Check the direct parameter and dayside-flux products, including the
+    absence of posterior uncertainties and upper limits.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for the Stage 5 files.
+    shared : bool
+        Whether the channels are stored in one shared fit or in separate files.
+    fitter : str
+        Name used in the saved result filenames, ``'jaxopt'`` or
+        ``'exoplanet'``.
+    """
+    directory = str(tmp_path) + '/'
+    time = np.arange(3.)
+    expected = np.array([-0.01, 0.02])
+    meta = SimpleNamespace(
+        inputdir=directory, outputdir=directory, expand=1, spec_hw=3, bg_hw=7,
+        eventlabel='evt', wave_low=np.array([1., 2.]), multwhite=False,
+        wave_hi=np.array([1.5, 2.5]), nspecchan=2, sharedp=shared,
+        y_param_basic='fp', y_param='fp', planetNumber=0, channelNumber=0)
+    groups = [[0, 1]] if shared else [[0], [1]]
+    for channels in groups:
+        names = ['fp', 'fp_ch1'] if shared else ['fp']
+        flux = np.ones(len(time) * len(channels))
+        component = _FlatModel(values=flux)
+        model = models.CompositeModel(
+            [component], time=time, nchannel_fitted=len(channels),
+            fitted_channels=channels)
+        lc = SimpleNamespace(
+            white=False, share=shared, channel=channels[0], nchannel=2,
+            fitted_channels=channels, time=time, flux=flux, unc_fit=0.1*flux)
+        results = Table({'Parameter': names, 'Mean': expected[channels]})
+        fitters.save_fit(meta, lc, model, fitter, results, names)
+
+    methods = f'[{fitter}]' if shared else [fitter]
+    log = RecordingLog()
+    parse = (s6_spectra.parse_s5_saves if shared
+             else s6_spectra.parse_unshared_saves)
+    meta = parse(meta, log, methods)
+    np.testing.assert_allclose(meta.spectrum_median, expected)
+    assert np.isnan(meta.spectrum_err).all()
+    np.testing.assert_allclose(
+        s6_spectra.load_s5_saves(meta, log, methods), expected[:, None])
+    meta = s6_spectra.compute_fp(meta, log, methods)
+    np.testing.assert_allclose(meta.spectrum_median, expected)
+    assert np.isnan(meta.spectrum_err).all()
+    assert np.isnan(meta.upper_limits_3sig).all()
+    assert not meta.upper_limits_bool.any()
 
 
 def test_utils_rebin_spec_preserves_integrated_flux_for_constant_spectrum():

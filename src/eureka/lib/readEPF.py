@@ -20,13 +20,17 @@ class Parameter:
             The parameter type from ['free','fixed','independent','shared',
             'white_free', 'white_fixed'].
         priorpar1 : float, int, str, list, tuple; optional
-            The first prior input value: lower-bound for uniform/log uniform
-            priors, or mean for normal priors. Defaults to None.
+            The first prior input value: lower bound for uniform priors,
+            natural-log lower bound for log-uniform priors, mean for normal
+            priors, or mean of the natural log for log-normal priors.
+            Defaults to None.
         priorpar2 : float, int, str, list, tuple; optional
-            The second prior input value: upper-bound for uniform/log uniform
-            priors, or std. dev. for normal priors. Defaults to None.
+            The second prior input value: upper bound for uniform priors,
+            natural-log upper bound for log-uniform priors, std. dev. for
+            normal priors, or std. dev. of the natural log for log-normal
+            priors. Defaults to None.
         prior : str; optional
-            Type of prior, ['U','LU','N']. Defaults to None.
+            Type of prior, ['U','LU','N','LN']. Defaults to None.
         """
         # Set the attributes
         self.name = name

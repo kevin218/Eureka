@@ -393,7 +393,7 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                     if not meta.ff_outlier and not meta.skip_bg:
                         data = inst.flag_bg(data, meta, log)
 
-                    # Do the background subtraction
+                    # Subtract the background after either outlier routine.
                     data = bg.BGsubtraction(data, meta, log,
                                             m, meta.isplots_S3)
 

@@ -18,6 +18,14 @@ There are two supported installation routes:
 The examples below use the ``v1.4`` tag. If you prefer a different branch or
 tag, substitute that ref in the Git URL shown below.
 
+Versions that include JAX-based Stage 5 fitting require native Apple Silicon
+Python on macOS. The required JAX versions have no Intel macOS wheels, so
+native Intel macOS and Intel Python under Rosetta are outside the supported
+installation paths for these versions. On an Intel Mac, use a pre-JAX
+release such as ``v1.4`` or run the JAX-enabled version on a supported Linux
+system. See the
+`JAX 0.5.0 release notes <https://docs.jax.dev/en/latest/changelog.html#jax-0-5-0-jan-17-2025>`_.
+
 If you are using a macOS device with an Apple Silicon processor (for example,
 M1), you may need to use the ``environment.yml`` route below because some pip
 dependencies have been reported to fail to build on that platform.
@@ -93,7 +101,9 @@ Installing with the repository ``environment.yml``
 The repository also includes an ``environment.yml`` file for users who want the
 repository-managed conda environment. This file is generated from
 ``pyproject.toml`` and should not be edited manually. It currently constrains
-the repository-managed conda environment to Python 3.11-3.14.
+the repository-managed conda environment to Python 3.11-3.14 on
+``linux-64`` and native Apple Silicon (``osx-arm64``) for versions that
+include JAX support.
 
 This route is especially useful for contributors and for users who want the
 repository-managed environment. To install this way:
