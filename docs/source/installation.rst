@@ -93,7 +93,7 @@ Installing with the repository ``environment.yml``
 The repository also includes an ``environment.yml`` file for users who want the
 repository-managed conda environment. This file is generated from
 ``pyproject.toml`` and should not be edited manually. It currently constrains
-the repository-managed conda environment to Python 3.11-3.14.
+the repository-managed conda environment to Python 3.11-3.15.
 
 This route is especially useful for contributors and for users who want the
 repository-managed environment. To install this way:
@@ -102,7 +102,7 @@ repository-managed environment. To install this way:
 
 	git clone -b v1.4 https://github.com/kevin218/Eureka.git
 	cd Eureka
-	conda env create --file environment.yml --force
+	conda env create --file environment.yml
 	conda activate eureka
 	python -m pip install --no-deps .
 
@@ -112,8 +112,12 @@ Upgrading your Eureka! installation
 The safest and most reliable way to upgrade ``Eureka!`` is to create a fresh
 environment and reinstall the desired version there. Trying to mutate an older
 environment in place can lead to dependency mismatches, and we cannot provide
-support for upgrades performed that way.
+support for upgrades performed that way. Remove the old environment and create a new one with:
 
+.. code-block:: bash
+
+	conda env remove --name eureka
+	conda env create --file environment.yml
 
 Additional ExoTiC-LD Downloads
 ------------------------------
