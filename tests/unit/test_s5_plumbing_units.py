@@ -130,7 +130,8 @@ def _emcee_meta(**kwargs):
 
 
 @pytest.mark.parametrize('stretch_scale', [1.5, 2.0, 7.0])
-def test_emcee_stretch_scale_configures_sampler_move(stretch_scale, monkeypatch):
+def test_emcee_stretch_scale_configures_sampler_move(
+        stretch_scale, monkeypatch):
     meta = _emcee_meta(stretch_scale=stretch_scale)
     meta.ncpu = 1
     meta.isplots_S5 = 0
