@@ -704,7 +704,7 @@ def median_frame(data, meta, m, medflux, order=None):
     fig.set_size_inches(8, 4, forward=True)
     fig.clf()
     plt.title("Cleaned Median Frame")
-    plt.imshow(medflux, origin='lower', aspect='equal',
+    plt.imshow(medflux, origin='lower', aspect='auto',
                vmin=vmin, vmax=vmax, interpolation='nearest',
                extent=[xmin, xmax, ymin, ymax], cmap=cmap)
 
@@ -927,7 +927,7 @@ def phot_centroid_fgc(img, mask, x, y, sx, sy, i, m, meta):
     plt.suptitle('Centroid gaussian fit')
 
     # Image of source
-    ax[1, 0].imshow(img, origin='lower', aspect='equal',
+    ax[1, 0].imshow(img, origin='lower', aspect='auto',
                     interpolation='nearest')
 
     # X gaussian plot
@@ -1308,7 +1308,7 @@ def stddev_profile(meta, n, m, stdevs, p7thresh):
     fig.clf()
     cmap = plt.cm.viridis.copy()
     plt.title(f'Std. Dev. from Optimal Profile - Integration {n}')
-    plt.imshow(stdevs, origin='lower', aspect='equal',
+    plt.imshow(stdevs, origin='lower', aspect='auto',
                vmax=p7thresh, vmin=0, cmap=cmap,
                interpolation='nearest')
     plt.ylabel('Relative Pixel Position')
