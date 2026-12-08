@@ -2,9 +2,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import xarray as xr
 from astropy.convolution import Box1DKernel, convolve
 from tests.unit.helpers import RecordingLog
 
+from eureka.lib.readECF import MetaClass
 from eureka.S4_generate_lightcurves import drift, outliers, s4_genLC
 from eureka.S4cal_StellarSpectra import s4cal_StellarSpec as s4cal
 
@@ -311,3 +313,103 @@ def test_s4cal_shift_t0_to_window_does_not_move_t0_already_in_window():
     shifted = s4cal.shift_t0_to_window(61287.1873, 5.3588, time)
 
     assert shifted == pytest.approx(61287.1873)
+
+
+@pytest.fixture
+def run_s4cal_photometry(tmp_path, monkeypatch):
+    time = np.arange(31, dtype=float)
+
+    def run(t0, base_dur=None, rejected=None, inc=90, t23=2):
+        flux = 100.0 + time
+        for center, level in zip(np.atleast_1d(t0), [90, 80, 70]):
+            flux[center-2:center+3] = [level + 8, level - 1, level,
+                                       level + 1, level + 8]
+        spec = xr.Dataset(
+            {'aplev': ('time', flux), 'wave_1d': ('wavelength', [2.0])},
+            coords={'time': time})
+        spec.aplev.attrs.update(flux_units='electron', time_units='days')
+        spec.wave_1d.attrs['wave_units'] = 'micron'
+
+        (tmp_path / 'S4cal_test.ecf').write_text(
+            f'topdir {str(tmp_path)!r}\ninputdir Stage3\noutputdir Stage4cal\n'
+            f't0 {t0!r}\nperiod 10\nbase_dur {base_dur!r}\n'
+            f'rprs 0.1\nars 5\ninc {inc}\nt14 4\nt23 {t23}\n'
+            'isplots_S4cal 2\nverbose False\n')
+        s3_meta = MetaClass(topdir=tmp_path, outputdir='Stage3', s3_logname='',
+                            filename_S3_SpecData='input.h5', photometry=True)
+        monkeypatch.setattr(s4cal.xrio, 'readXR', lambda *args: spec)
+        if rejected is None:
+            rejected = np.zeros(time.size, dtype=bool)
+        monkeypatch.setattr(s4cal, 'sigrej', lambda *args, **kwargs: rejected)
+        selections = []
+
+        def record_plot(optspec, times, meta, *args, **kwargs):
+            selections.append((np.flatnonzero(meta.baseline_mask),
+                               np.flatnonzero(meta.occultation_mask)))
+            return None, None
+
+        monkeypatch.setattr(s4cal, 'plot_whitelc', record_plot)
+        monkeypatch.setattr(s4cal, 'plot_stellarSpec', lambda *args: None)
+        _, _, result = s4cal.medianCalSpec(
+            'test', ecf_path=tmp_path, s3_meta=s3_meta)
+        return result, selections, flux
+
+    return run
+
+
+def test_s4cal_multiple_events_keep_times_and_exclude_all_from_baselines(
+        run_s4cal_photometry):
+    result, selections, flux = run_s4cal_photometry([5, 15, 25])
+    expected_baseline = np.r_[0:3, 8:13, 18:23, 28:31]
+    np.testing.assert_array_equal(result.time.values, [5, 15, 25])
+    np.testing.assert_allclose(result.ecl_flux.values.ravel(), [90, 80, 70])
+    np.testing.assert_allclose(result.base_flux.values.ravel(),
+                               np.median(flux[expected_baseline]))
+    for center, (baseline, occultation) in zip([5, 15, 25], selections,
+                                               strict=True):
+        np.testing.assert_array_equal(baseline, expected_baseline)
+        np.testing.assert_array_equal(occultation,
+                                      [center-1, center, center+1])
+
+
+@pytest.mark.parametrize('base_dur, expected_baseline', [
+    (None, np.r_[0:13, 18:31]),
+    (3, np.r_[10:13, 18:21]),
+])
+def test_s4cal_scalar_t0_includes_baseline_boundaries(
+        run_s4cal_photometry, base_dur, expected_baseline):
+    result, selections, flux = run_s4cal_photometry(15, base_dur)
+    [(baseline, occultation)] = selections
+    np.testing.assert_array_equal(result.time.values, [15])
+    np.testing.assert_array_equal(baseline, expected_baseline)
+    np.testing.assert_array_equal(occultation, [14, 15, 16])
+    assert result.base_flux.item() == np.median(flux[expected_baseline])
+    assert result.base_ferr.item() == pytest.approx(
+        np.std(flux[expected_baseline]) / np.sqrt(expected_baseline.size))
+    assert result.ecl_flux.item() == 90
+
+
+@pytest.mark.parametrize('base_dur, rejected', [
+    (0, None),  # No samples in the baseline window.
+    (None, np.abs(np.arange(31) - 15) > 2),  # All baseline samples flagged.
+])
+def test_s4cal_reports_empty_baseline(
+        run_s4cal_photometry, base_dur, rejected):
+    with pytest.raises(ValueError, match=r'No usable baseline data.*t0=15'):
+        run_s4cal_photometry(15, base_dur, rejected)
+
+
+def test_s4cal_grazing_occultation_saves_baseline_and_warns(
+        run_s4cal_photometry):
+    # This inclination gives an impact parameter between 1 - rprs and 1 + rprs.
+    with pytest.warns(UserWarning, match='Grazing occultation') as warnings:
+        result, selections, flux = run_s4cal_photometry(15, inc=78.5, t23=None)
+
+    assert len(warnings) == 1
+    [(baseline, occultation)] = selections
+    np.testing.assert_array_equal(baseline, np.r_[0:13, 18:31])
+    assert occultation.size == 0
+    assert result.base_flux.item() == np.median(flux[baseline])
+    assert np.isfinite(result.base_ferr.item())
+    for name in ('ecl_flux', 'ecl_fstd', 'ecl_ferr'):
+        assert np.isnan(result[name].item())
