@@ -321,7 +321,7 @@ def run_s4cal_photometry(tmp_path, monkeypatch):
 
     def run(t0, base_dur=None, rejected=None, inc=90, t23=2,
             exclude_time_ranges=None, time_offset=0, spectroscopy=False,
-            seen_masks=None):
+            seen_masks=None, spectral_mask=None):
         flux = 100.0 + time
         for center, level in zip(np.atleast_1d(t0), [90, 80, 70]):
             flux[center-2:center+3] = [level + 8, level - 1, level,
@@ -331,6 +331,8 @@ def run_s4cal_photometry(tmp_path, monkeypatch):
             spectra = flux[:, None] * (1 + wavelengths[None, :] / 10)
             optmask = np.zeros(spectra.shape, dtype=bool)
             optmask[8, 0] = True
+            if spectral_mask is not None:
+                optmask |= spectral_mask
             spec = xr.Dataset(
                 {'optspec': (('time', 'wavelength'), spectra),
                  'optmask': (('time', 'wavelength'), optmask),
@@ -492,3 +494,39 @@ def test_s4cal_exclusions_apply_to_each_local_baseline(run_s4cal_photometry):
 def test_s4cal_rejects_invalid_exclusion_ranges(ranges):
     with pytest.raises(ValueError, match='exclude_time_ranges'):
         s4cal.excluded_time_mask(np.arange(4), ranges)
+
+
+def test_s4cal_spectral_stderr_counts_usable_samples_per_wavelength(
+        run_s4cal_photometry):
+    spectral_mask = np.zeros((31, 5), dtype=bool)
+    spectral_mask[14, 1] = True
+    spectral_mask[14:17, 2] = True
+    spectral_mask[:13, 3] = True
+    spectral_mask[18:, 3] = True
+    result, _, _ = run_s4cal_photometry(
+        15, exclude_time_ranges=[0, 2], spectroscopy=True,
+        spectral_mask=spectral_mask)
+
+    # Stage 3 also masks time 8 at the first wavelength. Empty channels
+    # have no standard error, represented by NaN.
+    base_count = np.array([22, 23, 23, np.nan, 23])
+    ecl_count = np.array([3, 2, np.nan, 3, 3])
+    np.testing.assert_allclose(
+        result.base_ferr.values[:, 0],
+        result.base_fstd.values[:, 0] / np.sqrt(base_count))
+    np.testing.assert_allclose(
+        result.ecl_ferr.values[:, 0],
+        result.ecl_fstd.values[:, 0] / np.sqrt(ecl_count))
+    assert np.isnan(result.base_ferr.values[3, 0])
+    assert np.isnan(result.ecl_ferr.values[2, 0])
+
+
+def test_s4cal_photometric_stderr_excludes_clipped_samples(
+        run_s4cal_photometry):
+    rejected = np.isin(np.arange(31), [8, 14])
+    result, _, _ = run_s4cal_photometry(
+        15, exclude_time_ranges=[0, 2], rejected=rejected)
+    assert result.base_ferr.item() == pytest.approx(
+        result.base_fstd.item() / np.sqrt(22))
+    assert result.ecl_ferr.item() == pytest.approx(
+        result.ecl_fstd.item() / np.sqrt(2))

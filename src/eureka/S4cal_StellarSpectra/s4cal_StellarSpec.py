@@ -271,8 +271,11 @@ def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
                                   wave[igood], [t0],
                                   flux_units, wave_units, time_units,
                                   name='Std. Dev. of Baseline Flux')
-        denom = np.count_nonzero(baseline)
-        base_ferr = base_fstd.copy() / np.sqrt(denom)
+        # The scatter ignores masked data, so count only the samples that
+        # contributed at each wavelength.
+        base_count = np.atleast_1d(baseline_data.count(axis=0))[igood]
+        base_ferr = base_fstd / np.sqrt(
+            np.where(base_count > 0, base_count, np.nan))[:, np.newaxis]
 
         # Median in-occultation flux
         if t23_half is None:
@@ -303,7 +306,9 @@ def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
                                  name='Std. Dev. of In-Occultation Flux')
         ecl_ferr = ecl_fstd.copy()
         if t23_half is not None:
-            ecl_ferr /= np.sqrt(np.count_nonzero(in_occultation))
+            ecl_count = np.atleast_1d(occultation_data.count(axis=0))[igood]
+            ecl_ferr /= np.sqrt(
+                np.where(ecl_count > 0, ecl_count, np.nan))[:, np.newaxis]
 
         # Create XArray dataset
         ds = dict(base_flux=base_flux, base_fstd=base_fstd,
