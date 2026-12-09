@@ -45,7 +45,38 @@ def shift_t0_to_window(t0, period, time):
 
 
 def excluded_time_mask(time, ranges, time_offset=0):
-    '''Return samples in the inclusive, offset-relative exclusion ranges.'''
+    '''Mark observations that fall in any of the specified time ranges.
+
+    Parameters
+    ----------
+    time : numpy.ndarray
+        Observation times as stored in the data.
+    ranges : array_like or None
+        One ``[start, end]`` pair or a sequence of such pairs. Both endpoints
+        are included. Times are in the same units as ``time`` and are relative
+        to ``time_offset``. Pass ``None`` or an empty sequence to exclude
+        no samples.
+    time_offset : float, optional
+        Offset added to each range endpoint before comparing it with the
+        observation times. Defaults to zero.
+
+    Returns
+    -------
+    excluded : numpy.ndarray
+        Boolean array with the same shape as ``time``. An element is True
+        when the observation falls in at least one exclusion range.
+
+    Raises
+    ------
+    ValueError
+        If the ranges are not pairs of finite numbers, or if a start time
+        is later than its corresponding end time.
+
+    Examples
+    --------
+    >>> excluded_time_mask(np.array([100., 101., 102.]), [0., 1.], 100.)
+    array([ True,  True, False])
+    '''
     excluded = np.zeros(time.shape, dtype=bool)
     if ranges is None:
         return excluded
