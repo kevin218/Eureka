@@ -285,23 +285,6 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                 else:
                     meta.int_end = meta.int_start+meta.nplots
 
-                # Perform BG subtraction along dispersion direction
-                # for untrimmed NIRCam spectroscopic data
-                if meta.bg_row_by_row:
-                    meta.bg_dir = 'RxR'
-                    data = bg.BGsubtraction(data, meta, log,
-                                            m, meta.isplots_S3)
-                    meta.bg_row_by_row = False
-                    meta.bg_deg = None
-                # Specify direction = CxC to perform standard BG subtraction
-                # later on in Stage 3. This needs to be set independent of
-                # having performed RxR BG subtraction.
-                meta.bg_dir = 'CxC'
-
-                # Trim data to subarray region of interest
-                # Dataset object no longer contains untrimmed data
-                data, meta = util.trim(data, meta)
-
                 # Check if arrays have NaNs/infs
                 log.writelog('  Masking NaNs/infs in data arrays...',
                              mute=(not meta.verbose))
@@ -323,6 +306,23 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                 # Odd numbers in DQ array are bad pixels. Do not use.
                 if meta.dqmask:
                     data.mask.values[data.dq.values % 2 == 1] = True
+
+                # Perform BG subtraction along dispersion direction
+                # for untrimmed NIRCam spectroscopic data
+                if meta.bg_row_by_row:
+                    meta.bg_dir = 'RxR'
+                    data = bg.BGsubtraction(data, meta, log,
+                                            m, meta.isplots_S3)
+                    meta.bg_row_by_row = False
+                    meta.bg_deg = None
+                # Specify direction = CxC to perform standard BG subtraction
+                # later on in Stage 3. This needs to be set independent of
+                # having performed RxR BG subtraction.
+                meta.bg_dir = 'CxC'
+
+                # Trim data to subarray region of interest
+                # Dataset object no longer contains untrimmed data
+                data, meta = util.trim(data, meta)
 
                 # Manually mask regions [colstart, colend, rowstart, rowend]
                 if meta.manmask is not None:
