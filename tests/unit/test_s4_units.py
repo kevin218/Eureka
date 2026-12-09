@@ -319,28 +319,55 @@ def test_s4cal_shift_t0_to_window_does_not_move_t0_already_in_window():
 def run_s4cal_photometry(tmp_path, monkeypatch):
     time = np.arange(31, dtype=float)
 
-    def run(t0, base_dur=None, rejected=None, inc=90, t23=2):
+    def run(t0, base_dur=None, rejected=None, inc=90, t23=2,
+            exclude_time_ranges=None, time_offset=0, spectroscopy=False,
+            seen_masks=None):
         flux = 100.0 + time
         for center, level in zip(np.atleast_1d(t0), [90, 80, 70]):
             flux[center-2:center+3] = [level + 8, level - 1, level,
                                        level + 1, level + 8]
-        spec = xr.Dataset(
-            {'aplev': ('time', flux), 'wave_1d': ('wavelength', [2.0])},
-            coords={'time': time})
-        spec.aplev.attrs.update(flux_units='electron', time_units='days')
+        if spectroscopy:
+            wavelengths = np.arange(5, dtype=float) + 1
+            spectra = flux[:, None] * (1 + wavelengths[None, :] / 10)
+            optmask = np.zeros(spectra.shape, dtype=bool)
+            optmask[8, 0] = True
+            spec = xr.Dataset(
+                {'optspec': (('time', 'wavelength'), spectra),
+                 'optmask': (('time', 'wavelength'), optmask),
+                 'wave_1d': ('wavelength', wavelengths)},
+                coords={'time': time + time_offset})
+            spec.optspec.attrs.update(flux_units='electron', time_units='days',
+                                      wave_units='micron')
+        else:
+            spec = xr.Dataset(
+                {'aplev': ('time', flux), 'wave_1d': ('wavelength', [2.0])},
+                coords={'time': time + time_offset})
+            spec.aplev.attrs.update(flux_units='electron', time_units='days')
         spec.wave_1d.attrs['wave_units'] = 'micron'
 
         (tmp_path / 'S4cal_test.ecf').write_text(
             f'topdir {str(tmp_path)!r}\ninputdir Stage3\noutputdir Stage4cal\n'
             f't0 {t0!r}\nperiod 10\nbase_dur {base_dur!r}\n'
+            f'time_offset {time_offset}\n'
+            f'exclude_time_ranges {exclude_time_ranges!r}\n'
             f'rprs 0.1\nars 5\ninc {inc}\nt14 4\nt23 {t23}\n'
             'isplots_S4cal 2\nverbose False\n')
         s3_meta = MetaClass(topdir=tmp_path, outputdir='Stage3', s3_logname='',
-                            filename_S3_SpecData='input.h5', photometry=True)
+                            filename_S3_SpecData='input.h5',
+                            photometry=not spectroscopy)
         monkeypatch.setattr(s4cal.xrio, 'readXR', lambda *args: spec)
         if rejected is None:
             rejected = np.zeros(time.size, dtype=bool)
-        monkeypatch.setattr(s4cal, 'sigrej', lambda *args, **kwargs: rejected)
+
+        def reject(data, *args, mask=None, **kwargs):
+            if mask is not None:
+                if seen_masks is not None:
+                    seen_masks.append(np.copy(mask))
+                return mask | (rejected[:, None] if data.ndim == 2
+                               else rejected)
+            return np.zeros(data.shape, dtype=bool)
+
+        monkeypatch.setattr(s4cal, 'sigrej', reject)
         selections = []
 
         def record_plot(optspec, times, meta, *args, **kwargs):
@@ -413,3 +440,55 @@ def test_s4cal_grazing_occultation_saves_baseline_and_warns(
     assert np.isfinite(result.base_ferr.item())
     for name in ('ecl_flux', 'ecl_fstd', 'ecl_ferr'):
         assert np.isnan(result[name].item())
+
+
+@pytest.mark.parametrize('spectroscopy', [False, True])
+def test_s4cal_excludes_time_ranges_from_clipping_and_spectra(
+        run_s4cal_photometry, spectroscopy):
+    seen_masks = []
+    result, selections, flux = run_s4cal_photometry(
+        15, exclude_time_ranges=[[0, 2], [15, 15], [17, 18]],
+        time_offset=60000, spectroscopy=spectroscopy, seen_masks=seen_masks)
+    [(baseline, occultation)] = selections
+    expected_baseline = np.r_[3:13, 19:31]
+    np.testing.assert_array_equal(baseline, expected_baseline)
+    np.testing.assert_array_equal(occultation, [14, 16])
+    expected_excluded = np.isin(np.arange(31), [0, 1, 2, 15, 17, 18])
+    if spectroscopy:
+        np.testing.assert_array_equal(seen_masks[0][:, 1], expected_excluded)
+        assert seen_masks[0][8, 0]  # Stage 3's spectral mask is retained.
+        np.testing.assert_allclose(result.ecl_flux.values[:, 0],
+                                   90 * (1 + np.arange(1, 6) / 10))
+    else:
+        np.testing.assert_array_equal(seen_masks[0], expected_excluded)
+        assert result.base_flux.item() == np.median(flux[expected_baseline])
+        assert result.ecl_flux.item() == 90
+        assert result.ecl_ferr.item() == pytest.approx(1 / np.sqrt(2))
+
+
+def test_s4cal_single_exclusion_and_empty_selections(run_s4cal_photometry):
+    result, selections, flux = run_s4cal_photometry(
+        15, exclude_time_ranges=[0, 2])
+    np.testing.assert_array_equal(selections[0][0], np.r_[3:13, 18:31])
+    assert result.base_flux.item() == np.median(flux[selections[0][0]])
+    with pytest.raises(ValueError, match='No usable in-occultation data'):
+        run_s4cal_photometry(15, exclude_time_ranges=[14, 16])
+    with pytest.raises(ValueError, match='No usable baseline data'):
+        run_s4cal_photometry(15, exclude_time_ranges=[0, 30])
+
+
+def test_s4cal_exclusions_apply_to_each_local_baseline(run_s4cal_photometry):
+    result, selections, flux = run_s4cal_photometry(
+        [5, 15, 25], base_dur=3, exclude_time_ranges=[[0, 1], [19, 20]])
+    expected = [np.array([2, 8, 9, 10]), np.array([10, 11, 12, 18]),
+                np.array([21, 22, 28, 29, 30])]
+    for i, (baseline, _) in enumerate(selections):
+        np.testing.assert_array_equal(baseline, expected[i])
+        assert result.base_flux.values[0, i] == np.median(flux[expected[i]])
+
+
+@pytest.mark.parametrize('ranges', [[2, 1], [[1, 2, 3]], [1],
+                                    [[1, float('nan')]], 'bad'])
+def test_s4cal_rejects_invalid_exclusion_ranges(ranges):
+    with pytest.raises(ValueError, match='exclude_time_ranges'):
+        s4cal.excluded_time_mask(np.arange(4), ranges)

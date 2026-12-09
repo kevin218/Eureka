@@ -1118,6 +1118,16 @@ base_dur
 Baseline duration used before t1 and after t4 (in days). If unset, all out-of-occultation samples are eligible for the baseline. If set, samples must also be within ``base_dur`` of t1 or t4 on the baseline side. Stage 4cal raises an error if an event has no usable baseline samples.
 
 
+exclude_time_ranges
+'''''''''''''''''''
+Optional. Time interval or list of intervals to exclude from both the baseline
+and in-occultation spectra, for example ``[0.0, 0.02]`` or
+``[[0.0, 0.02], [0.3, 0.31]]``. Each interval includes both endpoints and uses
+the same units and offset-relative time convention as ``t0``: ``time_offset``
+is added to the specified times. Excluded samples are also omitted from
+time-axis outlier detection. Defaults to None.
+
+
 apcorr
 ''''''
 Float specifying the multiplicative scalar necessary for correcting extracted imaging and spectroscopic photometry to the equivalent of an infinite aperture.

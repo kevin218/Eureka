@@ -44,6 +44,31 @@ def shift_t0_to_window(t0, period, time):
     return t0 + n_orbits*period
 
 
+def excluded_time_mask(time, ranges, time_offset=0):
+    '''Return samples in the inclusive, offset-relative exclusion ranges.'''
+    excluded = np.zeros(time.shape, dtype=bool)
+    if ranges is None:
+        return excluded
+    try:
+        bounds = np.asarray(ranges, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('exclude_time_ranges must contain pairs of finite '
+                         'start and end times.') from exc
+    if bounds.size == 0 and bounds.shape == (0,):
+        return excluded
+    if bounds.shape == (2,):
+        bounds = bounds[np.newaxis, :]
+    if (bounds.ndim != 2 or bounds.shape[1] != 2 or
+            not np.all(np.isfinite(bounds)) or
+            np.any(bounds[:, 0] > bounds[:, 1])):
+        raise ValueError('exclude_time_ranges must contain pairs of finite '
+                         'start and end times with start <= end.')
+    for start, end in bounds:
+        excluded |= ((time >= start + time_offset)
+                     & (time <= end + time_offset))
+    return excluded
+
+
 def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
     '''Generate median calibrated stellar spectra using in-occultation data
     and out-of-occultation baseline.  The outputs also include the standard
@@ -129,16 +154,22 @@ def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
     log.writelog(f"Time range: {np.min(spec.time.values)} " +
                  f"- {np.max(spec.time.values)}")
 
+    t_arr = spec.time.values
+    excluded = excluded_time_mask(t_arr, meta.exclude_time_ranges,
+                                  meta.time_offset)
+
     # Flag outliers in time
     if meta.photometry:
-        mask = sigrej(spec.aplev.values, meta.sigma_thresh)
+        initial_mask = excluded | ~np.isfinite(spec.aplev.values)
+        mask = sigrej(spec.aplev.values, meta.sigma_thresh, mask=initial_mask)
         optspec = np.ma.masked_where(mask, spec.aplev.values)
         flux_units = spec.aplev.flux_units
         wave_units = spec.wave_1d.wave_units
         time_units = spec.aplev.time_units
     else:
+        initial_mask = spec.optmask.values | excluded[:, np.newaxis]
         mask = sigrej(spec.optspec.values, meta.sigma_thresh,
-                      mask=spec.optmask.values, axis=0)
+                      mask=initial_mask, axis=0)
         optspec = np.ma.masked_array(spec.optspec.values, mask)
         flux_units = spec.optspec.flux_units
         wave_units = spec.optspec.wave_units
@@ -148,7 +179,6 @@ def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
     optspec *= meta.apcorr
 
     meta.t0 = np.atleast_1d(meta.t0).tolist()
-    t_arr = spec.time.values
     event_times = [shift_t0_to_window(t0 + meta.time_offset, meta.period,
                                       t_arr) for t0 in meta.t0]
 
@@ -180,7 +210,7 @@ def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
     t23_half = None if meta.t23 is None else meta.t23 / 2
 
     # Use the same exclusion mask for every event's baseline.
-    out_of_occultation = np.ones(t_arr.shape, dtype=bool)
+    out_of_occultation = ~excluded
     for t0 in event_times:
         out_of_occultation &= ((t_arr < t0 - t14_half)
                                | (t_arr > t0 + t14_half))
@@ -201,7 +231,7 @@ def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
                              "data masks.")
         in_occultation = np.zeros(t_arr.shape, dtype=bool)
         if t23_half is not None:
-            in_occultation = ((t_arr >= t0 - t23_half)
+            in_occultation = (~excluded & (t_arr >= t0 - t23_half)
                               & (t_arr <= t0 + t23_half))
             occultation_data = optspec[in_occultation]
             if occultation_data.count() == 0:
