@@ -4,6 +4,7 @@
 
 import os
 import time as time_pkg
+import warnings
 from copy import deepcopy
 
 import astraeus.xarrayIO as xrio
@@ -16,6 +17,87 @@ from ..S3_data_reduction.sigrej import sigrej
 from ..version import version
 from .plots_s4cal import plot_stellarSpec, plot_whitelc
 from .s4cal_meta import S4cal_MetaClass
+
+
+def shift_t0_to_window(t0, period, time):
+    '''Keep t0 inside the observation window or shift it by whole orbits to
+    the occultation closest to the middle of the observations.
+
+    Parameters
+    ----------
+    t0 : float
+        The time of mid-occultation.
+    period : float
+        The orbital period (in the same units as t0).
+    time : np.ndarray
+        The observation times (in the same units as t0).
+
+    Returns
+    -------
+    float
+        The supplied time if it is inside the observation window, otherwise
+        the equivalent time closest to the mean observation time.
+    '''
+    if np.min(time) <= t0 <= np.max(time):
+        return t0
+    n_orbits = np.round((np.mean(time)-t0)/period)
+    return t0 + n_orbits*period
+
+
+def excluded_time_mask(time, ranges, time_offset=0):
+    '''Mark observations that fall in any of the specified time ranges.
+
+    Parameters
+    ----------
+    time : numpy.ndarray
+        Observation times as stored in the data.
+    ranges : array_like or None
+        One ``[start, end]`` pair or a sequence of such pairs. Both endpoints
+        are included. Times are in the same units as ``time`` and are relative
+        to ``time_offset``. Pass ``None`` or an empty sequence to exclude
+        no samples.
+    time_offset : float, optional
+        Offset added to each range endpoint before comparing it with the
+        observation times. Defaults to zero.
+
+    Returns
+    -------
+    excluded : numpy.ndarray
+        Boolean array with the same shape as ``time``. An element is True
+        when the observation falls in at least one exclusion range.
+
+    Raises
+    ------
+    ValueError
+        If the ranges are not pairs of finite numbers, or if a start time
+        is later than its corresponding end time.
+
+    Examples
+    --------
+    >>> excluded_time_mask(np.array([100., 101., 102.]), [0., 1.], 100.)
+    array([ True,  True, False])
+    '''
+    excluded = np.zeros(time.shape, dtype=bool)
+    if ranges is None:
+        return excluded
+    try:
+        bounds = np.asarray(ranges, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('exclude_time_ranges must contain pairs of finite '
+                         'start and end times.') from exc
+    if bounds.size == 0 and bounds.shape == (0,):
+        return excluded
+    if bounds.shape == (2,):
+        bounds = bounds[np.newaxis, :]
+    if (bounds.ndim != 2 or bounds.shape[1] != 2 or
+            not np.all(np.isfinite(bounds)) or
+            np.any(bounds[:, 0] > bounds[:, 1])):
+        raise ValueError('exclude_time_ranges must contain pairs of finite '
+                         'start and end times with start <= end.')
+    for start, end in bounds:
+        excluded |= ((time >= start + time_offset)
+                     & (time <= end + time_offset))
+    return excluded
 
 
 def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
@@ -103,16 +185,22 @@ def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
     log.writelog(f"Time range: {np.min(spec.time.values)} " +
                  f"- {np.max(spec.time.values)}")
 
+    t_arr = spec.time.values
+    excluded = excluded_time_mask(t_arr, meta.exclude_time_ranges,
+                                  meta.time_offset)
+
     # Flag outliers in time
     if meta.photometry:
-        mask = sigrej(spec.aplev.values, meta.sigma_thresh)
+        initial_mask = excluded | ~np.isfinite(spec.aplev.values)
+        mask = sigrej(spec.aplev.values, meta.sigma_thresh, mask=initial_mask)
         optspec = np.ma.masked_where(mask, spec.aplev.values)
         flux_units = spec.aplev.flux_units
         wave_units = spec.wave_1d.wave_units
         time_units = spec.aplev.time_units
     else:
+        initial_mask = spec.optmask.values | excluded[:, np.newaxis]
         mask = sigrej(spec.optspec.values, meta.sigma_thresh,
-                      mask=spec.optmask.values, axis=0)
+                      mask=initial_mask, axis=0)
         optspec = np.ma.masked_array(spec.optspec.values, mask)
         flux_units = spec.optspec.flux_units
         wave_units = spec.optspec.wave_units
@@ -121,72 +209,76 @@ def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
     # Apply aperture correction
     optspec *= meta.apcorr
 
-    if isinstance(meta.t0, float):
-        meta.t0 = [meta.t0]
-    num_ecl = len(meta.t0)
+    meta.t0 = np.atleast_1d(meta.t0).tolist()
+    event_times = [shift_t0_to_window(t0 + meta.time_offset, meta.period,
+                                      t_arr) for t0 in meta.t0]
+
+    p = meta.period
+    rprs = meta.rprs
+    ars = meta.ars
+    cosi = np.cos(meta.inc*np.pi/180)
+    impact = abs(ars*cosi)
+    # Total and full occultation durations.
+    if meta.t14 is None:
+        meta.t14 = p/np.pi*np.arcsin(
+            1/ars*np.sqrt(((1 + rprs)**2 - impact**2)/(1 - cosi**2)))
+        if not np.isfinite(meta.t14):
+            raise Exception("t14 is not finite. Check your system parameters.")
+    if meta.t23 is None:
+        if abs(1 - rprs) <= impact < 1 + rprs:
+            message = ("Grazing occultation has no full-occultation interval. "
+                       "Saving the baseline spectrum with NaN in-occultation "
+                       "flux and uncertainties.")
+            warnings.warn(message, stacklevel=2)
+            log.writelog(f"WARNING: {message}", mute=True)
+        else:
+            meta.t23 = p/np.pi*np.arcsin(
+                1/ars*np.sqrt(((1 - rprs)**2 - impact**2)/(1 - cosi**2)))
+            if not np.isfinite(meta.t23):
+                raise ValueError("t23 is not finite. Check your system "
+                                 "parameters.")
+    t14_half = meta.t14 / 2
+    t23_half = None if meta.t23 is None else meta.t23 / 2
+
+    # Use the same exclusion mask for every event's baseline.
+    out_of_occultation = ~excluded
+    for t0 in event_times:
+        out_of_occultation &= ((t_arr < t0 - t14_half)
+                               | (t_arr > t0 + t14_half))
+
     fig = None
     ax = None
     batch = []
-    for i in range(num_ecl):
-        # Compute baseline/in-occultation median spectra
-        t0 = meta.t0[i] + meta.time_offset
-        p = meta.period
-        rprs = meta.rprs
-        ars = meta.ars
-        cosi = np.cos(meta.inc*np.pi/180)
-
-        # This code snippet will automatically make sure t0 is within
-        # the current observation window
-        nOrbits = (np.mean(spec.time.data)-t0) // p + 1
-        t0 += nOrbits*p
-
-        # total occultation duration
-        if meta.t14 is None:
-            meta.t14 = p/np.pi*np.arcsin(
-                1/ars*np.sqrt(((1 + rprs)**2 - (ars*cosi)**2)/(1 - cosi**2)))
-            if not np.isfinite(meta.t14):
-                raise Exception("t14 is not finite. Check your system " +
-                                "parameters.")
-        # Full occultation duration
-        if meta.t23 is None:
-            meta.t23 = p/np.pi*np.arcsin(
-                1/ars*np.sqrt(((1 - rprs)**2 - (ars*cosi)**2)/(1 - cosi**2)))
-            if not np.isfinite(meta.t23):
-                raise Exception("t23 is not finite. Check your system " +
-                                "parameters or planet may be grazing.")
-        # Indices for first through fourth contact
-        t_arr = spec.time.values
-        t14_half = meta.t14 / 2
-        t23_half = meta.t23 / 2
-        base_dur = meta.base_dur
-        it1_matches = np.flatnonzero(t_arr > (t0 - t14_half))
-        it1 = it1_matches[0] if it1_matches.size > 0 else 0
-        it2_matches = np.flatnonzero(t_arr > (t0 - t23_half))
-        it2 = it2_matches[0] if it2_matches.size > 0 else 0
-        it3_matches = np.flatnonzero(t_arr > (t0 + t23_half))
-        it3 = it3_matches[0] if it3_matches.size > 0 else 0
-        it4_matches = np.flatnonzero(t_arr > (t0 + t14_half))
-        it4 = it4_matches[0] if it4_matches.size > 0 else len(t_arr) - 1
-        # Indices for beginning and end of baseline
-        if meta.base_dur is None:
-            it0 = 0
-            it5 = len(t_arr) - 1
-        else:
-            it0_matches = np.flatnonzero(t_arr > (t0 - t14_half - base_dur))
-            it0 = it0_matches[0] if it0_matches.size > 0 else 0
-
-            it5_matches = np.flatnonzero(t_arr > (t0 + t14_half + base_dur))
-            it5 = it5_matches[0] if it5_matches.size > 0 else len(t_arr) - 1
-        meta.it = [it0, it1, it2, it3, it4, it5]
+    for i, t0 in enumerate(event_times):
+        baseline = out_of_occultation.copy()
+        if meta.base_dur is not None:
+            baseline &= ((t_arr >= t0 - t14_half - meta.base_dur)
+                         & (t_arr <= t0 + t14_half + meta.base_dur))
+        baseline_data = optspec[baseline]
+        if baseline_data.count() == 0:
+            log.closelog()
+            raise ValueError(f"No usable baseline data for occultation at "
+                             f"t0={t0}. Check t0, t14, base_dur, and "
+                             "data masks.")
+        in_occultation = np.zeros(t_arr.shape, dtype=bool)
+        if t23_half is not None:
+            in_occultation = (~excluded & (t_arr >= t0 - t23_half)
+                              & (t_arr <= t0 + t23_half))
+            occultation_data = optspec[in_occultation]
+            if occultation_data.count() == 0:
+                log.closelog()
+                raise ValueError(
+                    f"No usable in-occultation data for occultation at "
+                    f"t0={t0}. Check t0, t23, and data masks.")
+        meta.baseline_mask = baseline
+        meta.occultation_mask = in_occultation
 
         if meta.isplots_S4cal >= 2:
             fig, ax = plot_whitelc(optspec, spec.time, meta, i, fig=fig, ax=ax)
 
         # Median baseline (i.e. out-of-occultation) flux
-        spec_baseline = np.ma.median(np.ma.concatenate(
-            (optspec[it0:it1], optspec[it4:it5])), axis=0)
-        std_baseline = np.ma.std(np.ma.concatenate(
-            (optspec[it0:it1], optspec[it4:it5])), axis=0)
+        spec_baseline = np.ma.median(baseline_data, axis=0)
+        std_baseline = np.ma.std(baseline_data, axis=0)
 
         if not meta.photometry:
             # Mask outliers along wavelength axis
@@ -210,23 +302,30 @@ def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
                                   wave[igood], [t0],
                                   flux_units, wave_units, time_units,
                                   name='Std. Dev. of Baseline Flux')
-        denom = max(it5 - it4 + it1 - it0, 1)
-        base_ferr = base_fstd.copy() / np.sqrt(denom)
+        # The scatter ignores masked data, so count only the samples that
+        # contributed at each wavelength.
+        base_count = np.atleast_1d(baseline_data.count(axis=0))[igood]
+        base_ferr = base_fstd / np.sqrt(
+            np.where(base_count > 0, base_count, np.nan))[:, np.newaxis]
 
         # Median in-occultation flux
-        spec_t23 = np.ma.median(optspec[it2:it3+1], axis=0)
-        std_t23 = np.ma.std(optspec[it2:it3+1], axis=0)
-        if not meta.photometry:
-            # Mask outliers along wavelength axis
-            tck = spi.splrep(wave[isort], spec_t23[isort],
-                             w=1/std_t23[isort], k=3)
-            spline = spi.splev(wave, tck)
-            mask = sigrej(spec_t23 - spline, meta.sigma_thresh)
-            igood = np.where(~mask)[0]
+        if t23_half is None:
+            # Keep the baseline wavelength grid for the missing spectrum.
+            spec_t23 = np.full(wave.shape, np.nan)
+            std_t23 = np.full(wave.shape, np.nan)
         else:
-            spec_t23 = np.array([spec_t23, ])
-            std_t23 = np.array([std_t23, ])
-            igood = np.zeros(1, dtype=int)
+            spec_t23 = np.ma.median(occultation_data, axis=0)
+            std_t23 = np.ma.std(occultation_data, axis=0)
+            if not meta.photometry:
+                # Mask outliers along wavelength axis
+                tck = spi.splrep(wave[isort], spec_t23[isort],
+                                 w=1/std_t23[isort], k=3)
+                spline = spi.splev(wave, tck)
+                mask = sigrej(spec_t23 - spline, meta.sigma_thresh)
+                igood = np.where(~mask)[0]
+            else:
+                spec_t23 = np.atleast_1d(spec_t23)
+                std_t23 = np.atleast_1d(std_t23)
         # Create XArray data arrays
         ecl_flux = xrio.makeLCDA(spec_t23[igood, np.newaxis],
                                  wave[igood], [t0],
@@ -236,8 +335,11 @@ def medianCalSpec(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
                                  wave[igood], [t0],
                                  flux_units, wave_units, time_units,
                                  name='Std. Dev. of In-Occultation Flux')
-        denom = max(it3 - it2 + 1, 1)
-        ecl_ferr = ecl_fstd.copy() / np.sqrt(denom)
+        ecl_ferr = ecl_fstd.copy()
+        if t23_half is not None:
+            ecl_count = np.atleast_1d(occultation_data.count(axis=0))[igood]
+            ecl_ferr /= np.sqrt(
+                np.where(ecl_count > 0, ecl_count, np.nan))[:, np.newaxis]
 
         # Create XArray dataset
         ds = dict(base_flux=base_flux, base_fstd=base_fstd,

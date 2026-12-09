@@ -48,6 +48,7 @@ class S4cal_MetaClass(MetaClass):
         self.t14 = getattr(self, 't14', None)
         self.t23 = getattr(self, 't23', None)
         self.base_dur = getattr(self, 'base_dur', None)
+        self.exclude_time_ranges = getattr(self, 'exclude_time_ranges', None)
 
         # Aperture correction
         self.apcorr = getattr(self, 'apcorr', 1.0)

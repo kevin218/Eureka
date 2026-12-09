@@ -16,6 +16,7 @@
 - [ ] S2 — Calibrations
 - [ ] S3 — Data reduction
 - [ ] S4 — Lightcurve generation
+- [ ] S4cal — Stellar flux calibration
 - [ ] S5 — Lightcurve fitting
 - [ ] S6 — Planet spectra
 - [ ] lib / utilities

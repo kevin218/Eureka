@@ -36,8 +36,6 @@ def plot_whitelc(optspec, time, meta, i, fig=None, ax=None):
         The axis object.
     '''
     toffset = meta.time_offset
-    it0, it1, it2, it3, it4, it5 = meta.it
-
     # Created binned white LC
     if meta.photometry:
         lc = np.ma.copy(optspec)
@@ -63,18 +61,22 @@ def plot_whitelc(optspec, time, meta, i, fig=None, ax=None):
         ax.plot(time_bin-toffset, lc_bin, '.', color='0.2', alpha=0.8,
                 label='Binned White LC')
     ymin, ymax = ax.get_ylim()
-    ax.fill_betweenx((ymin, ymax), time[it0]-toffset, time[it1]-toffset,
-                     color=colors[1], alpha=0.2)
-    ax.fill_betweenx((ymin, ymax), time[it4]-toffset, time[it5]-toffset,
-                     color=colors[1], alpha=0.2)
-    ax.fill_betweenx((ymin, ymax), time[it2]-toffset, time[it3]-toffset,
-                     color=colors[0], alpha=0.2)
-    ax.vlines([time[it1]-toffset, time[it4]-toffset,
-              time[it0]-toffset, time[it5]-toffset],
-              ymin, ymax, color=colors[1], label='Baseline Regions')
-    ax.vlines([time[it2]-toffset, time[it3]-toffset],
-              ymin, ymax, color=colors[0], label='In-Occultation Region')
+    # Give each sample its own time interval, with edges at the midpoints
+    # between samples, so even an isolated sample can be shaded.
+    # In stairs, baseline=ymin fixes the bottom edge of the fill. The mask
+    # puts the top edge at ymax for selected samples and at ymin for the
+    # rest. When both edges are at ymin, there is no area to shade.
+    times = time.values - toffset
+    edges = np.r_[times[0], (times[:-1] + times[1:]) / 2, times[-1]]
+    ax.stairs(np.where(meta.baseline_mask, ymax, ymin), edges, baseline=ymin,
+              fill=True, color=colors[1], alpha=0.2, label='Baseline Regions')
+    if np.any(meta.occultation_mask):
+        ax.stairs(np.where(meta.occultation_mask, ymax, ymin), edges,
+                  baseline=ymin, fill=True, color=colors[0], alpha=0.2,
+                  label='In-Occultation Region')
     if i == 0:
+        # Fix the limits from the light curve before later events add shading
+        # to these same axes. set_ylim also turns off y-axis autoscaling.
         ax.set_ylim(ymin, ymax)
         ax.legend(loc='best')
         ax.set_xlabel(f"Time ({time.time_units})")
@@ -118,9 +120,12 @@ def plot_stellarSpec(meta, ds):
         ax.errorbar(ds.wavelength, ds.base_flux[:, i], base_err[:, i],
                     fmt='.', capsize=2, ms=2, color=colors[1],
                     label=f'Baseline ({ds.time.values[i]})')
-        ax.errorbar(ds.wavelength, ds.ecl_flux[:, i], ecl_err[:, i],
-                    fmt='.', capsize=2, ms=2, color=colors[0],
-                    label=f'In-Occultation ({ds.time.values[i]})')
+        # A grazing event has no full-occultation spectrum. Draw its baseline
+        # only, so the legend lists the spectra actually shown.
+        if np.isfinite(ds.ecl_flux[:, i]).any():
+            ax.errorbar(ds.wavelength, ds.ecl_flux[:, i], ecl_err[:, i],
+                        fmt='.', capsize=2, ms=2, color=colors[0],
+                        label=f'In-Occultation ({ds.time.values[i]})')
 
     ax.legend(loc='best')
     ax.set_xlabel(r"Wavelength ($\mu$m)")
