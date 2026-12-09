@@ -579,13 +579,11 @@ Only used for NIRISS. An additional pupil-wheel position adjustment, in degrees,
 
 trace_xoffset
 '''''''''''''
-Only used for NIRISS. An additional shift of the nominal trace along the dispersion direction, in pixels, before the pupil-wheel rotation. Positive values shift the nominal trace toward increasing detector X; negative values shift it toward decreasing detector X. The default is ``0``, which applies no additional shift. The FITS header's ``XOFFSET`` value is always applied after conversion from arcseconds using the X pixel scale of 0.0653 arcsec/pixel. Header-derived offsets with an absolute value smaller than 0.01 pixel are ignored; offsets of exactly 0.01 pixel or larger are retained.
-
-An explicit ECF value is added to the header-derived shift, including ``0`` to retain the header-derived shift without adjustment. The threshold applies only to header-derived offsets; explicit ECF values smaller than 0.01 pixel are still applied.
+Only used for NIRISS. An additional shift of the nominal trace along the dispersion direction, in pixels, before the pupil-wheel rotation. Positive values shift the nominal trace toward increasing detector X; negative values shift it toward decreasing detector X. The ECF value is added to the FITS header's ``XOFFSET`` after conversion from arcseconds using the X pixel scale of 0.0653 arcsec/pixel. A missing ``XOFFSET`` is treated as zero. The default ECF value of ``0`` uses the header-derived shift without adjustment.
 
 trace_yoffset
 '''''''''''''
-Only used for NIRISS. An additional shift in the cross-dispersion direction, in pixels. The default is ``0``, which applies no additional shift. The FITS header's ``YOFFSET`` value is always applied after conversion from arcseconds using the Y pixel scale of 0.0658 arcsec/pixel. A missing ``YOFFSET`` is treated as zero. Header-derived offsets with an absolute value smaller than 0.01 pixel are ignored; offsets of exactly 0.01 pixel or larger are retained. An explicit ECF value is added to the header-derived shift, including ``0`` to retain the header-derived shift without adjustment. Explicit ECF values smaller than 0.01 pixel are still applied. The X and Y settings are independent, so either axis can have an additional explicit adjustment.
+Only used for NIRISS. An additional shift in the cross-dispersion direction, in pixels. The ECF value is added to the FITS header's ``YOFFSET`` after conversion from arcseconds using the Y pixel scale of 0.0658 arcsec/pixel. A missing ``YOFFSET`` is treated as zero. The default ECF value of ``0`` uses the header-derived shift without adjustment. The X and Y settings are independent, so either axis can have an additional explicit adjustment.
 
 The legacy name ``trace_offset`` is still accepted when ``trace_yoffset`` is omitted. If both are supplied, ``trace_yoffset`` takes precedence, including an explicit ``0``. Replace ``trace_offset`` with ``trace_yoffset`` in existing ECFs.
 

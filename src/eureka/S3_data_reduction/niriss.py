@@ -150,17 +150,12 @@ def get_wave(data, meta, log):
             f"  The updated NIRISS pupil position is {pwcpos:6f} degrees",
             mute=(not meta.verbose))
 
-    # Convert header dithers from arcsec to pixels, ignoring offsets smaller
-    # than 0.01 pixel. Explicit ECF offsets are pixel adjustments to these
-    # header-derived values.
+    # Convert header dithers from arcseconds to pixels before adding the
+    # explicit ECF adjustments, which are already in pixels.
     trace_xoffset = data.attrs['mhdr'].get('XOFFSET', 0.) / 0.0653
-    if np.abs(trace_xoffset) < 0.01:
-        trace_xoffset = 0.
     trace_xoffset += meta.trace_xoffset
 
     trace_yoffset = data.attrs['mhdr'].get('YOFFSET', 0.) / 0.0658
-    if np.abs(trace_yoffset) < 0.01:
-        trace_yoffset = 0.
     trace_yoffset += meta.trace_yoffset
 
     if trace_xoffset != 0:

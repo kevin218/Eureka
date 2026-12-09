@@ -184,23 +184,12 @@ def test_ecf_offsets_adjust_header_dithers(
 
 
 @pytest.mark.parametrize('subarray', ['SUBSTRIP256', 'SUBSTRIP96'])
-@pytest.mark.parametrize('axis,header_offset,expected_offset', [
-    ('x', 0.0099, 0.),
-    ('x', 0.01, 0.01),
-    ('x', 0.0101, 0.0101),
-    ('x', -0.0099, 0.),
-    ('x', -0.01, -0.01),
-    ('x', -0.0101, -0.0101),
-    ('y', 0.0099, 0.),
-    ('y', 0.01, 0.01),
-    ('y', 0.0101, 0.0101),
-    ('y', -0.0099, 0.),
-    ('y', -0.01, -0.01),
-    ('y', -0.0101, -0.0101),
-])
-def test_header_dither_threshold(reference_model, subarray, axis,
-                                 header_offset, expected_offset):
-    """Check science coordinates below, at, and above the header cutoff."""
+@pytest.mark.parametrize('axis', ['x', 'y'])
+@pytest.mark.parametrize('header_offset', [-0.0099, -0.0005, 0., 0.0005,
+                                           0.0099])
+def test_header_dither_preserves_small_offsets(reference_model, subarray, axis,
+                                               header_offset):
+    """Trace positions and wavelengths preserve the signed header dither."""
     model, _ = reference_model
     data, meta, log = trace_inputs(subarray=subarray,
                                    pwcpos=model.meta.pwcpos_cmd)
@@ -210,8 +199,8 @@ def test_header_dither_threshold(reference_model, subarray, axis,
     result = niriss.get_wave(data, meta, log)
 
     x = np.arange(4, 64)
-    xoffset = expected_offset if axis == 'x' else 0.
-    yoffset = expected_offset if axis == 'y' else 0.
+    xoffset = header_offset if axis == 'x' else 0.
+    yoffset = header_offset if axis == 'y' else 0.
     subarray_offset = -10. if subarray == 'SUBSTRIP96' else 0.
     for order in meta.all_orders:
         np.testing.assert_allclose(
