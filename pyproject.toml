@@ -139,7 +139,7 @@ dependencies = [
 
     { pip = "astraeus-io" },
     { pip = "batman-package" },
-    { pip = "catwoman>=1.1.0" }, # Fixes the Linux C-extension build failure
+    { pip = "catwoman>=1.1.0" }, # Fixes incompatible C pointers rejected by modern GCC
     { pip = "celerite2" }, # Needed for GP
     { pip = "crds" },
     { pip = "exotic-ld @ git+https://github.com/Exo-TiC/ExoTiC-LD.git@8dad8db" }, # Pin needed for pkg_resources deprecation

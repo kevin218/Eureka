@@ -1148,7 +1148,7 @@ Stage 4cal
 
 t0
 ''
-Transit or eclipse midpoint (in days).
+Transit or eclipse midpoint (in days), or a list of midpoints. A single midpoint selects one event. For an observation with multiple events, supply their midpoints so all of them are excluded from each baseline using ``t14``. Midpoints within the observation window are used as provided. Midpoints outside the window are shifted by whole orbital periods to the equivalent event nearest the mean observation time.
 
 
 time_offset
@@ -1183,13 +1183,23 @@ Optional. Total transit duration, from t1 to t4 (see image below).  The data poi
 
 t23
 '''
-Optional.  Full transit duration, from t2 to t3 (see image below).  The data points between t2 and t3 are used to determine the in-transit flux.  When not given, t23 is computed using the orbital parameters above.  When given, the orbital parameters are ignored.
+Optional. Full transit duration, from t2 to t3 (see image below). The data points between t2 and t3 are used to determine the in-occultation flux. If unset, Stage 4cal computes ``t23`` from the orbital parameters above. If those parameters describe a grazing occultation, Stage 4cal warns, saves the baseline spectrum, and writes NaN for the in-occultation flux and uncertainties.
 
 .. image:: ../media/transit_shape2.png
 
 base_dur
 ''''''''
-Baseline duration used before t1 and after t4 (in days).  Flux for the baseline region combines data points from (t1 - base_dur) to t1 and from t4 to (t4 + base_dur).
+Baseline duration used before t1 and after t4 (in days). If unset, all out-of-occultation samples are eligible for the baseline. If set, samples must also be within ``base_dur`` of t1 or t4 on the baseline side. Stage 4cal raises an error if an event has no usable baseline samples.
+
+
+exclude_time_ranges
+'''''''''''''''''''
+Optional. Time interval or list of intervals to exclude from both the baseline
+and in-occultation spectra, for example ``[0.0, 0.02]`` or
+``[[0.0, 0.02], [0.3, 0.31]]``. Each interval includes both endpoints and uses
+the same units and offset-relative time convention as ``t0``: ``time_offset``
+is added to the specified times. Excluded samples are also omitted from
+time-axis outlier detection. Defaults to None.
 
 
 apcorr
