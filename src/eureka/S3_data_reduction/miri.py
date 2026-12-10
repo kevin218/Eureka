@@ -331,7 +331,8 @@ def fit_bg(dataim, datamask, n, meta, isplots=0):
         The current integration number.
     """
     if meta.bg_dir == 'RxR':
-        y1, y2 = meta.bg_x1, meta.bg_x2
+        # The ECF specifies the last excluded column.
+        y1, y2 = meta.bg_x1, meta.bg_x2 + 1
     else:
         y1, y2 = meta.bg_y1, meta.bg_y2
     bg, mask = background.fitbg(dataim, meta, datamask, y1, y2,

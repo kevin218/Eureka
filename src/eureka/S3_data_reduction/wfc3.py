@@ -822,7 +822,7 @@ def fit_bg(dataim, datamask, datav0, datavariance, guess, n, meta, isplots=0):
     n : int
         The current integration number.
     """
-    y2 = guess + meta.bg_hw
+    y2 = guess + meta.bg_hw + 1
     y1 = guess - meta.bg_hw
 
     bg, mask = background.fitbg(dataim, meta, datamask, y1, y2,

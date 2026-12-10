@@ -7,8 +7,8 @@ from scipy.constants import arcsec
 from tests.unit.helpers import RecordingLog
 
 from eureka.lib import util
-from eureka.S3_data_reduction import (background, bright2flux, nircam, optspex,
-                                      sigrej, source_pos, straighten)
+from eureka.S3_data_reduction import (background, bright2flux, miri, nircam,
+                                      optspex, sigrej, source_pos, straighten)
 
 
 def _trace_image(center=7.3, sigma=1.2, ny=15, nx=6, background=0.1):
@@ -179,6 +179,20 @@ def test_fitbg_recovers_linear_background_while_ignoring_source_region():
 
     np.testing.assert_allclose(bg, expected, atol=1e-12)
     np.testing.assert_array_equal(outmask, mask)
+
+
+@pytest.mark.parametrize('instrument', [nircam, miri], ids=['nircam', 'miri'])
+def test_row_background_fit_excludes_right_edge_of_ecf_region(instrument):
+    """The ECF's bg_x2 is the last excluded column."""
+    data = np.full((4, 9), 10.)
+    data[:, 3:6] = 100
+    mask = np.zeros_like(data, dtype=bool)
+    meta = SimpleNamespace(bg_dir='RxR', bg_x1=3, bg_x2=5, bg_deg=0,
+                           p3thresh=np.inf, bg_method='std', isrotate=0)
+
+    bg, _, _ = instrument.fit_bg(data, mask, 0, meta)
+
+    np.testing.assert_allclose(bg, 10.)
 
 
 def test_fitbg_masks_background_outlier_before_refitting_polynomial():
