@@ -214,7 +214,7 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
 
             reference_trace_y = None
             reference_trace_x = None
-            if meta.trace_y_file is not None:
+            if not meta.photometry and meta.trace_y_file is not None:
                 if meta.curvature != 'correct':
                     raise ValueError(
                         'trace_y_file requires curvature="correct".')
