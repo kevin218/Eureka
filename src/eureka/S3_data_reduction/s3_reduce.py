@@ -222,11 +222,11 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                     raise ValueError(
                         'trace_y_file is not supported for NIRISS, which '
                         'uses a separate trace for each spectral order.')
-                trace_data = xrio.readXR(meta.trace_y_file, verbose=False)
-                reference_trace_y = np.asarray(trace_data.trace_y.values,
-                                               dtype=int)
-                reference_trace_x = np.asarray(trace_data.x.values)
-                trace_data.close()
+                with xrio.readXR(meta.trace_y_file,
+                                 verbose=False) as trace_data:
+                    reference_trace_y = np.asarray(trace_data.trace_y.values,
+                                                   dtype=int)
+                    reference_trace_x = np.asarray(trace_data.x.values)
                 log.writelog(f'Using trace_y from {meta.trace_y_file}',
                              mute=(not meta.verbose))
 
