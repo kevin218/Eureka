@@ -2,6 +2,7 @@
 import astraeus.xarrayIO as xrio
 import numpy as np
 from astropy.io import fits
+from stdatamodels.jwst import datamodels
 
 from ..lib import meanerr as me
 from ..lib.util import read_time, supersample
@@ -50,9 +51,13 @@ def read(filename, data, meta, log):
         err = hdulist['ERR', 1].data
         dq = hdulist['DQ', 1].data
         v0 = hdulist['VAR_RNOISE', 1].data
-        int_times = hdulist['INT_TIMES', 1].data
-        if data.attrs['mhdr']['CHANNEL'] == 'LONG':
+        if 'WAVELENGTH' in hdulist:
             wave_2d_file = hdulist['WAVELENGTH', 1].data
+        if 'INT_TIMES' in hdulist:
+            int_times = hdulist['INT_TIMES',1].data
+        else:
+            with datamodels.open(filename) as model:
+                int_times = np.array(model.int_times, copy=True)
 
     try:
         data.attrs['intstart'] = data.attrs['mhdr']['INTSTART']-1
@@ -135,6 +140,9 @@ def read(filename, data, meta, log):
         elif meta.filter in ['WLP4', 'F212N']:
             wave_1d = np.ones_like(sci[0, 0]) * 2.121
             meta.phot_wave = 2.121
+        elif meta.filter in ['F150W2']:
+            # Use the FITS data
+            wave_2d = wave_2d_file
 
     # Record integration mid-times in BMJD_TDB
     if meta.time_file is not None:
