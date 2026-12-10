@@ -15,7 +15,7 @@ There are two supported installation routes:
 - Create the repository-managed conda environment from the generated
   ``environment.yml`` file, then install ``Eureka!`` into that environment.
 
-The examples below use the ``v1.4`` tag. If you prefer a different branch or
+The examples below use the ``v1.5`` tag. If you prefer a different branch or
 tag, substitute that ref in the Git URL shown below.
 
 If you are using a macOS device with an Apple Silicon processor (for example,
@@ -51,7 +51,7 @@ Once your environment is active, install ``Eureka!`` directly from GitHub with
 
 .. code-block:: bash
 
-	python -m pip install "eureka-bang[jwst] @ git+https://github.com/kevin218/Eureka.git@v1.4"
+	python -m pip install "eureka-bang[jwst] @ git+https://github.com/kevin218/Eureka.git@v1.5"
 
 To install from a branch or a different tag, append the desired Git ref with
 ``@``. For example:
@@ -84,8 +84,8 @@ You can combine groups as needed. For example:
 
 .. code-block:: bash
 
-	python -m pip install "eureka-bang[jwst,hst] @ git+https://github.com/kevin218/Eureka.git@v1.4"
-	python -m pip install "eureka-bang[jwst,test,docs] @ git+https://github.com/kevin218/Eureka.git@v1.4"
+	python -m pip install "eureka-bang[jwst,hst] @ git+https://github.com/kevin218/Eureka.git@v1.5"
+	python -m pip install "eureka-bang[jwst,test,docs] @ git+https://github.com/kevin218/Eureka.git@v1.5"
 
 Installing with the repository ``environment.yml``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -100,7 +100,7 @@ repository-managed environment. To install this way:
 
 .. code-block:: bash
 
-	git clone -b v1.4 https://github.com/kevin218/Eureka.git
+	git clone -b v1.5 https://github.com/kevin218/Eureka.git
 	cd Eureka
 	conda env create --file environment.yml
 	conda activate eureka

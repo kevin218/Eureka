@@ -54,7 +54,7 @@ Issues installing or importing jwst
 As a first step, make sure that you were following the instructions on the :ref:`installation` page and were
 either using the conda ``environment.yml`` installation method or a pip
 installation command that included ``[jwst]`` like
-``python -m pip install "eureka-bang[jwst] @ git+https://github.com/kevin218/Eureka.git@v1.4"``.
+``python -m pip install "eureka-bang[jwst] @ git+https://github.com/kevin218/Eureka.git@v1.5"``.
 If you are getting error messages on linux that mention gcc, you likely need to
 first install gcc using ``sudo apt install gcc``. If you are getting messages on macOS that mention clang,
 X-Code, and/or CommandLineTools, you need to make sure that CommandLineTools is first manually installed.
@@ -72,7 +72,7 @@ there may not be much we can do to help troubleshoot a package we have no contro
 
 Finally, if you simply cannot get jwst to install and still want to use later stages of the Eureka! pipeline, then you can
 install Eureka! without the ``jwst`` dependency group, for example with
-``python -m pip install "eureka-bang @ git+https://github.com/kevin218/Eureka.git@v1.4"``.
+``python -m pip install "eureka-bang @ git+https://github.com/kevin218/Eureka.git@v1.5"``.
 Note, however, that this means that Stages 1 and 2 will not work at all, as
 Eureka!'s Stages 1 and 2 simply offer ways of editing the behaviour of the
 jwst package's Stages 1 and 2.
