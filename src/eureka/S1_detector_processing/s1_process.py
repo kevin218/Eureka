@@ -8,6 +8,7 @@ from jwst.pipeline.calwebb_detector1 import Detector1Pipeline
 
 from ..lib import logedit, util
 from ..lib import manageevent as me
+from . import combine_segments
 from .ramp_fitting import Eureka_RampFitStep
 from .rscd import Eureka_RscdStep
 from .s1_meta import S1MetaClass
@@ -88,32 +89,49 @@ def rampfitJWST(eventlabel, ecf_path=None, input_meta=None):
     else:
         istart = 0
 
-    for m in range(istart, meta.num_data_files):
+    # Optionally combine the segments of each exposure before processing
+    input_groups = [[filename] for filename in meta.segment_list[istart:]]
+    if meta.combine_segments:
+        if meta.testing_S1 or meta.firstSegOnly_S1:
+            log.writelog('Not combining segments because testing_S1 or '
+                         'firstSegOnly_S1 is True')
+        else:
+            input_groups = combine_segments.group_segments(meta.segment_list)
+            log.writelog(f'Combining {meta.num_data_files} data file(s) into '
+                         f'{len(input_groups)} exposure(s)')
+    num_inputs = istart + len(input_groups)
+
+    for m, group in enumerate(input_groups, start=istart):
         # Report progress
         meta.m = m
-        filename = meta.segment_list[m]
-        log.writelog(f'Starting file {m + 1} of {meta.num_data_files}')
+        log.writelog(f'Starting file {m + 1} of {num_inputs}')
 
-        need_update = False
-        with fits.open(filename) as hdulist:
-            if (hdulist[0].header['INSTRUME'] == 'NIRCam'
-                    and isinstance(hdulist[0].header['NDITHPTS'], str)):
-                need_update = True
+        for filename in group:
+            _fix_nircam_ndithpts(filename)
 
-            meta.intstart = hdulist[0].header['INTSTART']-1
-            meta.intend = hdulist[0].header['INTEND']
-            meta.n_int = meta.intend-meta.intstart
+        if len(group) == 1:
+            s1_input = group[0]
+            with fits.open(s1_input) as hdulist:
+                meta.intstart = hdulist[0].header['INTSTART']-1
+                meta.intend = hdulist[0].header['INTEND']
+        elif meta.save_combined_uncal:
+            s1_input = combine_segments.save_combined_segments(
+                group, meta.outputdir, log)[0]
+            with fits.open(s1_input) as hdulist:
+                meta.intstart = hdulist[0].header['INTSTART']-1
+                meta.intend = hdulist[0].header['INTEND']
+        else:
+            s1_input = combine_segments.combine_segments(
+                group, combine_segments.ramp_model_type(group[0]), log)
+            meta.intstart = s1_input.meta.exposure.integration_start-1
+            meta.intend = s1_input.meta.exposure.integration_end
+        meta.n_int = meta.intend-meta.intstart
 
-        if need_update:
-            with fits.open(filename, mode='update') as hdulist:
-                # If the NDITHPTS header is a string, then it is an old
-                # simulated file and we need to change it to an integer
-                hdulist[0].header['NDITHPTS'] = int(
-                    hdulist[0].header['NDITHPTS'])
-                hdulist[0].header['NRIMDTPT'] = int(
-                    hdulist[0].header['NRIMDTPT'])
-
-        EurekaS1Pipeline().run_eurekaS1(filename, meta, log)
+        try:
+            EurekaS1Pipeline().run_eurekaS1(s1_input, meta, log)
+        finally:
+            if not isinstance(s1_input, str):
+                s1_input.close()
 
     # Calculate total run time
     total = (time_pkg.time() - t0) / 60.
@@ -133,6 +151,24 @@ def rampfitJWST(eventlabel, ecf_path=None, input_meta=None):
     return meta
 
 
+def _fix_nircam_ndithpts(filename):
+    """Convert string NIRCam dither keywords in old simulations to integers.
+
+    Parameters
+    ----------
+    filename : str
+        The _uncal.fits file to check and, if needed, update in place.
+    """
+    with fits.open(filename) as hdulist:
+        header = hdulist[0].header
+        need_update = (header['INSTRUME'] == 'NIRCam'
+                       and isinstance(header['NDITHPTS'], str))
+    if need_update:
+        with fits.open(filename, mode='update') as hdulist:
+            hdulist[0].header['NDITHPTS'] = int(hdulist[0].header['NDITHPTS'])
+            hdulist[0].header['NRIMDTPT'] = int(hdulist[0].header['NRIMDTPT'])
+
+
 class EurekaS1Pipeline(Detector1Pipeline):
     '''A wrapper class for jwst.pipeline.calwebb_detector1.Detector1Pipeline
 
@@ -145,13 +181,40 @@ class EurekaS1Pipeline(Detector1Pipeline):
         'ramp_fit': Eureka_RampFitStep,
     }
 
+    def prepare_output(self, init, make_copy=None, **kwargs):
+        '''Open the pipeline input without copying Eureka!-owned models.
+
+        Combined segment models are created by Eureka! solely to be passed
+        to this pipeline, so a defensive deep copy would only double the
+        memory usage of (potentially very large) group-level data.
+
+        Parameters
+        ----------
+        init : str or stdatamodels.jwst.datamodels.JwstDataModel
+            The input data to open.
+        make_copy : bool or None; optional
+            Whether to copy the input. Defaults to None, which avoids copying
+            models passed by run_eurekaS1 and otherwise defers to jwst.
+        **kwargs : dict
+            Additional arguments passed to the jwst prepare_output method.
+
+        Returns
+        -------
+        stdatamodels.jwst.datamodels.JwstDataModel
+            The opened input datamodel.
+        '''
+        if make_copy is None and init is getattr(self, '_owned_input', None):
+            make_copy = False
+        return super().prepare_output(init, make_copy=make_copy, **kwargs)
+
     def run_eurekaS1(self, filename, meta, log):
         '''Reduces uncal files from STScI into rateints files.
 
         Parameters
         ----------
-        filename : str
-            A string pointing to the uncal file to be operated on.
+        filename : str or stdatamodels.jwst.datamodels.JwstDataModel
+            A string pointing to the uncal file to be operated on, or an
+            in-memory ramp model (e.g., combined segments) to process.
         meta : eureka.lib.readECF.MetaClass
             The metadata object.
         log : logedit.Logedit
@@ -219,6 +282,8 @@ class EurekaS1Pipeline(Detector1Pipeline):
                     meta.default_ramp_fit_custom_exponents
 
         # Run Stage 1
+        if not isinstance(filename, str):
+            self._owned_input = filename
         self.run(filename)
 
         return
