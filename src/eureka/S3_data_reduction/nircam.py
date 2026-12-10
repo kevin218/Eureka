@@ -71,13 +71,9 @@ def read(filename, data, meta, log):
 
     meta.filter = data.attrs['mhdr']['FILTER']
 
-    if data.attrs['mhdr']['CHANNEL'] == 'LONG':
-        # Spectroscopy will have "LONG" as CHANNEL
-        meta.photometry = False
-        if not meta.poly_wavelength:
-            # Use the FITS data
-            wave_2d = wave_2d_file
-        elif meta.filter == 'F322W2':
+    if not meta.photometry:
+        wave_2d = wave_2d_file
+        if meta.poly_wavelength and meta.filter == 'F322W2':
             # The new way, using the polynomial model Everett Schlawin computed
             X = np.arange(wave_2d_file.shape[1], dtype=float)
             if meta.wave_pixel_offset is not None:
@@ -94,7 +90,7 @@ def read(filename, data, meta, log):
             # Convert 1D array to 2D
             wave_2d = np.repeat(wave_2d[np.newaxis],
                                 wave_2d_file.shape[0], axis=0)
-        elif meta.filter == 'F444W':
+        elif meta.poly_wavelength and meta.filter == 'F444W':
             # The new way, using the polynomial model Everett Schlawin computed
             X = np.arange(wave_2d_file.shape[1], dtype=float)
             if meta.wave_pixel_offset is not None:
@@ -120,9 +116,7 @@ def read(filename, data, meta, log):
             v0 = supersample(v0, meta.expand, 'flux', axis=1)
             wave_2d = supersample(wave_2d, meta.expand, 'wave', axis=0)
 
-    elif data.attrs['mhdr']['CHANNEL'] == 'SHORT':
-        # Photometry will have "SHORT" as CHANNEL
-        meta.photometry = True
+    else:
         # The DISPAXIS argument does not exist in the header of the photometry
         # data. Added it here so that code in other sections doesn't have to
         # be changed
@@ -140,9 +134,6 @@ def read(filename, data, meta, log):
         elif meta.filter in ['WLP4', 'F212N']:
             wave_1d = np.ones_like(sci[0, 0]) * 2.121
             meta.phot_wave = 2.121
-        elif meta.filter in ['F150W2']:
-            # Use the FITS data
-            wave_2d = wave_2d_file
 
     # Record integration mid-times in BMJD_TDB
     if meta.time_file is not None:
