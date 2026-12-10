@@ -18,7 +18,7 @@ def combine_segments(path_to_uncal_files, verbose=True, testing=True):
 
 	# update the headers in hdu_base so that it looks like just 1 segment
 	hdu_base[0].header['EXSEGTOT'] = 1
-	hdu_base[0].header['INTEND']   = hdu_base[0].header['NINTS'] # this value is the total integrations
+	hdu_base[0].header['INTEND'] = hdu_base[0].header['NINTS']  # this value is the total integrations
 
 	# updates all headers and data
 	for datafile in data_filenames[1:]:
@@ -31,16 +31,16 @@ def combine_segments(path_to_uncal_files, verbose=True, testing=True):
 	    hdu_base[2].data = np.append(hdu_base[2].data, hdu_add[2].data, axis=0)
 
 	    nrows_base = hdu_base[3].data.shape[0]
-	    nrows_add  = hdu_add[3].data.shape[0]
-	    nrows_new  = nrows_base + nrows_add
+	    nrows_add = hdu_add[3].data.shape[0]
+	    nrows_new = nrows_base + nrows_add
 	    hdu_new = fits.BinTableHDU.from_columns(hdu_base[3].columns, nrows=nrows_new, header=hdu_base[3].header)
 	    for colname in hdu_base[3].columns.names:
 	        hdu_new.data[colname][nrows_base:] = hdu_add[3].data[colname]
 	    hdu_base[3].data = hdu_new.data
 
 	    nrows_base = hdu_base[4].data.shape[0]
-	    nrows_add  = hdu_add[4].data.shape[0]
-	    nrows_new  = nrows_base + nrows_add
+	    nrows_add = hdu_add[4].data.shape[0]
+	    nrows_new = nrows_base + nrows_add
 	    hdu_new = fits.BinTableHDU.from_columns(hdu_base[4].columns, nrows=nrows_new, header=hdu_base[4].header)
 	    for colname in hdu_base[4].columns.names:
 	        hdu_new.data[colname][nrows_base:] = hdu_add[4].data[colname]
@@ -71,6 +71,7 @@ def combine_segments(path_to_uncal_files, verbose=True, testing=True):
 		print("Shape of combined uncal file:", hdu_test[1].data.shape)
 
 	return new_name
+
 
 path_to_uncal_files = f"../JWST_data/{argv[1]}/JWST/"
 combine_segments(path_to_uncal_files)
