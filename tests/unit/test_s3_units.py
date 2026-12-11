@@ -367,6 +367,7 @@ def _wfc3_profile_batch(nreads=3, window_len=1):
         n_int=n_int, nreads=nreads, spec_hw=1, subnx=nx, verbose=False,
         guess=[SimpleNamespace(values=guesses.copy()) for _ in range(2)],
         fittype='meddata', window_len=window_len, median_thresh=5,
+        sigma_clip_cenfunc='ma_median', sigma_clip_stdfunc='ma_std',
         orders=None, ncpu=1, int_start=0, int_end=0, isplots_S3=0,
         p5thresh=10, p7thresh=10, prof_deg=3, indep_batches=False,
     )
