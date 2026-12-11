@@ -54,7 +54,7 @@ def read(filename, data, meta, log):
         if 'WAVELENGTH' in hdulist:
             wave_2d_file = hdulist['WAVELENGTH', 1].data
         if 'INT_TIMES' in hdulist:
-            int_times = hdulist['INT_TIMES',1].data
+            int_times = hdulist['INT_TIMES', 1].data
         else:
             with datamodels.open(filename) as model:
                 int_times = np.array(model.int_times, copy=True)
