@@ -6,6 +6,10 @@ suffix              uncal
 
 maximum_cores       'half'  #Options are 'none', quarter', 'half', 'all'
 
+# Segmented exposures
+combine_segments    False   # Combine each exposure's segments before processing (uses more memory)
+save_combined_uncal False   # If combining, also save the combined uncal file(s) to the output directory
+
 # Pipeline stages
 skip_saturation     False
 skip_superbias      False

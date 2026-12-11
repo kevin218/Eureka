@@ -198,6 +198,10 @@ class S1MetaClass(MetaClass):
         self.save_results = getattr(self, 'save_results', not self.testing_S1)
         self.verbose = getattr(self, 'verbose', True)
 
+        # Combine the segments of each exposure before processing
+        self.combine_segments = getattr(self, 'combine_segments', False)
+        self.save_combined_uncal = getattr(self, 'save_combined_uncal', False)
+
         # Project directory
         # Must be provided in the ECF
         self.topdir = getattr(self, 'topdir')

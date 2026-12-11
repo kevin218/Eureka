@@ -6,6 +6,13 @@ The Code (API)
 S1_detector_processing
 ''''''''''''''''''''''
 
+S1_detector_processing.combine_segments
+---------------------------------------
+.. automodule:: eureka.S1_detector_processing.combine_segments
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
 S1_detector_processing.ramp_fitting
 -----------------------------------
 .. automodule:: eureka.S1_detector_processing.ramp_fitting
