@@ -132,6 +132,7 @@ def rampfitJWST(eventlabel, ecf_path=None, input_meta=None):
         finally:
             if not isinstance(s1_input, str):
                 s1_input.close()
+            del s1_input
 
     # Calculate total run time
     total = (time_pkg.time() - t0) / 60.
@@ -284,7 +285,10 @@ class EurekaS1Pipeline(Detector1Pipeline):
         # Run Stage 1
         if not isinstance(filename, str):
             self._owned_input = filename
-        self.run(filename)
+        try:
+            self.run(filename)
+        finally:
+            self._owned_input = None
 
         return
 

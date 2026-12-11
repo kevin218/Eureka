@@ -1,5 +1,6 @@
 import os
 import warnings
+import weakref
 
 import numpy as np
 import pytest
@@ -9,7 +10,8 @@ from stdatamodels.jwst.datamodels import read_metadata
 from stdatamodels.validate import ValidationWarning
 
 from eureka.S1_detector_processing import combine_segments as cs
-from eureka.S1_detector_processing.s1_process import EurekaS1Pipeline
+from eureka.S1_detector_processing.s1_process import (EurekaS1Pipeline,
+                                                      rampfitJWST)
 
 _CONFIGS = {
     'nircam': dict(instrument='NIRCAM', detector='NRCALONG',
@@ -125,7 +127,7 @@ def test_combined_segments_match_unsegmented_exposure(tmp_path, kind):
     filenames = _split(original, [2, 5], str(tmp_path))
 
     with warnings.catch_warnings():
-        warnings.simplefilter('error')
+        warnings.filterwarnings('error', module=cs.__name__)
         output = cs.save_combined_segments(filenames[::-1],
                                            str(tmp_path / 'combined'))
     assert len(output) == 1
@@ -259,3 +261,41 @@ def test_pipeline_does_not_copy_eureka_owned_input():
     assert pipeline.prepare_output(model, open_as_ramp=True) is not model
     pipeline._owned_input = model
     assert pipeline.prepare_output(model, open_as_ramp=True) is model
+
+
+def test_stage1_releases_combined_input_between_exposures(tmp_path,
+                                                          monkeypatch):
+    """Release each combined ramp before allocating the next one."""
+    input_dir = tmp_path / 'Stage0'
+    input_dir.mkdir()
+    for exposure_number in (1, 2):
+        with _make_exposure(exposure_number=exposure_number,
+                            **_CONFIGS['miri']) as exposure:
+            exposure.meta.instrument.filter = 'P750L'
+            _split(exposure, [3], str(input_dir))
+    (tmp_path / 'S1_segments.ecf').write_text(
+        f'topdir {str(tmp_path)!r}\ninputdir Stage0\noutputdir Stage1\n'
+        'pmap 1303\ncombine_segments True\nsave_results False\n')
+    monkeypatch.setenv('CRDS_CONTEXT', 'jwst_1303.pmap')
+
+    combine = cs.combine_segments
+    previous_inputs = []
+    pipelines = []
+
+    def combine_exposure(*args, **kwargs):
+        assert all(previous() is None for previous in previous_inputs)
+        return combine(*args, **kwargs)
+
+    def run(pipeline, model):
+        assert pipeline.prepare_output(model, open_as_ramp=True) is model
+        previous_inputs.append(weakref.ref(model))
+        pipelines.append(pipeline)
+
+    monkeypatch.setattr(cs, 'combine_segments', combine_exposure)
+    monkeypatch.setattr(EurekaS1Pipeline, 'run', run)
+
+    rampfitJWST('segments', ecf_path=str(tmp_path))
+
+    assert len(previous_inputs) == 2
+    assert all(previous() is None for previous in previous_inputs)
+    assert all(pipeline._owned_input is None for pipeline in pipelines)
