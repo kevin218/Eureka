@@ -56,6 +56,28 @@ minimum_sigclip_groups
 ''''''''''''''''''''''
 The minimum number of groups to switch the jump detection to use sigma clipping. The default is 100.
 
+The following optional jump-step settings default to ``None``, which leaves the installed JWST pipeline's coded default unchanged. Stage 1 does not apply CRDS parameter reference files; it still uses CRDS calibration reference files. See the `JWST jump-step arguments <https://jwst-pipeline.readthedocs.io/en/latest/jwst/jump/arguments.html>`__ for further details.
+
+expand_large_events
+'''''''''''''''''''
+Boolean. Enable expanded flagging of large cosmic-ray events (snowballs) in near-infrared detectors. This requires the jump step to run.
+
+expand_factor
+'''''''''''''
+Floating-point factor used to expand the flagged area around a snowball.
+
+min_jump_to_flag_neighbors
+''''''''''''''''''''''''''
+Minimum jump significance, in sigma, for flagging neighboring pixels. This also affects ordinary jump detection, not just snowballs.
+
+sat_required_snowball
+'''''''''''''''''''''
+Boolean. Require a saturated core when identifying a snowball, except near the detector edge as controlled by ``edge_size``.
+
+edge_size
+'''''''''
+Distance in pixels from the detector edge within which a saturated core is not required for snowball detection.
+
 skip_*
 ''''''
 If True, skip the named step.
@@ -774,6 +796,14 @@ median_thresh
 '''''''''''''
 Used during Optimal Extraction. Sigma threshold when flagging outliers in median frame, when fittype=meddata and window_len > 1. Default is 5.
 
+sigma_clip_cenfunc
+''''''''''''''''''
+Used during optimal spectral extraction when cleaning the median frame. This selects the ``cenfunc`` passed to ``astropy.stats.sigma_clip``. Options are ``'ma_median'`` (default), ``'nanmedian'``, or ``'median'``.
+
+sigma_clip_stdfunc
+''''''''''''''''''
+Used during optimal spectral extraction when cleaning the median frame. This selects the ``stdfunc`` passed to ``astropy.stats.sigma_clip``. Options are ``'ma_std'`` (default), ``'nanstd'``, or ``'std'``.
+
 prof_deg
 ''''''''
 Used during Optimal Extraction. prof_deg is only used when fittype = 'poly'. It sets the polynomial degree when constructing the spatial profile. Default is 3. For more information, see the source code of :func:`optspex.optimize<eureka.S3_data_reduction.optspex.optimize>`.
@@ -785,6 +815,10 @@ Only used for HST analyses. The file indices to use as reference frames for 2D d
 curvature
 '''''''''
 Current options: 'None', 'correct'. Using 'None' will not use any curvature correction and is strongly recommended against for instruments with strong curvature like NIRSpec/G395. Using 'correct' will bring the center of mass of each column to the center of the detector and perform the extraction on this straightened trace. If using 'correct', you should also be using fittype = 'meddata'.
+
+trace_y_file
+''''''''''''
+Optional path to a Stage 3 ``_SpecData.h5`` file containing a previously computed one-dimensional ``trace_y`` variable. When supplied with ``curvature = 'correct'``, this trace is used for every batch of the current reduction. With ``indep_batches = True``, the trace from the first batch is saved in the combined output. This option is not available for NIRISS, which uses separate traces for its spectral orders. This option can be useful when computing calibrated spectra.
 
 interp_method
 '''''''''''''
