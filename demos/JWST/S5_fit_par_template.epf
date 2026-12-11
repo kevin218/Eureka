@@ -3,9 +3,10 @@
 
 # Name       Value         Free?          PriorPar1    PriorPar2    PriorType
 # "Free?" can be free, fixed, white_free, white_fixed, shared, or independent
-# PriorType can be U (Uniform), LU (Log Uniform), or N (Normal).
+# PriorType can be U (Uniform), LU (Log Uniform), N (Normal), or LN (Log Normal).
 # If U/LU, PriorPar1 and PriorPar2 represent lower and upper limits of the parameter/log(the parameter).
 # If N, PriorPar1 is the mean and PriorPar2 is the standard deviation of a Gaussian prior.
+# If LN, PriorPar1 and PriorPar2 are the mean and standard deviation of log(the parameter).
 #-------------------------------------------------------------------------------------------------------
 # ------------------
 # ** Transit/eclipse parameters **
@@ -87,8 +88,8 @@ u2          0.2             'free'          0           1           U
 # ------------------
 # ** Star Spot parameters **
 # Each spot needs rad, lat, lon. See docs for details!
-# For fleck: can only have one spot contrast (spotcon), spotnpts is the number of temporal points to evaluate at (~200-500)
-# For starry: assign one spotcon per spot (spotcon, spotcon1, etc), spotnpts is the ydeg of the star map (~30)
+# For fleck: can only have one spot contrast (spotcon)
+# For starry: assign one spotcon per spot (spotcon, spotcon1, etc); spotnpts is the number of points used to project each spot onto the ydeg star map (default 300)
 # ------------------
 # spotstari    90       'fixed'
 # spotrot      100      'fixed'
@@ -109,14 +110,17 @@ u2          0.2             'free'          0           1           U
 # Polynomial model variables (c0--c9 for 0th--9th order polynomials in time); Fitting at least c0 is very strongly recommended!
 # Exponential ramp model variables (r0--r1 for one exponential ramp, r2--r3 for a second exponential ramp)
 # Common-mode amplitude parameters (cm1 and cm2)
-# GP model parameters (A, m for the first kernel; A1, m1 for the second kernel; etc.) in log scale
+# GP model parameters (A, m for the first kernel; A1, m1 for the second kernel; etc.)
+# For SHO, A is log variance, m gives angular frequency sqrt(3)*exp(-m), and Q is a positive quality factor.
 # Step-function model variables (step# and steptime# for step-function model #; e.g. step0 and steptime0)
 # Drift model variables (xpos, ypos, xwidth, ywidth)
 # --------------------
 c0          1.015           'free'          1           0.05        N
 c1          0               'free'          0           0.01        N
+
 # A           -15             'free'          -25         0           U
 # m           -4              'free'          -7          0           U
+# Q           0.707           'free'          0.1         10          U # SHO only
 
 # -----------
 # ** White noise **

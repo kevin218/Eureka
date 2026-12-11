@@ -1266,6 +1266,12 @@ Stage 5
 .. include:: ../media/S5_template.ecf
    :literal:
 
+To use the JAX-based ``jaxopt`` and ``nuts`` fitters, start from the following template and its companion
+fit parameter file (``demos/JWST/S5_jax_template.ecf`` and ``demos/JWST/S5_fit_par_jax_template.epf``):
+
+.. include:: ../media/S5_jax_template.ecf
+   :literal:
+
 ncpu
 ''''
 Integer. Sets the number of CPUs to use for multiprocessing Stage 5 fitting.
@@ -1298,17 +1304,20 @@ If True, more details will be printed about steps.
 fit_method
 ''''''''''
 Fitting routines to run for Stage 5 lightcurve fitting.
-For standard numpy functions, this can be one or more of the following: [lsq, emcee, dynesty].
-For theano-based differentiable functions, this can be one or more of the following: [exoplanet, nuts] where exoplanet uses a gradient based optimization method and nuts uses the No U-Turn Sampling method implemented in PyMC3.
+This can be one or more of the following: [lsq, emcee, dynesty, jaxopt, nuts].
+``lsq``, ``emcee``, and ``dynesty`` are derivative-free and work with all of the models listed under ``run_myfuncs``.
+``jaxopt`` uses gradient-based optimization (via ``numpyro_ext`` and ``jaxopt``) and ``nuts`` uses NumPyro's No U-Turn Sampler; both require every model to be JAX-compatible.
+The PyMC3-based ``exoplanet`` fitter is no longer supported.
 
 run_myfuncs
 '''''''''''
 Determines the astrophysical and systematics models used in the Stage 5 fitting.
-For standard numpy functions, this can be one or more (separated by commas) of the following:
-[batman_tr, batman_ecl, harmonica_tr, catwoman_tr, fleck_tr, poet_tr, poet_ecl, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth, lorentzian, damped_osc, common_mode, GP].
-For theano-based differentiable functions, this can be one or more of the following:
-[starry, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth],
-where starry replaces both the batman_tr and batman_ecl models and offers a more complicated phase variation model than sinusoid_pc that accounts for eclipse mapping signals.
+With the ``lsq``, ``emcee``, and ``dynesty`` fitters, this can be one or more (separated by commas) of the following:
+[batman_tr, batman_ecl, jaxoplanet, harmonica_tr, catwoman_tr, fleck_tr, starry, poet_tr, poet_ecl, poet_pc, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth, lorentzian, damped_osc, common_mode, GP].
+With the ``jaxopt`` and ``nuts`` fitters, this can be one or more of the following JAX-compatible models:
+[jaxoplanet, starry, harmonica_tr, fleck_tr, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth, lorentzian, damped_osc, common_mode, GP],
+where ``jaxoplanet`` is a transit model and ``starry`` replaces both the transit and eclipse models and offers a more complicated phase variation model than sinusoid_pc that accounts for eclipse mapping signals.
+The ``batman_tr``, ``batman_ecl``, ``catwoman_tr``, ``poet_tr``, ``poet_ecl``, and ``poet_pc`` models cannot be used with ``jaxopt`` or ``nuts``.
 The POET transit and eclipse models assume a symmetric transit shape and, thus, are best-suited for planets with small eccentricities (e < 0.2).  POET has a fast implementation of the 4-parameter limb darkening model that is valid for small planets (Rp/Rs < 0.1).
 
 compute_ltt
@@ -1387,7 +1396,15 @@ If one of ``use_generate_ld`` or ``ld_file`` is not set to ``None``, then this s
 
 spotcon_file
 ^^^^^^^^^^^^
-If you want to use custom calculated spot-contrast coefficients, set to the fully qualified path to a file containing spot-contrast coefficients that you want to use. Otherwise, set to ``None``. The file should be a plain .txt file with one column (or one column per spot if using starry) and one row for each wavelength bin. Important: spot-contrast coefficients are not automatically fixed, change the spot-contrast parameters to ``'fixed'`` in the .epf file if they should be fixed instead of fitted!
+Path to a text file containing custom spot contrasts. Defaults to ``None``.
+The file has one row per wavelength bin in channel order. Fleck uses one
+column. With ``jaxoplanet.starry``, use one column for a common input
+contrast or supply one column per spot in increasing spot number. With one
+column, define ``spotcon`` in the EPF as the fallback for spots without
+their own contrast. With separate columns, define each spot's contrast in
+the EPF, starting with ``spotcon`` for the first spot and ``spotcon1`` for
+the next. Use ``'fixed'`` in the EPF to hold a contrast at the file value
+during fitting.
 
 spotcon_file_white
 ^^^^^^^^^^^^^^^^^^
@@ -1407,11 +1424,17 @@ Only used for fits with a GP. A list of the covariates to be used when fitting a
 
 kernel_class
 ^^^^^^^^^^^^
-Only used for fits with a GP. A list of the types of GP kernels to use. For the george GP package, this includes ExpSquared, Matern32, Exp, and RationalQuadratic. For the celerite package, this only includes Matern32. It is possible to sum multiple kernels possible for george by listing multiple kernels.
+Only used for fits with a GP. With ordinary fitters, ``george`` and ``tinygp``
+support ``ExpSquared``, ``Matern32``, ``Exp``, and ``RationalQuadratic``.
+List multiple kernels to sum them with those backends. ``celerite`` supports
+one ``Matern32`` or ``SHO`` kernel. With ``tinygp``, choose a single kernel
+for ``SHO``. The ``jaxopt`` and ``nuts`` fitters require ``tinygp`` with one
+``Matern32`` or ``SHO`` kernel.
 
 GP_package
 ^^^^^^^^^^
-Only used for fits with a GP. The Python GP package to use, with the options of 'george' or 'celerite'.
+Only used for fits with a GP. Choose ``'george'``, ``'celerite'`` (celerite2),
+or ``'tinygp'``.
 
 useHODLR
 ^^^^^^^^
@@ -1557,27 +1580,44 @@ Use ``run_pfrac = 0.5`` for a balanced approach. Increase to ``0.7-0.9`` if you 
 
 NUTS Fitting Parameters
 '''''''''''''''''''''''
-The following set the parameters for running PyMC3's NUTS sampler. These options are described in more detail in: https://docs.pymc.io/en/v3/api/inference.html#pymc3.sampling.sample
+These settings apply to ``fit_method [nuts]``, which uses NumPyro's NUTS sampler.
+See the `NumPyro NUTS documentation <https://num.pyro.ai/en/stable/mcmc.html>`_
+for the sampler options.
 
-exoplanet_first
-'''''''''''''''
-Boolean to determine whether to run exoplanet optimizer before NUTS. This is generally not recommended, but it can sometimes be helpful if your initial manual guess is quite poor.
+jaxopt_first
+^^^^^^^^^^^^
+Boolean. Run JAX optimization to initialize NUTS. Defaults to ``False``.
 
-tune
-^^^^
-Number of iterations to tune. Samplers adjust the step sizes, scalings or similar during tuning. Tuning samples will be drawn in addition to the number specified in the draws argument.
+run_nburn
+^^^^^^^^^
+Integer. Number of warmup iterations per chain for adapting the step size and
+mass matrix. Warmup draws are excluded from the posterior samples.
 
-draws
-^^^^^
-The number of samples to draw. The number of tuned samples are discarded by default.
+run_nsteps
+^^^^^^^^^^
+Integer. Number of posterior draws per chain after warmup.
 
 chains
 ^^^^^^
-The number of chains to sample. Running independent chains is important for some convergence statistics and can also reveal multiple modes in the posterior. If None, then set to either ncpu or 2, whichever is larger.
+Integer. Number of independent chains. Defaults to 3. With ``ncpu=1``, Eureka!
+runs the chains sequentially. With ``ncpu>1``, it requests parallel chains.
 
-target_accept
-^^^^^^^^^^^^^
-Adapt the step size such that the average acceptance probability across the trajectories are close to target_accept. Higher values for target_accept lead to smaller step sizes. A default of 0.8 is recommended, but setting this to higher values like 0.9 or 0.99 can help with sampling from difficult posteriors. Valid values are between 0 and 1 (exclusive).
+dense_mass
+^^^^^^^^^^
+Use ``False`` for a diagonal mass matrix (default) or ``True`` for a full one.
+A list such as ``[('u1', 'u2')]`` estimates correlations within that block and
+uses a diagonal matrix for the remaining parameters. Use the exact sampled
+parameter names, including any channel suffixes.
+
+nuts_regularize_mass_matrix
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Boolean. NumPyro regularizes the mass matrix estimated during warmup by
+default (``True``). If the log shows long or capped trajectories in a
+well-identified fit with parameters on very different scales, try ``False``.
+This can help the sampler adapt to very narrow posteriors. It can also make
+adaptation less stable when the covariance estimate is poor. Compare
+divergences, R-hat, and effective sample size across independent chains before
+using the results.
 
 Plotting and Diagnostics
 ''''''''''''''''''''''''
@@ -1647,7 +1687,7 @@ Available fitting parameters are:
       - ``ecc`` and ``w`` - orbital eccentricity (unitless) and argument of periapsis (degrees)
 
         - OR, ``ecosw`` and ``esinw`` - the orbital eccentricity and argument of periapsis converted into a basis in which you can apply [0,1] uniform priors without biasing your results away from ``ecc ~ 0``.
-      - ``t_secondary`` - (optional) time of secondary eclipse
+      - ``t_secondary`` - (optional) time of secondary eclipse. If not provided, it is computed from ``t0``, ``per``, and the orbital eccentricity. With ``starry``, the transit remains at ``t0`` and each planet's emission (eclipse and phase variation) is shifted in time so that mid-eclipse occurs at ``t_secondary``; the eclipse duration still follows from the orbital parameters.
       - ``Rs`` - the host star's radius in units of solar radii.
 
          This parameter is recommended for batman_ecl and poet_ecl fits as it allows for a conversion of a/R* to physical units in order to account for light travel time.
@@ -1722,11 +1762,8 @@ Available fitting parameters are:
       - ``spotlat#`` - The spot latitude in degrees. 0 is the center of the star (at time=0 if you have set the ``spotrot`` parameter). Replace the # with the spot number (starting with nothing (just ``spotlat``) for spot #0, and then ``spotlat1`` for the next spot)
       - ``spotlon#`` - The spot longitude in degrees. 0 is the center of the star (at time=0 if you have set the ``spotrot`` parameter). Replace the # with the spot number (starting with nothing (just ``spotlon``) for spot #0, and then ``spotlon1`` for the next spot)
 
-      Fleck specific parameters:
-      - ``spotnpts`` - The number of temporal points to evalaute at. ~200-500 is good.
-
       Starry specific parameters:
-      - ``spotnpts`` - The degree of spherical harmonics on the star (ydeg). ~30 is needed to appropriately model the spot.
+      - ``spotnpts`` - The number of points used to project each spot onto the star map (default 300). The degree of the star map is set by ``ydeg`` in the ECF; ~30 is needed to appropriately model a spot.
 
    - Systematics Parameters. Depends on the model specified in the Stage 5 ECF.
       - ``c0--c9`` - Coefficients for 0th to 9th order polynomials.
@@ -1758,11 +1795,25 @@ Available fitting parameters are:
 
          The common-mode systematics model is defined as follows: ``1 + cm1*cm_flux + cm2*cm_flux**2``, where ``cm1`` and ``cm2`` are common-mode amplitude parameters and ``cm_flux`` represents the common-mode flux variations.  The ``cm_flux`` array is read in from ``common_mode_file`` (generated from a Stage 5 white light curve fit) and uses mean-subtracted values from the ECSV parameter name ``common_mode_name`` (e.g., ``GP`` or ``residuals``).
 
-      - ``A`` and ``m`` - The natural logarithm (``ln``) of the covariance amplitude and lengthscale to use for the GP model specified in your Stage 5 ECF.
+      - ``A`` and ``m`` - ``A`` is the natural logarithm of the GP variance.
+         The interpretation of ``m`` depends on the kernel and backend. For
+         ``Matern32``, the length scale is ``exp(m)`` with celerite2 and
+         ``exp(2*m)`` with tinygp.
 
          Significant care should be used when specifying the priors on these parameters as an excessively flexible GP model may end up competing with your astrophysical model.
          That said, there are no hard and fast rules about what your priors should be, and you will need to experiment to find what works best.
          If there are multiple kernels that are being added, the second kernel's parameters will be ``A1`` and ``m1``, and so on.
+
+      - ``Q`` - The positive, linear quality factor for the ``SHO`` kernel.
+         Use it alongside ``A`` and ``m``. In both celerite2 and tinygp,
+         the undamped angular frequency is ``sqrt(3)*exp(-m)`` and the
+         undamped period is ``2*pi*exp(m)/sqrt(3)``, in the units of the GP
+         time coordinates. At critical damping (``Q = 0.5``), the
+         covariance has the Matérn-3/2 form with length scale ``exp(m)``.
+         To initialize ``SHO`` from a tinygp ``Matern32`` fit at this
+         limit, use twice the fitted ``m`` and the same ``A``. For a
+         discussion of quality factors, see
+         `Foreman-Mackey et al. (2017), Section 3 <https://arxiv.org/abs/1703.09710>`_.
 
    - White Noise Parameters - options are ``scatter_mult`` for a multiplier to the expected noise from Stage 3 (recommended), or ``scatter_ppm`` to directly fit the noise level in ppm.
 
@@ -1777,12 +1828,17 @@ Available fitting parameters are:
 
 
 
-The ``PriorType`` can be U (Uniform), LU (Log Uniform), or N (Normal). If U/LU, then ``PriorPar1`` and ``PriorPar2`` are the lower and upper limits of the prior distribution. If N, then ``PriorPar1`` is the mean and ``PriorPar2`` is the stadard deviation of the Gaussian prior.
+The ``PriorType`` can be U (Uniform), LU (Log Uniform), N (Normal), or LN (Log Normal). If U, then ``PriorPar1`` and ``PriorPar2`` are the lower and upper limits of the prior distribution. If LU, then ``PriorPar1`` and ``PriorPar2`` are the natural logarithms of the lower and upper limits. If N, then ``PriorPar1`` is the mean and ``PriorPar2`` is the standard deviation of the Gaussian prior. If LN, then ``PriorPar1`` and ``PriorPar2`` are the mean and standard deviation of the natural logarithm of the parameter, which must be positive. All fitters accept these four prior types. The ``jaxopt`` and ``nuts`` fitters additionally truncate normal priors to the physical range of some parameters (e.g., ``ecc`` to [0, 1] and ``inc`` to at most 90 degrees).
 
 Here's an example fit parameter file:
 
 
 .. include:: ../media/S5_fit_par_template.epf
+   :literal:
+
+And here's the companion fit parameter file for the JAX template:
+
+.. include:: ../media/S5_fit_par_jax_template.epf
    :literal:
 
 

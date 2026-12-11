@@ -106,6 +106,68 @@ def ld_profile(name='quadratic', latex=False, use_gen_ld='batman'):
                         f"'{use_gen_ld}'. Try {names}")
 
 
+def configure_limb_darkening(model, *, ld_from_S4=None, ld_from_file=None,
+                             ld_coeffs=None, log=None):
+    """Configure the limb-darkening law and apply supplied coefficients.
+
+    Parameters
+    ----------
+    model : Model
+        Transit model whose EPF specifies the limb-darkening law. When
+        supplying coefficients, the model must also provide fitted channel
+        indices, EPF parameter names, and the ``recenter_ld_prior`` setting.
+    ld_from_S4 : str, optional
+        Stage 4 coefficient source, such as ``'exotic-ld'``. When supplied,
+        the law selects a coefficient array from ``ld_coeffs``.
+    ld_from_file : str or os.PathLike, optional
+        Path identifying a custom coefficient file. The caller loads the
+        file into ``ld_coeffs``. Stage 4 coefficients take precedence when
+        both sources are specified.
+    ld_coeffs : ndarray or sequence of ndarray, optional
+        For a custom file, a two-dimensional array with one row per
+        wavelength channel and one column per coefficient. For Stage 4,
+        supply the arrays for the available laws in order of coefficient
+        count, starting with the linear law.
+    log : Logedit, optional
+        Logger that records the coefficient applied to each parameter.
+
+    Notes
+    -----
+    Sets the model's coefficient names and source attributes in place.
+    When a source is supplied, it also updates the EPF values for
+    coefficients present in the model. If ``recenter_ld_prior`` is enabled,
+    the mean of each associated normal prior is updated to the new value.
+    """
+    model.ld_from_S4 = ld_from_S4
+    model.ld_from_file = ld_from_file
+    profile = ld_profile(model.parameters.limb_dark.value,
+                         use_gen_ld=ld_from_S4)
+    ncoeffs = len(inspect.signature(profile).parameters) - 1
+    model.coeffs = [f'u{index + 1}' for index in range(ncoeffs)]
+    if not (ld_from_S4 or ld_from_file):
+        return
+
+    model.ld_array = ld_coeffs
+    values = ld_coeffs[ncoeffs - 1] if ld_from_S4 else ld_coeffs
+    parameter_indices = {name: index
+                         for index, name in enumerate(model.paramtitles)}
+    if log is not None:
+        log.writelog('Using the following limb-darkening values:')
+    for position, chan in enumerate(model.fitted_channels):
+        for index, name in enumerate(model.coeffs):
+            if name not in parameter_indices:
+                continue
+            key = model.longparamlist[position][parameter_indices[name]]
+            value = values[chan][index]
+            if log is not None:
+                log.writelog(f'{key}: {value}')
+            entry = model.parameters.dict[key]
+            entry[0] = value
+            if entry[-1] == 'N' and model.recenter_ld_prior:
+                entry[-3] = value
+            setattr(model.parameters, key, entry)
+
+
 def uniform(m):
     """Uniform limb darkening.
 

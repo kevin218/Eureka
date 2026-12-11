@@ -394,6 +394,7 @@ def test_fleck_spot_on_transit_chord_changes_lightcurve():
     spotless_lc = _transit_model(models.FleckTransitModel, spotless, time)
     spotted_lc = _transit_model(models.FleckTransitModel, spotted, time)
 
+    np.testing.assert_allclose([spotless_lc[0], spotted_lc[0]], 1.0)
     assert np.max(np.abs(spotted_lc-spotless_lc)) > 5e-4
     assert spotted_lc[len(time)//2] > spotless_lc[len(time)//2]
 
