@@ -2,6 +2,7 @@
 import astraeus.xarrayIO as xrio
 import numpy as np
 from astropy.io import fits
+from stdatamodels.jwst import datamodels
 
 from ..lib import meanerr as me
 from ..lib.util import read_time, supersample
@@ -50,9 +51,13 @@ def read(filename, data, meta, log):
         err = hdulist['ERR', 1].data
         dq = hdulist['DQ', 1].data
         v0 = hdulist['VAR_RNOISE', 1].data
-        int_times = hdulist['INT_TIMES', 1].data
-        if data.attrs['mhdr']['CHANNEL'] == 'LONG':
+        if 'WAVELENGTH' in hdulist:
             wave_2d_file = hdulist['WAVELENGTH', 1].data
+        if 'INT_TIMES' in hdulist:
+            int_times = hdulist['INT_TIMES', 1].data
+        else:
+            with datamodels.open(filename) as model:
+                int_times = np.array(model.int_times, copy=True)
 
     try:
         data.attrs['intstart'] = data.attrs['mhdr']['INTSTART']-1
@@ -66,13 +71,9 @@ def read(filename, data, meta, log):
 
     meta.filter = data.attrs['mhdr']['FILTER']
 
-    if data.attrs['mhdr']['CHANNEL'] == 'LONG':
-        # Spectroscopy will have "LONG" as CHANNEL
-        meta.photometry = False
-        if not meta.poly_wavelength:
-            # Use the FITS data
-            wave_2d = wave_2d_file
-        elif meta.filter == 'F322W2':
+    if not meta.photometry:
+        wave_2d = wave_2d_file
+        if meta.poly_wavelength and meta.filter == 'F322W2':
             # The new way, using the polynomial model Everett Schlawin computed
             X = np.arange(wave_2d_file.shape[1], dtype=float)
             if meta.wave_pixel_offset is not None:
@@ -89,7 +90,7 @@ def read(filename, data, meta, log):
             # Convert 1D array to 2D
             wave_2d = np.repeat(wave_2d[np.newaxis],
                                 wave_2d_file.shape[0], axis=0)
-        elif meta.filter == 'F444W':
+        elif meta.poly_wavelength and meta.filter == 'F444W':
             # The new way, using the polynomial model Everett Schlawin computed
             X = np.arange(wave_2d_file.shape[1], dtype=float)
             if meta.wave_pixel_offset is not None:
@@ -115,9 +116,7 @@ def read(filename, data, meta, log):
             v0 = supersample(v0, meta.expand, 'flux', axis=1)
             wave_2d = supersample(wave_2d, meta.expand, 'wave', axis=0)
 
-    elif data.attrs['mhdr']['CHANNEL'] == 'SHORT':
-        # Photometry will have "SHORT" as CHANNEL
-        meta.photometry = True
+    else:
         # The DISPAXIS argument does not exist in the header of the photometry
         # data. Added it here so that code in other sections doesn't have to
         # be changed

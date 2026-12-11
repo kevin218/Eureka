@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import urllib
+import warnings
 
 import bokeh.palettes as bpal
 import numpy as np
@@ -26,53 +27,20 @@ PROFILES = ['uniform', 'linear', 'quadratic',
 # Supported filters
 FILTERS = svo.filters()
 
-# Get the location of EXOCTK_DATA environvment variable
-# and check that it is valid
+# Keep the data paths available to callers. Validate them only when requested
+# through get_env_variables(), since pipeline workers also import this module.
 EXOCTK_DATA = os.environ.get('EXOCTK_DATA')
 
-# If the variable is blank or doesn't exist
 HOME_DIR = os.path.expanduser('~')
 ON_TRAVIS_OR_RTD = (HOME_DIR == '/home/travis' or HOME_DIR == '/Users/travis'
                     or HOME_DIR == '/home/docs')
-if not ON_TRAVIS_OR_RTD:
-    # if not EXOCTK_DATA:
-    #     print(
-    #         'WARNING (only important for Stage 5): The $EXOCTK_DATA '
-    #         'environment variable is not set.  Please set the '
-    #         'value of this variable to point to the location of the
-    #         'exoctk_data download folder.  Users may retreive this folder by'
-    #         ' clicking the "ExoCTK Data Download" button on the ExoCTK '
-    #         'website, or by using the exoctk.utils.download_exoctk_data() '
-    #         'function.')
-    if EXOCTK_DATA:
-        # If the variable exists but doesn't point to a real location
-        if not os.path.exists(EXOCTK_DATA):
-            print('WARNING (only important for Stage 5): The $EXOCTK_DATA '
-                  'environment variable is set to a location that '
-                  'cannot be accessed.')
-
-        # If the variable exists, points to a real location, but
-        # is missing contents
-        for item in ['exoctk_contam', 'exoctk_log', 'fortney', 'generic',
-                     'groups_integrations', 'modelgrid']:
-            if item not in [os.path.basename(item)
-                            for item in
-                            glob.glob(os.path.join(EXOCTK_DATA, '*'))]:
-                print('WARNING (only important for Stage 5): Missing {}/ '
-                      'directory from {}. Please ensure that the ExoCTK data '
-                      'package has been downloaded. Users may retrieve this '
-                      'package by clicking the "ExoCTK Data Download" button '
-                      'on the ExoCTK website, or by using the '
-                      'exoctk.utils.download_exoctk_data() '
-                      'function'.format(item, EXOCTK_DATA))
-
-        EXOCTK_CONTAM_DIR = os.path.join(EXOCTK_DATA, 'exoctk_contam/')
-        EXOCTKLOG_DIR = os.path.join(EXOCTK_DATA, 'exoctk_log/')
-        FORTGRID_DIR = os.path.join(EXOCTK_DATA, 'fortney/')
-        GENERICGRID_DIR = os.path.join(EXOCTK_DATA, 'generic/')
-        GROUPS_INTEGRATIONS_DIR = os.path.join(EXOCTK_DATA,
-                                               'groups_integrations/')
-        MODELGRID_DIR = os.path.join(EXOCTK_DATA, 'modelgrid/')
+if EXOCTK_DATA and not ON_TRAVIS_OR_RTD:
+    EXOCTK_CONTAM_DIR = os.path.join(EXOCTK_DATA, 'exoctk_contam/')
+    EXOCTKLOG_DIR = os.path.join(EXOCTK_DATA, 'exoctk_log/')
+    FORTGRID_DIR = os.path.join(EXOCTK_DATA, 'fortney/')
+    GENERICGRID_DIR = os.path.join(EXOCTK_DATA, 'generic/')
+    GROUPS_INTEGRATIONS_DIR = os.path.join(EXOCTK_DATA, 'groups_integrations/')
+    MODELGRID_DIR = os.path.join(EXOCTK_DATA, 'modelgrid/')
 
 
 def download_exoctk_data(download_location=os.path.expanduser('~')):
@@ -547,8 +515,7 @@ def get_canonical_name(target_name):
 
 
 def get_env_variables():
-    """Returns a dictionary containing various environment variable
-    information.
+    """Return environment paths and warn about missing ExoCTK data.
 
     Returns
     -------
@@ -576,19 +543,28 @@ def get_env_variables():
 
         # If the variable exists but doesn't point to a real location
         if not os.path.exists(env_variables['exoctk_data']):
-            raise FileNotFoundError('The $EXOCTK_DATA environment variable is '
-                                    'set to a location that cannot be '
-                                    'accessed.')
+            message = ('The $EXOCTK_DATA environment variable is set to a '
+                       'location that cannot be accessed.')
+            warnings.warn(message)
+            raise FileNotFoundError(message)
 
-        # If the variable exists, points to a real location,
-        # but is missing contents
-        for item in ['modelgrid', 'fortney', 'exoctk_log', 'generic']:
-            dirs = [os.path.basename(item)
-                    for item in
-                    glob.glob(os.path.join(env_variables['exoctk_data'], '*'))]
-            if item not in dirs:
+        data_dir = env_variables['exoctk_data']
+        required = ['modelgrid', 'fortney', 'exoctk_log', 'generic']
+        expected = required + ['exoctk_contam', 'groups_integrations']
+        entries = {os.path.basename(path)
+                   for path in glob.glob(os.path.join(data_dir, '*'))}
+        missing = [f'{item}/' for item in expected if item not in entries]
+        if missing:
+            warnings.warn(
+                f'Missing ExoCTK directories from {data_dir}: '
+                f'{", ".join(missing)}. Download the ExoCTK data package from '
+                'the ExoCTK website or run '
+                'exoctk.utils.download_exoctk_data().'
+            )
+        for item in required:
+            if item not in entries:
                 raise KeyError(f'Missing {item}/ directory from '
-                               f'{env_variables["exoctk_data"]}')
+                               f'{data_dir}')
 
     env_variables['modelgrid_dir'] = \
         os.path.join(env_variables['exoctk_data'], 'modelgrid/')
