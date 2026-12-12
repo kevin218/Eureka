@@ -261,6 +261,44 @@ testing_S1
 ''''''''''
 If True, only a single file will be used, outputs won't be saved, and plots won't be made. Useful for making sure most of the code can run.
 
+combine_segments
+''''''''''''''''
+Optional, defaults to ``False``. Long JWST exposures are split by the archive
+into several segment files (e.g., ``*-seg001_nrs1_uncal.fits``,
+``*-seg002_nrs1_uncal.fits``, ...). If ``True``, the segments of each exposure
+(and detector) in the ``inputdir`` are combined into a single exposure before
+Stage 1 processing, so the whole exposure is processed at once. This ensures
+that detector-level steps behave consistently for every segment; for example,
+the ``jump`` step changes its algorithm depending on the number of integrations
+available (see ``minimum_sigclip_groups``), which can otherwise lead to flux
+offsets in shorter segments.
+
+Segments are grouped using their exposure metadata, must be consecutive, and
+must have matching instrument, subarray, observation, and exposure settings. A
+contiguous subset of an exposure's segments can be combined (a warning is
+printed), as can superstripe/multistripe data (e.g., NIRISS SOSS
+``SUB*STRIPE_SOSS`` subarrays) as long as the combined data contain complete
+sets of stripes. The combined exposure has the metadata of an unsegmented
+exposure (``INTSTART``, ``INTEND``, ``EXSEGNUM``, ``EXSEGTOT``, and
+``FILENAME`` are updated) and the output files are named without the
+``-seg###`` tag (e.g., ``jw01366004001_04101_00001_nrs1_rateints.fits``).
+
+Note that this requires holding an entire exposure's group-level data in
+memory at once (as float32), which can be many GB for long exposures.
+Combining is skipped if ``testing_S1`` or ``firstSegOnly_S1`` is ``True``.
+
+The same functionality is available outside of Stage 1 using
+:func:`combine_segments.save_combined_segments<eureka.S1_detector_processing.combine_segments.save_combined_segments>`,
+which writes combined ``_uncal.fits`` files that can be used with any JWST
+reduction software.
+
+save_combined_uncal
+'''''''''''''''''''
+Optional, defaults to ``False``. Only used if ``combine_segments`` is
+``True``. If ``True``, the combined ``_uncal.fits`` file for each exposure is
+also saved in the Stage 1 output directory (and then processed from disk). If
+``False``, the combined exposure is only kept in memory.
+
 
 
 default_ramp_fit_weighting
