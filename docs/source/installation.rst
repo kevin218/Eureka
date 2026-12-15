@@ -15,7 +15,7 @@ There are two supported installation routes:
 - Create the repository-managed conda environment from the generated
   ``environment.yml`` file, then install ``Eureka!`` into that environment.
 
-The examples below use the ``v1.4`` tag. If you prefer a different branch or
+The examples below use the ``v1.5`` tag. If you prefer a different branch or
 tag, substitute that ref in the Git URL shown below.
 
 If you are using a macOS device with an Apple Silicon processor (for example,
@@ -51,7 +51,7 @@ Once your environment is active, install ``Eureka!`` directly from GitHub with
 
 .. code-block:: bash
 
-	python -m pip install "eureka-bang[jwst] @ git+https://github.com/kevin218/Eureka.git@v1.4"
+	python -m pip install "eureka-bang[jwst] @ git+https://github.com/kevin218/Eureka.git@v1.5"
 
 To install from a branch or a different tag, append the desired Git ref with
 ``@``. For example:
@@ -84,8 +84,8 @@ You can combine groups as needed. For example:
 
 .. code-block:: bash
 
-	python -m pip install "eureka-bang[jwst,hst] @ git+https://github.com/kevin218/Eureka.git@v1.4"
-	python -m pip install "eureka-bang[jwst,test,docs] @ git+https://github.com/kevin218/Eureka.git@v1.4"
+	python -m pip install "eureka-bang[jwst,hst] @ git+https://github.com/kevin218/Eureka.git@v1.5"
+	python -m pip install "eureka-bang[jwst,test,docs] @ git+https://github.com/kevin218/Eureka.git@v1.5"
 
 Installing with the repository ``environment.yml``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -93,16 +93,16 @@ Installing with the repository ``environment.yml``
 The repository also includes an ``environment.yml`` file for users who want the
 repository-managed conda environment. This file is generated from
 ``pyproject.toml`` and should not be edited manually. It currently constrains
-the repository-managed conda environment to Python 3.11-3.14.
+the repository-managed conda environment to Python 3.11-3.15.
 
 This route is especially useful for contributors and for users who want the
 repository-managed environment. To install this way:
 
 .. code-block:: bash
 
-	git clone -b v1.4 https://github.com/kevin218/Eureka.git
+	git clone -b v1.5 https://github.com/kevin218/Eureka.git
 	cd Eureka
-	conda env create --file environment.yml --force
+	conda env create --file environment.yml
 	conda activate eureka
 	python -m pip install --no-deps .
 
@@ -112,8 +112,12 @@ Upgrading your Eureka! installation
 The safest and most reliable way to upgrade ``Eureka!`` is to create a fresh
 environment and reinstall the desired version there. Trying to mutate an older
 environment in place can lead to dependency mismatches, and we cannot provide
-support for upgrades performed that way.
+support for upgrades performed that way. Remove the old environment and create a new one with:
 
+.. code-block:: bash
+
+	conda env remove --name eureka
+	conda env create --file environment.yml
 
 Additional ExoTiC-LD Downloads
 ------------------------------
