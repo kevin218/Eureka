@@ -331,7 +331,8 @@ def fit_bg(dataim, datamask, n, meta, isplots=0):
         The current integration number.
     """
     if meta.bg_dir == 'RxR':
-        y1, y2 = meta.bg_x1, meta.bg_x2
+        # The ECF specifies the last excluded column.
+        y1, y2 = meta.bg_x1, meta.bg_x2 + 1
     else:
         y1, y2 = meta.bg_y1, meta.bg_y2
     bg, mask = background.fitbg(dataim, meta, datamask, y1, y2,
@@ -430,7 +431,7 @@ def calibrated_spectra(data, meta, log):
     return data
 
 
-def straighten_trace(data, meta, log, m):
+def straighten_trace(data, meta, log, m, trace_y=None):
     """Instrument wrapper for computing the standard box spectrum.
 
     Parameters
@@ -451,7 +452,7 @@ def straighten_trace(data, meta, log, m):
     meta : eureka.lib.readECF.MetaClass
         The updated metadata object.
     """
-    return straighten.straighten_trace(data, meta, log, m)
+    return straighten.straighten_trace(data, meta, log, m, trace_y=trace_y)
 
 
 def clean_median_flux(data, meta, log, m):

@@ -245,6 +245,36 @@ def test_clip_outliers_masks_or_replaces_known_time_series_outlier():
     assert filled[10] == -99
 
 
+def test_clip_outliers_boxcar_preserves_input_masks():
+    """Boxcar filling must not unmask points masked before clipping."""
+    data = np.ones(7)
+    input_mask = np.zeros(7, dtype=bool)
+    input_mask[3] = True
+
+    filled, outliers, noutliers = clipping.clip_outliers(
+        data, RecordingLog(), wavelength=2.0, mask=input_mask, sigma=10,
+        box_width=3, fill_value='boxcar'
+    )
+
+    assert noutliers == 0
+    np.testing.assert_array_equal(outliers, input_mask)
+    np.testing.assert_array_equal(np.ma.getmaskarray(filled), input_mask)
+
+
+def test_clip_outliers_boxcar_masks_all_invalid_series():
+    """An all-invalid series must not become unmasked NaN values."""
+    data = np.full(5, np.nan)
+
+    filled, outliers, noutliers = clipping.clip_outliers(
+        data, RecordingLog(), wavelength=2.0, sigma=3, box_width=3,
+        fill_value='boxcar'
+    )
+
+    assert noutliers == 0
+    assert np.all(outliers)
+    assert np.all(np.ma.getmaskarray(filled))
+
+
 def test_trimimage_pads_out_of_bounds_pixels_and_carries_mask_uncertainty():
     """Image trimming should preserve in-bounds pixels and mask padding."""
     data = np.arange(25).reshape(5, 5)

@@ -88,6 +88,15 @@ class S1MetaClass(MetaClass):
         self.minimum_sigclip_groups = getattr(self, 'minimum_sigclip_groups',
                                               100)
 
+        # Optional overrides for JWST jump and snowball detection.
+        self.expand_large_events = getattr(self, 'expand_large_events', None)
+        self.expand_factor = getattr(self, 'expand_factor', None)
+        self.min_jump_to_flag_neighbors = getattr(
+            self, 'min_jump_to_flag_neighbors', None)
+        self.sat_required_snowball = getattr(
+            self, 'sat_required_snowball', None)
+        self.edge_size = getattr(self, 'edge_size', None)
+
         # Custom linearity reference file
         self.custom_linearity = getattr(self, 'custom_linearity', False)
         if self.custom_linearity:
