@@ -59,17 +59,17 @@ def test_step_model_uses_channel_specific_parameters_in_multwhite_mode():
     np.testing.assert_allclose(result, [1.0, 1.1, 1.1, 1.0, 1.0, 1.5])
 
 
-def test_lorentzian_model_matches_symmetric_formula():
-    params = _params(lor_amp=0.4, lor_hwhm=2.0, lor_t0=0.0,
-                     lor_power=2.0)
+@pytest.mark.parametrize('power', [2.0, 2.5])
+def test_lorentzian_model_reaches_half_maximum_at_hwhm(power):
+    params = _params(lor_amp=0.4, lor_hwhm=2.0, lor_t0=3.0, lor_power=power)
     model = models.LorentzianModel(parameters=params)
-    model.time = np.array([-1.0, 0.0, 1.0])
+    model.time = np.array([1.0, 3.0, 5.0])
+    asymmetric = models.LorentzianModel(parameters=_params(
+        lor_amp=0.4, lor_hwhm_lhs=2.0, lor_hwhm_rhs=2.0, lor_t0=3.0,
+        lor_power=power), time=model.time)
 
-    result = model.eval()
-
-    t = np.array([-1.0, 0.0, 1.0])
-    expected = 1 + 0.4/(1 + (2*t/2.0)**2)
-    np.testing.assert_allclose(result, expected)
+    np.testing.assert_allclose(model.eval(), [1.2, 1.4, 1.2])
+    np.testing.assert_allclose(model.eval(), asymmetric.eval())
 
 
 def test_lorentzian_model_matches_asymmetric_amplitude_width_formula():

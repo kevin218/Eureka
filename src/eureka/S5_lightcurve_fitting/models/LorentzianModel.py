@@ -97,12 +97,12 @@ class LorentzianModel(Model):
                 lhs = np.ma.where(t <= t0)
                 rhs = np.ma.where(t > t0)
                 ut = np.ma.zeros(t.shape)
-                ut[lhs] = (t[lhs] - t0) / hwhm_lhs
+                ut[lhs] = (t0 - t[lhs]) / hwhm_lhs
                 ut[rhs] = (t[rhs] - t0) / hwhm_rhs
 
                 piece = 1. + amp / (1. + ut**power)
             elif is_sym:
-                ut = 2. * (t - t0) / hwhm
+                ut = np.ma.abs(t - t0) / hwhm
                 piece = 1. + amp / (1. + ut**power)
             else:
                 raise ValueError(

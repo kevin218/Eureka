@@ -1775,7 +1775,8 @@ Available fitting parameters are:
       - ``lor_t0`` - The midpoint of the Lorentzian.
       - ``lor_power`` - The exponent, ``p``, in a modified Lorentzian with functional form, ``1/(1+x^p)``.  The default is 2, representing a standard Lorentzian.
 
-         The Lorentzian model is defined as: ``lorentzian = 1 + lor_amp/(1 + x**lor_power)``, such that ``x = 2*(time-lor_t0)/lor_hwhm``.
+         The symmetric Lorentzian model uses ``lorentzian = 1 + lor_amp/(1 + x**lor_power)``, where ``x = abs(time-lor_t0)/lor_hwhm``.
+         For fits made before v1.5, halve the symmetric ``lor_hwhm`` starting value and prior parameters to retain the same width in time. For a log-uniform prior, subtract ``ln(2)`` from the log bounds.
    - Stellar Variability Parameters, Quasi-Periodic Pulsations
       - ``osc_amp`` - The initial amplitude of the sinusoidal function.
       - ``osc_amp_decay`` - The rate of amplitude damping.
