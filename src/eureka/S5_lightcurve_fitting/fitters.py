@@ -638,19 +638,6 @@ def _read_old_emcee_walkers(filename, full_keys, retained, nwalkers):
                 variables = ds[keys]
 
                 def read_rows(rows):
-                    """Read a block of the named parameter arrays.
-
-                    Parameters
-                    ----------
-                    rows : slice
-                        Half-open slice along the saved sample axis.
-
-                    Returns
-                    -------
-                    numpy.ndarray
-                        Samples with rows in file order and columns in the
-                        order of the retained parameter names.
-                    """
                     # Slice before stacking to load only this block. The
                     # transpose puts samples on the first axis.
                     return variables.isel(sample=rows).to_array().T.values
@@ -669,19 +656,6 @@ def _read_old_emcee_walkers(filename, full_keys, retained, nwalkers):
         columns = np.flatnonzero(retained)
 
         def read_rows(rows):
-            """Read a block of retained columns from a legacy chain.
-
-            Parameters
-            ----------
-            rows : slice
-                Half-open slice along the saved sample axis.
-
-            Returns
-            -------
-            numpy.ndarray
-                Samples with rows in file order and columns in the order of
-                the retained parameter names.
-            """
             return chain[rows, columns]
 
         return _recent_unique_walkers(read_rows, chain.shape[0], nwalkers)
