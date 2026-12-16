@@ -5,6 +5,7 @@ import time as time_pkg
 from contextlib import nullcontext
 from copy import copy, deepcopy
 from glob import glob
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -413,6 +414,15 @@ def plot_spectra(eventlabel, ecf_path=None, s5_meta=None, input_meta=None):
     return meta, lc
 
 
+def _get_s5_fitter(meta, fit_methods):
+    if 'dynesty' in fit_methods:
+        return 'dynamicdynesty' if meta.run_dynamic else 'dynesty'
+    for fitter in ('emcee', 'lsq', 'nuts', 'exoplanet'):
+        if fitter in fit_methods:
+            return fitter
+    raise ValueError(f'No recognized fitter in fit_methods = {fit_methods}')
+
+
 def parse_s5_saves(meta, log, fit_methods, channel_key='shared'):
     """Load in an S5 save file.
 
@@ -443,22 +453,7 @@ def parse_s5_saves(meta, log, fit_methods, channel_key='shared'):
     else:
         y_param = meta.y_param
 
-    if 'dynesty' in fit_methods:
-        if meta.run_dynamic:
-            fitter = 'dynamicdynesty'
-        else:
-            fitter = 'dynesty'
-    elif 'emcee' in fit_methods:
-        fitter = 'emcee'
-    elif 'lsq' in fit_methods:
-        fitter = 'lsq'
-    elif 'nuts' in fit_methods:
-        fitter = 'nuts'
-    elif 'exoplanet' in fit_methods:
-        fitter = 'exoplanet'
-    else:
-        raise ValueError('No recognized fitters in fit_methods = '
-                         f'{fit_methods}')
+    fitter = _get_s5_fitter(meta, fit_methods)
 
     lowers = []
     uppers = []
@@ -734,23 +729,7 @@ def load_s5_saves(meta, log, fit_methods, n_samples=1):
     samples : list
         A list of sample arrays, one for each channel.
     """
-    if 'dynesty' in fit_methods:
-        if meta.run_dynamic:
-            fitter = 'dynamicdynesty'
-        else:
-            fitter = 'dynesty'
-    elif 'emcee' in fit_methods:
-        fitter = 'emcee'
-    elif 'lsq' in fit_methods:
-        fitter = 'lsq'
-    # Gradient based models: nuts > exoplanet
-    elif 'nuts' in fit_methods:
-        fitter = 'nuts'
-    elif 'exoplanet' in fit_methods:
-        fitter = 'exoplanet'
-    else:
-        raise ValueError('No recognized fitters in fit_methods = '
-                         f'{fit_methods}')
+    fitter = _get_s5_fitter(meta, fit_methods)
     meta.fitter = fitter
 
     if fitter in ['dynamicdynesty', 'dynesty', 'emcee', 'nuts']:
@@ -794,6 +773,71 @@ def load_s5_saves(meta, log, fit_methods, n_samples=1):
     return samples
 
 
+def _iter_harmonica_parameters(meta):
+    """Yield all saved parameters together for each available channel."""
+    if meta.sharedp:
+        files = [('shared', range(meta.nspecchan))]
+    else:
+        digits = len(str(meta.nspecchan))
+        files = [(f'ch{channel:0{digits}d}', [channel])
+                 for channel in range(meta.nspecchan)]
+
+    for key, channels in files:
+        if meta.fitter in ['dynamicdynesty', 'dynesty', 'emcee', 'nuts']:
+            path = os.path.join(meta.inputdir,
+                                f'S5_{meta.fitter}_samples_{key}.h5')
+            dataset = xrio.readXR(path, verbose=False)
+            if dataset is not None:
+                with dataset as ds:
+                    for channel in channels:
+                        yield channel, ds.data_vars
+        else:
+            path = os.path.join(meta.inputdir,
+                                f'S5_{meta.fitter}_fitparams_{key}.csv')
+            try:
+                table = pd.read_csv(path, escapechar='#',
+                                    skipinitialspace=True,
+                                    index_col='Parameter')
+            except FileNotFoundError:
+                continue
+            values = table['50th' if '50th' in table else 'Mean']
+            for channel in channels:
+                yield channel, values
+
+
+def _harmonica_draws(meta, channel, parameters):
+    """Build aligned draws, with zero for coefficients absent from this fit."""
+    names = ('rp', 'a1', 'b1', 'a2', 'b2', 'a3', 'b3')
+    if meta.sharedp:
+        groups = getattr(meta, 'wl_groups', None)
+        wl = 0 if groups is None else groups[channel]
+        saved = SimpleNamespace(dict=parameters)
+        keys = [util.resolve_param_key(name, saved, pid=meta.planetNumber,
+                                       channel=meta.channelNumber or channel,
+                                       wl=wl) for name in names]
+    else:
+        suffix = f'_pl{meta.planetNumber}' if meta.planetNumber else ''
+        if meta.channelNumber:
+            suffix += f'_ch{meta.channelNumber}'
+        keys = [name + suffix for name in names]
+
+    if keys[0] not in parameters:
+        return np.empty((0, len(names)))
+    rp = np.atleast_1d(np.asarray(parameters[keys[0]], dtype=float))
+    draws = [rp]
+    for key in keys[1:]:
+        if key in parameters:
+            coeff = np.atleast_1d(np.asarray(parameters[key], dtype=float))
+            if coeff.shape != rp.shape:
+                raise ValueError(f'Harmonica channel {channel} has unaligned '
+                                 f'posterior draws for {keys[0]} and {key}.')
+        else:
+            coeff = np.zeros_like(rp)
+        draws.append(coeff)
+    aligned = np.column_stack(draws)
+    return aligned[np.isfinite(aligned).all(axis=1)]
+
+
 def compute_strings(meta, log, fit_methods, limb):
     """
     Compute transit depth at morning/evening limb.
@@ -818,44 +862,9 @@ def compute_strings(meta, log, fit_methods, limb):
         raise ImportError("Could not import harmonica. Make sure it is "
                           "installed.")
 
-    # Save meta.y_param
-    y_param = meta.y_param
-
-    suffix = ''
-    if meta.planetNumber > 0:
-        suffix += f'_pl{meta.planetNumber}'
-    if meta.channelNumber > 0:
-        suffix += f'_ch{meta.channelNumber}'
-
-    # Load rp string coefficients
-    meta.y_param = 'rp'+suffix
-    rp = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in rp):
-        # The parameter could not be found - skip it
-        log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                     'fitted parameters')
-        log.writelog(f'  Skipping {y_param}')
-        return meta
-    n_samples = len(rp[0])
-
-    # Load string coefficients
-    coeffs = ['a1', 'b1', 'a2', 'b2', 'a3', 'b3']
-    ab_list = []
-    for coeff in coeffs:
-        meta.y_param = coeff+suffix
-        vals = load_s5_saves(meta, log, fit_methods, n_samples=n_samples)
-        if all(np.all(v == 0) for v in vals):
-            # The parameter could not be found - assume fixed to 0
-            log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                         'fitted parameters, assumed to be 0.')
-        ab_list.append(vals)
-    a1, b1, a2, b2, a3, b3 = ab_list
-
-    # Reset meta.y_param
-    meta.y_param = y_param
-
-    meta.spectrum_median = []
-    meta.spectrum_err = []
+    meta.fitter = _get_s5_fitter(meta, fit_methods)
+    medians = np.full(meta.nspecchan, np.nan)
+    errors = np.full((2, meta.nspecchan), np.nan)
 
     # Convert full angle in degrees to half angle in radians
     # e.g., an angle of 60 degrees spans -30 to +30 degrees
@@ -865,38 +874,29 @@ def compute_strings(meta, log, fit_methods, limb):
     elif limb == 'evening':
         theta = np.linspace(np.pi-rad, np.pi+rad, 100)
 
-    # Choose a subset of samples
-    ss = meta.strings_stepsize
-
     ht = HarmonicaTransit()
-    for i in tqdm(range(meta.nspecchan)):
-        if np.all(rp[i] == 0):
-            # Channel wasn't found
-            meta.spectrum_median.append(np.nan)
-            meta.spectrum_err.append([np.nan, np.nan])
-        else:
-            # Compute transmission string
-            ab = np.array([rp[i][::ss],
-                           a1[i][::ss], b1[i][::ss],
-                           a2[i][::ss], b2[i][::ss],
-                           a3[i][::ss], b3[i][::ss]]).T
-            ht.set_planet_transmission_string(ab)
-            samples = ht.get_planet_transmission_string(theta)
-            sm_16, sm_50, sm_84 = np.percentile(samples**2,
-                                                [16., 50., 84.], axis=0)
-            # Mean transit depth over range of angles
-            sm_mean = np.mean(sm_50)
-            meta.spectrum_median.append(sm_mean)
-            # Two-sided uncertainty over range of angles
-            meta.spectrum_err.append([np.mean(sm_84)-sm_mean,
-                                     sm_mean-np.mean(sm_16)])
+    for channel, parameters in tqdm(_iter_harmonica_parameters(meta),
+                                    total=meta.nspecchan):
+        draws = _harmonica_draws(meta, channel, parameters)
+        if not np.any(draws[:, 0]):
+            continue
+        ht.set_planet_transmission_string(draws[::meta.strings_stepsize])
+        samples = ht.get_planet_transmission_string(theta)
+        sm_16, sm_50, sm_84 = np.percentile(samples**2, [16., 50., 84.],
+                                            axis=0)
+        sm_mean = np.mean(sm_50)
+        medians[channel] = sm_mean
+        if meta.fitter not in ['lsq', 'exoplanet']:
+            errors[:, channel] = [np.mean(sm_84)-sm_mean,
+                                  sm_mean-np.mean(sm_16)]
 
-    # Convert the lists to an array
-    meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter == 'lsq':
-        meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
+    if np.all(np.isnan(medians)):
+        meta.spectrum_median = None
+        meta.spectrum_err = None
+        log.writelog(f'  No usable Harmonica radius draws for {meta.y_param}.')
     else:
-        meta.spectrum_err = np.array(meta.spectrum_err).T
+        meta.spectrum_median = medians
+        meta.spectrum_err = errors
 
     return meta
 
