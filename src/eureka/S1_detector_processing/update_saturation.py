@@ -3,22 +3,31 @@ from jwst.datamodels import dqflags
 
 
 def update_sat(input_model, log, meta):
-    '''Function that flags saturated pixels more aggressively.
-    The flags are added to the group_dq array.
+    '''Expand saturation flags to detector columns before ramp fitting.
 
-    Parameters:
-    -----------
-    input_model : jwst.datamodels.QuadModel
-        The input group-level data product before ramp fitting.
-    log : logedit.Logedit
-        The open log in which notes from this step can be added.
-    meta : eureka.lib.readECF.MetaClass
-        The metadata object.
+    Update ``input_model.groupdq`` in place and preserve existing DQ bits.
+    A column saturated in the first group also receives ``DO_NOT_USE`` in
+    every group and integration.
 
-    Returns:
-    --------
-    input_model : jwst.datamodels.QuadModel
-        The input group-level data product with updated saturation flags.
+    Parameters
+    ----------
+    input_model : stdatamodels.jwst.datamodels.RampModel
+        Group-level data with DQ axes ordered as integration, group, row,
+        and column.
+    log : eureka.lib.logedit.Logedit
+        Open log for reporting the applied settings and saturation warnings.
+    meta : eureka.S1_detector_processing.s1_meta.S1MetaClass
+        Saturation settings. ``dq_sat_mode`` selects detection across
+        integrations (``min`` or ``percentile``) or explicit per-group
+        column ranges (``defined``). ``dq_sat_percentile`` sets the percentile
+        and ``dq_sat_columns`` gives inclusive starts and exclusive ends
+        for ``defined``. ``expand_prev_group`` applies the saturation flag to
+        the preceding group as well.
+
+    Returns
+    -------
+    input_model : stdatamodels.jwst.datamodels.RampModel
+        The same model with the updated group DQ array.
     '''
     log.writelog('Applying a more severe saturation flagging.')
 

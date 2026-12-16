@@ -7,7 +7,26 @@ from .source_pos import gauss
 
 
 def _fit_calibrated_trace(data, pix_centers):
-    """Fit each masked column independently of its neighbors."""
+    """Fit a Gaussian independently to each calibrated detector column.
+
+    Parameters
+    ----------
+    data : numpy.ma.MaskedArray
+        Median detector image with shape ``(n_rows, n_columns)``. Nonfinite
+        or excluded pixels must be masked.
+    pix_centers : numpy.ndarray
+        Zero-based detector row coordinates in pixels, one per image row.
+
+    Returns
+    -------
+    centers : numpy.ndarray
+        Fitted row coordinate for each column, in pixels. Columns without a
+        successful fit contain NaN.
+    has_signal : numpy.ndarray of bool
+        Whether each column has finite, unmasked values that vary with row.
+        A column can have signal even if it has too few pixels to fit or its
+        fit fails.
+    """
     centers = np.full(data.shape[1], np.nan)
     has_signal = np.zeros(data.shape[1], dtype=bool)
     mask = np.ma.getmaskarray(data)
@@ -40,28 +59,42 @@ def _fit_calibrated_trace(data, pix_centers):
 
 
 def find_column_median_shifts(data, meta, m, return_trace=False):
-    '''Takes the median frame (in time) and finds the
-    center of mass (COM) in pixels for each column. It then returns the needed
-    shift to apply to each column to bring the COM to the center
+    '''Measure the spectral trace and compute integer column shifts.
+
+    Calibrated spectra use independent Gaussian fits to the unmasked pixels
+    of each column. Failed fits borrow the trace from neighboring columns
+    through interpolation. Usable columns of uncalibrated spectra use their
+    center of mass. The trace is smoothed before it is rounded to pixels.
 
     Parameters
     ----------
-    data : ndarray (2D)
-        The median of all data frames
+    data : numpy.ndarray or numpy.ma.MaskedArray
+        Median detector image over integrations with axes ordered as row
+        and column. Nonfinite pixels are masked before measuring the trace.
     meta : eureka.lib.readECF.MetaClass
-        The metadata object.
+        Reduction settings, including ``calibrated_spectra`` and the Stage 3
+        diagnostic plot level.
     m : int
-        The file number.
-    return_trace : bool
+        File number used in the trace diagnostic plot.
+    return_trace : bool, optional
         If True, also return the effective integer trace used to construct
         the shifts.
 
     Returns
     -------
-    shifts : ndarray (2D)
-        The shifts to apply to each column to straighten the trace.
+    shifts : numpy.ndarray of int
+        A one-dimensional array of row shifts, in pixels, to apply to the
+        detector columns. Empty or flat calibrated columns have zero shift.
     new_center : int
-        The central row of the detector where the trace is moved to.
+        Zero-based detector row to which the trace is aligned.
+    trace_y : numpy.ndarray of int
+        Effective row coordinate of the trace in each column, including
+        zero-shift columns. Returned only when ``return_trace`` is True.
+
+    Raises
+    ------
+    ValueError
+        No column of a calibrated spectrum supports a successful fit.
     '''
     # make a copy of the array
     data = np.ma.masked_invalid(data)

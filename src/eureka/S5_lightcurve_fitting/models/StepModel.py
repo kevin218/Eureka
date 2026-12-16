@@ -29,7 +29,15 @@ class StepModel(Model):
 
     @time.setter
     def time(self, time_array):
-        """A setter for the time."""
+        """Set the evaluation time axis and mask nonfinite times.
+
+        Parameters
+        ----------
+        time_array : array_like or None
+            Stage 5 fit times after applying ``time_offset``. Their origin
+            is preserved, and ``time_local`` aliases the resulting axis.
+            None clears both axes.
+        """
         self._time = (None if time_array is None else
                       np.ma.masked_invalid(time_array))
         self.time_local = self._time
@@ -124,19 +132,25 @@ class StepModel(Model):
         return pairs
 
     def eval(self, channel=None, **kwargs):
-        """Evaluate the step model.
+        """Apply cumulative flux steps on the Stage 5 fit time axis.
+
+        Each step changes the normalized flux at and after its ``steptime#``.
+        Step times use the fit's time units and origin, including in
+        multi-visit white-light fits.
 
         Parameters
         ----------
-        channel : int; optional
-            If not None, only consider one channel. Defaults to None.
-        **kwargs : dict
-            Must pass in the time array here if not already set.
+        channel : int or None, optional
+            Channel ID to evaluate. None evaluates all fitted channels.
+        **kwargs
+            ``time`` supplies the fit time array when ``self.time`` is unset.
 
         Returns
         -------
-        lcfinal : np.ma.MaskedArray
-            The model values at self.time.
+        flux : numpy.ma.MaskedArray
+            Model values with a baseline of one and the mask of the input
+            times. Results for multiple channels are concatenated in fitted
+            channel order.
         """
         nchan, channels = self._channels(channel)
 

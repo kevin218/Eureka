@@ -415,6 +415,27 @@ def plot_spectra(eventlabel, ecf_path=None, s5_meta=None, input_meta=None):
 
 
 def _get_s5_fitter(meta, fit_methods):
+    """Choose the fitter name used in Stage 5 output filenames.
+
+    Parameters
+    ----------
+    meta : eureka.lib.readECF.MetaClass
+        Fit metadata. ``run_dynamic`` selects the dynamic dynesty filename
+        when dynesty was used.
+    fit_methods : sequence of str
+        Stage 5 fitters that were run. The priority is dynesty, emcee, lsq,
+        nuts, then exoplanet.
+
+    Returns
+    -------
+    str
+        Saved-file fitter name, including ``dynamicdynesty`` when applicable.
+
+    Raises
+    ------
+    ValueError
+        The sequence has no supported fitter.
+    """
     if 'dynesty' in fit_methods:
         return 'dynamicdynesty' if meta.run_dynamic else 'dynesty'
     for fitter in ('emcee', 'lsq', 'nuts', 'exoplanet'):
@@ -424,26 +445,33 @@ def _get_s5_fitter(meta, fit_methods):
 
 
 def parse_s5_saves(meta, log, fit_methods, channel_key='shared'):
-    """Load in an S5 save file.
+    """Read parameter estimates and errors from a Stage 5 fit summary CSV.
 
     Parameters
     ----------
     meta : eureka.lib.readECF.MetaClass
-        The current meta data object.
-    log : logedit.Logedit
-        The open log in which notes from this step can be added.
-    fit_methods : list
-        The fitting methods used in S5.
-    channel_key : str; optional
-        A string describing the current channel (e.g. ch0),
-        by default 'shared'.
+        Stage 6 metadata with the input directory, requested parameter, and
+        number of spectral channels.
+    log : eureka.lib.logedit.Logedit
+        Open log for reporting missing parameters.
+    fit_methods : sequence of str
+        Stage 5 fitters that produced the available summaries.
+    channel_key : str, optional
+        Saved file suffix such as ``'ch0'`` or ``'shared'``.
 
     Returns
     -------
-    medians
-        The best-fit values from S5.
-    errs
-        The uncertainties from a sampling algorithm like dynesty or emcee.
+    meta : eureka.lib.readECF.MetaClass
+        The same metadata object. When the parameter is found, sets
+        ``spectrum_median`` to its estimates and ``spectrum_err`` to a
+        two-row array of lower and upper errors. Point fits have NaN errors.
+
+    Raises
+    ------
+    FileNotFoundError
+        The expected summary file is missing.
+    ValueError
+        None of the supplied fitters has a supported save format.
     """
     if (meta.y_param_basic[:2] == 'rp' and
             meta.y_param_basic[-2:] == '^2'):
@@ -709,25 +737,34 @@ def convert_s5_LC(meta, log):
 
 
 def load_s5_saves(meta, log, fit_methods, n_samples=1):
-    """
-    Return samples from Stage 5 uncertainty fits.
+    """Load saved draws or point estimates for one fitted parameter.
 
     Parameters
     ----------
     meta : eureka.lib.readECF.MetaClass
-        The current meta data object.
-    log : logedit.Logedit
-        The open log in which notes from this step can be added.
-    fit_methods : string
-        The type of uncertainty fitting method used in Stage 5.
-    n_samples : int; optional
-        The number of samples used when parameter is not found.
-        Default is 1.
+        Stage 6 metadata with the saved outputs' directory, parameter name,
+        and channel layout. This function sets ``meta.fitter``.
+    log : eureka.lib.logedit.Logedit
+        Open log used when reading point-fit summaries.
+    fit_methods : sequence of str
+        Stage 5 fitters that were run.
+    n_samples : int, optional
+        Initial length of the zero-filled array for a missing sampled
+        parameter. If the first file contains the parameter, its draw count
+        is used for missing values in subsequent files.
 
     Returns
     -------
-    samples : list
-        A list of sample arrays, one for each channel.
+    samples : list of numpy.ndarray or numpy.ndarray
+        For a sampling fitter, a list of arrays in file order with one
+        entry per unshared channel or one entry for a shared fit. For a
+        point fitter, an array of estimates, with a zero-filled column when
+        the parameter is absent from every channel.
+
+    Raises
+    ------
+    ValueError
+        None of the supplied fitters has a supported save format.
     """
     fitter = _get_s5_fitter(meta, fit_methods)
     meta.fitter = fitter
@@ -774,7 +811,23 @@ def load_s5_saves(meta, log, fit_methods, n_samples=1):
 
 
 def _iter_harmonica_parameters(meta):
-    """Yield all saved parameters together for each available channel."""
+    """Iterate over the Stage 5 parameters available for Harmonica spectra.
+
+    Parameters
+    ----------
+    meta : eureka.lib.readECF.MetaClass
+        Stage 6 metadata with the input directory, selected fitter, number
+        of spectral channels, and shared-fit flag.
+
+    Yields
+    ------
+    channel : int
+        Zero-based spectral channel index. Missing files are skipped.
+    parameters : mapping or pandas.Series
+        Mapping from saved parameter names to posterior draws or point
+        estimates. Consume sampled values before advancing the iterator
+        because the dataset closes when processing of that file finishes.
+    """
     if meta.sharedp:
         files = [('shared', range(meta.nspecchan))]
     else:
@@ -806,7 +859,33 @@ def _iter_harmonica_parameters(meta):
 
 
 def _harmonica_draws(meta, channel, parameters):
-    """Build aligned draws, with zero for coefficients absent from this fit."""
+    """Build the aligned radius and Fourier draws for one spectral channel.
+
+    Parameters
+    ----------
+    meta : eureka.lib.readECF.MetaClass
+        Stage 6 metadata describing the shared-fit setting, selected planet
+        and channel, and any wavelength groups used for parameter lookup.
+    channel : int
+        Zero-based spectral channel index for this spectrum bin.
+    parameters : mapping or pandas.Series
+        Saved parameter names mapped to one-dimensional posterior arrays or
+        scalar estimates from a point fit.
+
+    Returns
+    -------
+    draws : numpy.ndarray
+        Array with columns ``rp``, ``a1``, ``b1``, ``a2``, ``b2``, ``a3``,
+        and ``b3``. Missing Fourier coefficients are zero and rows with any
+        nonfinite value are discarded together. The result has zero rows
+        when the radius is absent or there are no finite draws.
+
+    Raises
+    ------
+    ValueError
+        A saved Fourier coefficient and the radius have different draw
+        shapes in this channel.
+    """
     names = ('rp', 'a1', 'b1', 'a2', 'b2', 'a3', 'b3')
     if meta.sharedp:
         groups = getattr(meta, 'wl_groups', None)
@@ -839,24 +918,41 @@ def _harmonica_draws(meta, channel, parameters):
 
 
 def compute_strings(meta, log, fit_methods, limb):
-    """
-    Compute transit depth at morning/evening limb.
+    """Compute a morning- or evening-limb transit depth spectrum.
+
+    Evaluate the saved Harmonica draws on the selected angular interval,
+    square the radii, and average the depth percentiles over angle. Each
+    wavelength channel is evaluated with its own draws.
 
     Parameters
     ----------
     meta : eureka.lib.readECF.MetaClass
-        The current meta data object.
-    log : logedit.Logedit
-        The open log in which notes from this step can be added.
-    fit_methods : string
-        The type of uncertainty fitting method used in Stage 5.
-    limb : string
-        Can be either 'morning' or 'evening'
+        Stage 6 metadata with the saved fits, selected planet and channel,
+        full limb angle in degrees, and posterior draw stride.
+    log : eureka.lib.logedit.Logedit
+        Open log for reporting a spectrum with no usable radius draws.
+    fit_methods : sequence of str
+        Stage 5 fitters that were run.
+    limb : {'morning', 'evening'}
+        Limb to evaluate. The angular interval is centered at zero for the
+        morning limb and at pi radians for the evening limb.
 
     Returns
     -------
     meta : eureka.lib.readECF.MetaClass
-        The updated meta data object.
+        Updated metadata with the selected ``fitter``, one transit depth per
+        wavelength channel in ``spectrum_median``, and upper and lower
+        errors in ``spectrum_err``. Unavailable channels have NaN values and
+        point fits have NaN errors. Both spectrum attributes are None if no
+        channel yields a usable depth.
+
+    Raises
+    ------
+    ImportError
+        Harmonica is unavailable.
+    ValueError
+        No supported fitter is present or a channel's saved radius and
+        Fourier coefficients have incompatible draw shapes.
     """
     if HarmonicaTransit is None:
         raise ImportError("Could not import harmonica. Make sure it is "

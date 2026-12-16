@@ -552,7 +552,28 @@ def emceefitter(lc, model, meta, log, **kwargs):
 
 
 def _recent_unique_walkers(read_rows, nsamples, nwalkers):
-    """Read the tail first, keeping only the latest distinct finite rows."""
+    """Select the most recent distinct finite walker positions.
+
+    Read the chain tail first and scan backward in bounded chunks until
+    enough positions are found or the chain is exhausted.
+
+    Parameters
+    ----------
+    read_rows : callable
+        Takes a slice along the sample axis and returns a two-dimensional
+        array with one column per retained fit parameter.
+    nsamples : int
+        Number of sample rows in the saved chain.
+    nwalkers : int
+        Positive number of distinct positions requested.
+
+    Returns
+    -------
+    positions : numpy.ndarray
+        Up to ``nwalkers`` positions in saved sample order. Each row comes
+        from the last occurrence of that position. The result owns its
+        storage and is empty if no finite rows were found.
+    """
     rows_per_chunk = nwalkers
     stop = nsamples
     positions = []
@@ -575,6 +596,34 @@ def _recent_unique_walkers(read_rows, nsamples, nwalkers):
 
 
 def _read_old_emcee_walkers(filename, full_keys, retained, nwalkers):
+    """Select recent walker positions from a current or legacy chain file.
+
+    Parameters
+    ----------
+    filename : str
+        Path to the Stage 5 emcee HDF5 sample file.
+    full_keys : numpy.ndarray of str
+        Parameter names in the order used by the fit-parameter CSV and the
+        columns of a legacy ``samples`` dataset.
+    retained : numpy.ndarray of bool
+        Mask selecting saved parameters also fitted in the current run.
+        At least one parameter must be selected.
+    nwalkers : int
+        Positive number of distinct positions requested.
+
+    Returns
+    -------
+    positions : numpy.ndarray
+        Independently allocated array of at most ``nwalkers`` rows with
+        columns in retained parameter order. The file is closed before
+        returning.
+
+    Raises
+    ------
+    ValueError
+        The file has neither the requested named sample arrays nor a legacy
+        ``samples`` array with the expected number of parameter columns.
+    """
     keys = full_keys[retained].tolist()
     dataset = xrio.readXR(filename, verbose=False)
     if dataset is not None:
@@ -583,6 +632,19 @@ def _read_old_emcee_walkers(filename, full_keys, retained, nwalkers):
                 variables = ds[keys]
 
                 def read_rows(rows):
+                    """Read a block of the named parameter arrays.
+
+                    Parameters
+                    ----------
+                    rows : slice
+                        Half-open slice along the saved sample axis.
+
+                    Returns
+                    -------
+                    numpy.ndarray
+                        Samples with rows in file order and columns in the
+                        order of the retained parameter names.
+                    """
                     return variables.isel(sample=rows).to_array().T.values
 
                 return _recent_unique_walkers(read_rows, ds.sizes['sample'],
@@ -598,6 +660,19 @@ def _read_old_emcee_walkers(filename, full_keys, retained, nwalkers):
         columns = np.flatnonzero(retained)
 
         def read_rows(rows):
+            """Read a block of retained columns from a legacy chain.
+
+            Parameters
+            ----------
+            rows : slice
+                Half-open slice along the saved sample axis.
+
+            Returns
+            -------
+            numpy.ndarray
+                Samples with rows in file order and columns in the order of
+                the retained parameter names.
+            """
             return chain[rows, columns]
 
         return _recent_unique_walkers(read_rows, chain.shape[0], nwalkers)
@@ -605,43 +680,54 @@ def _read_old_emcee_walkers(filename, full_keys, retained, nwalkers):
 
 def start_from_oldchain_emcee(lc, meta, log, ndim, freenames, freepars,
                               prior1, prior2, priortype):
-    """Restart emcee using the ending point of an old chain.
+    """Initialize emcee walkers from the end of a previously saved chain.
+
+    Read only the sample blocks needed to find enough recent distinct,
+    finite positions. Match saved columns by parameter name, omit parameters
+    dropped from the fit, and initialize newly fitted parameters from their
+    starting values and priors.
 
     Parameters
     ----------
     lc : eureka.S5_lightcurve_fitting.lightcurve.LightCurve
-        The lightcurve data object.
+        Light curve whose white, shared, or channel-specific tags identify
+        the saved files.
     meta : eureka.lib.readECF.MetaClass
-        The meta data object.
-    log : logedit.Logedit
-        The open log in which notes from this step can be added.
+        Fit metadata with the saved-chain path and requested walker count.
+        ``run_nwalkers`` is updated before initializing any new parameters.
+    log : eureka.lib.logedit.Logedit
+        Open fitting log.
     ndim : int
         The number of fitted parameters.
-    freenames : list
-        The names of the fitted parameters.
-    freepars : list
-        The starting values of the fitted parameters.
-    prior1 : list
-        The list of prior1 values.
-    prior2 : list
-        The list of prior2 values.
-    priortype : list
-        The types of each prior (to determine meaning of prior1 and prior2).
+    freenames : sequence of str
+        Current fitted parameter names in model order.
+    freepars : numpy.ndarray
+        Starting values used to initialize parameters missing from the chain.
+    prior1 : numpy.ndarray
+        Lower bounds or centers, in current parameter order.
+    prior2 : numpy.ndarray
+        Upper bounds or scales, in current parameter order.
+    priortype : numpy.ndarray of str
+        Prior types that determine the meaning of ``prior1`` and ``prior2``.
+        Prior arrays are used when initializing newly fitted parameters.
 
     Returns
     -------
-    pos : ndarray
-        The starting positions for all walkers.
+    pos : numpy.ndarray
+        Starting positions with shape ``(nwalkers, ndim)`` and columns in
+        ``freenames`` order. The array is independent of the saved chain.
     nwalkers : int
-        The number of walkers (may differ from the requested number
-        if unable to get all walkers within the priors).
+        Actual walker count. It can be below the requested count if too few
+        distinct rows or valid new parameter values are available.
 
     Raises
     ------
     ValueError
-        The old chain is not compatible with the current fit.
+        The saved chain lacks compatible sample arrays or shares no fitted
+        parameters with the current fit.
     AssertionError
-        Unable to find enough distinct finite walker positions.
+        The number of distinct finite saved positions is no larger than
+        ``ndim``.
     """
     if lc.white:
         channel_tag = '_white'

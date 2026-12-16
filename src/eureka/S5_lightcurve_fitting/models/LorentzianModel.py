@@ -24,19 +24,33 @@ class LorentzianModel(Model):
         self.modeltype = 'physical'
 
     def eval(self, channel=None, **kwargs):
-        """Evaluate the function with the given values.
+        """Evaluate a symmetric or asymmetric Lorentzian light curve.
+
+        For the symmetric model, the excess above baseline is half its peak
+        value at ``lor_t0 ± lor_hwhm``. The asymmetric model takes separate
+        half-widths for the two sides and can also take separate amplitudes.
 
         Parameters
         ----------
-        channel : int; optional
-            If not None, only consider one of the channels. Defaults to None.
-        **kwargs : dict
-            Must pass in the time array here if not already set.
+        channel : int or None, optional
+            Channel ID to evaluate. None evaluates all fitted channels.
+        **kwargs
+            ``time`` supplies the fit time array when ``self.time`` is unset.
+            Its units must match the midpoint and widths in the model
+            parameters.
 
         Returns
         -------
-        lcfinal : np.ma.MaskedArray
-            The value of the model at self.time.
+        flux : numpy.ma.MaskedArray
+            Normalized model flux at each evaluation time. For more than one
+            requested channel the channel results are concatenated in fitted
+            channel order.
+
+        Raises
+        ------
+        ValueError
+            The selected channel has missing or conflicting amplitude and
+            width parameters.
         """
         nchan, channels = self._channels(channel)
 
