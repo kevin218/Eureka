@@ -51,9 +51,9 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
 
     Returns
     -------
-    spec : Astreaus object
+    spec : Astraeus object
         Data object of wavelength-like arrays.
-    lc : Astreaus object
+    lc : Astraeus object
         Data object of time-like arrays (light curve).
     meta : eureka.lib.readECF.MetaClass
         The metadata object with attributes added by S4.

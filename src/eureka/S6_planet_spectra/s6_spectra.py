@@ -48,7 +48,7 @@ def plot_spectra(eventlabel, ecf_path=None, s5_meta=None, input_meta=None):
     -------
     meta : eureka.lib.readECF.MetaClass
         The metadata object with attributes added by S6.
-    lc : Astreaus object
+    lc : Astraeus object
         Data object of time-like arrays (light curve).
     '''
     s5_meta = deepcopy(s5_meta)
@@ -641,7 +641,7 @@ def convert_s5_LC(meta, log):
     -------
     meta : eureka.lib.readECF.MetaClass
         The updated meta data object.
-    lc : Astreaus object
+    lc : Astraeus object
         Data object of time-like arrays (light curve).
     '''
     # Directory structure should not use expanded HW values
