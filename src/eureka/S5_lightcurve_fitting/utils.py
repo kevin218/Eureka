@@ -4,13 +4,9 @@
 A module for utility funtions
 """
 
-import glob
 import itertools
-import os
 import re
-import shutil
 import urllib
-import warnings
 
 import bokeh.palettes as bpal
 import numpy as np
@@ -26,106 +22,6 @@ PROFILES = ['uniform', 'linear', 'quadratic',
 
 # Supported filters
 FILTERS = svo.filters()
-
-# Keep the data paths available to callers. Validate them only when requested
-# through get_env_variables(), since pipeline workers also import this module.
-EXOCTK_DATA = os.environ.get('EXOCTK_DATA')
-
-HOME_DIR = os.path.expanduser('~')
-ON_TRAVIS_OR_RTD = (HOME_DIR == '/home/travis' or HOME_DIR == '/Users/travis'
-                    or HOME_DIR == '/home/docs')
-if EXOCTK_DATA and not ON_TRAVIS_OR_RTD:
-    EXOCTK_CONTAM_DIR = os.path.join(EXOCTK_DATA, 'exoctk_contam/')
-    EXOCTKLOG_DIR = os.path.join(EXOCTK_DATA, 'exoctk_log/')
-    FORTGRID_DIR = os.path.join(EXOCTK_DATA, 'fortney/')
-    GENERICGRID_DIR = os.path.join(EXOCTK_DATA, 'generic/')
-    GROUPS_INTEGRATIONS_DIR = os.path.join(EXOCTK_DATA, 'groups_integrations/')
-    MODELGRID_DIR = os.path.join(EXOCTK_DATA, 'modelgrid/')
-
-
-def download_exoctk_data(download_location=os.path.expanduser('~')):
-    """Retrieves the ``exoctk_data`` materials from Box, downloads them
-    to the user's local machine, uncompresses the files, and arranges
-    them into an ``exoctk_data`` directory.
-
-    Parameters
-    ----------
-    download_location : str; optional
-        The path to where the ExoCTK data package will be downloaded.
-        The default setting is the user's $HOME directory.
-    """
-    print('\nDownloading ExoCTK data package. This may take a few minutes.')
-    print(f'Materials will be downloaded to {download_location}/exoctk_data/')
-    print()
-
-    # Ensure the exoctk_data/ directory exists in user's home directory
-    exoctk_data_dir = os.path.join(download_location, 'exoctk_data')
-    try:
-        if not os.path.exists(exoctk_data_dir):
-            os.makedirs(exoctk_data_dir)
-    except PermissionError:
-        print(f'Data download failed. Unable to create {exoctk_data_dir}. '
-              f'Please check permissions.')
-
-    # URLs to download contents
-    url_base = 'https://data.science.stsci.edu/redirect/JWST/ExoCTK/compressed'
-    urls = [url_base+'/exoctk_contam.tar.gz',
-            url_base+'/exoctk_log.tar.gz',
-            url_base+'/groups_integrations.tar.gz',
-            url_base+'/fortney.tar.gz',
-            url_base+'/generic.tar.gz',
-            url_base+'/modelgrid_ATLAS9.tar.gz',
-            url_base+'/modelgrid_ACES_1.tar.gz',
-            url_base+'/modelgrid_ACES_2.tar.gz']
-
-    # Build landing paths for downloads
-    download_paths = [os.path.join(exoctk_data_dir, os.path.basename(url))
-                      for url in urls]
-
-    # Perform the downloads
-    for i, url in enumerate(urls):
-        landing_path = os.path.join(exoctk_data_dir, os.path.basename(url))
-        print(f'({i+1}/{len(urls)}) Downloading data to {landing_path} from '
-              f'{url}')
-        with requests.get(url, stream=True) as response:
-            with open(landing_path, 'wb') as f:
-                for chunk in response.iter_content(chunk_size=2048):
-                    if chunk:
-                        f.write(chunk)
-    print('\nDownload complete\n')
-
-    # Uncompress data
-    print('Uncompressing data:\n')
-    for path in download_paths:
-        # Uncompress data
-        print('\t{}'.format(path))
-        shutil.unpack_archive(path, exoctk_data_dir)
-        # Remove original .tar.gz files
-        os.remove(path)
-
-    # Combine modelgrid directories
-    print('\nOrganizing files into exoctk_data/ directory')
-    try:
-        os.makedirs(os.path.join(exoctk_data_dir, 'modelgrid', 'ATLAS9'))
-        os.makedirs(os.path.join(exoctk_data_dir, 'modelgrid', 'ACES'))
-    except FileExistsError:
-        pass
-    modelgrid_files = glob.glob(os.path.join(exoctk_data_dir, 'modelgrid.*',
-                                             '*'))
-    for src in modelgrid_files:
-        if 'ATLAS9' in src:
-            dst = os.path.join(exoctk_data_dir, 'modelgrid', 'ATLAS9')
-        elif 'ACES_' in src:
-            dst = os.path.join(exoctk_data_dir, 'modelgrid', 'ACES')
-        try:
-            shutil.move(src, dst)
-        except shutil.Error:
-            print('Unable to organize modelgrid/ directory')
-    shutil.rmtree(os.path.join(exoctk_data_dir, 'modelgrid.ATLAS9'))
-    shutil.rmtree(os.path.join(exoctk_data_dir, 'modelgrid.ACES_1'))
-    shutil.rmtree(os.path.join(exoctk_data_dir, 'modelgrid.ACES_2'))
-
-    print('Completed!')
 
 
 def color_gen(colormap='viridis', key=None, n=10):
@@ -512,70 +408,6 @@ def get_canonical_name(target_name):
     canonical_name = planetnames['canonicalName']
 
     return canonical_name
-
-
-def get_env_variables():
-    """Return environment paths and warn about missing ExoCTK data.
-
-    Returns
-    -------
-    env_variables : dict
-        A dictionary containing various environment variable data
-    """
-    env_variables = {}
-
-    # Get the location of EXOCTK_DATA environvment variable and check
-    # that it is valid
-    env_variables['exoctk_data'] = os.environ.get('EXOCTK_DATA')
-
-    # If the variable is blank or doesn't exist
-    ON_TRAVIS = (os.path.expanduser('~') == '/home/travis' or
-                 os.path.expanduser('~') == '/Users/travis')
-    if not ON_TRAVIS:
-        if not env_variables['exoctk_data']:
-            raise ValueError(
-                'The $EXOCTK_DATA environment variable is not set. Please set '
-                'the value of this variable to point to the location of the '
-                'ExoCTK data download folder.  Users may retreive this folder '
-                'by clicking the "ExoCTK Data Download" button on the ExoCTK '
-                'website.'
-            )
-
-        # If the variable exists but doesn't point to a real location
-        if not os.path.exists(env_variables['exoctk_data']):
-            message = ('The $EXOCTK_DATA environment variable is set to a '
-                       'location that cannot be accessed.')
-            warnings.warn(message)
-            raise FileNotFoundError(message)
-
-        data_dir = env_variables['exoctk_data']
-        required = ['modelgrid', 'fortney', 'exoctk_log', 'generic']
-        expected = required + ['exoctk_contam', 'groups_integrations']
-        entries = {os.path.basename(path)
-                   for path in glob.glob(os.path.join(data_dir, '*'))}
-        missing = [f'{item}/' for item in expected if item not in entries]
-        if missing:
-            warnings.warn(
-                f'Missing ExoCTK directories from {data_dir}: '
-                f'{", ".join(missing)}. Download the ExoCTK data package from '
-                'the ExoCTK website or run '
-                'exoctk.utils.download_exoctk_data().'
-            )
-        for item in required:
-            if item not in entries:
-                raise KeyError(f'Missing {item}/ directory from '
-                               f'{data_dir}')
-
-    env_variables['modelgrid_dir'] = \
-        os.path.join(env_variables['exoctk_data'], 'modelgrid/')
-    env_variables['fortgrid_dir'] = \
-        os.path.join(env_variables['exoctk_data'], 'fortney/')
-    env_variables['exoctklog_dir'] = \
-        os.path.join(env_variables['exoctk_data'], 'exoctk_log/')
-    env_variables['genericgrid_dir'] = \
-        os.path.join(env_variables['exoctk_data'], 'generic/')
-
-    return env_variables
 
 
 def get_target_data(target_name):
