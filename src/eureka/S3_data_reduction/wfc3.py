@@ -49,7 +49,7 @@ def preparation_step(meta, log):
     meta, log = separate_direct(meta, log)
     meta, log = separate_scan_direction(meta, log)
 
-    if meta.horizonsfile == 'auto':
+    if getattr(meta, 'horizonsfile', None) == 'auto':
         headers = [fits.getheader(fname) for fname in meta.segment_list]
         start_jd = 2400000.5 + min(header['EXPSTART'] for header in headers)
         stop_jd = 2400000.5 + max(header['EXPEND'] for header in headers)
