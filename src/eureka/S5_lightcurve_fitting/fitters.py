@@ -764,7 +764,7 @@ def start_from_oldchain_emcee(lc, meta, log, ndim, freenames, freepars,
                      mute=not meta.verbose)
 
     pos = _read_old_emcee_walkers(full_fname, full_keys, retained,
-                                 meta.run_nwalkers)
+                                  meta.run_nwalkers)
     nwalkers = len(pos)
     if nwalkers <= ndim:
         raise AssertionError(f'Old emcee chain has only {nwalkers} unique '

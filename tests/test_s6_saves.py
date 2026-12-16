@@ -24,8 +24,9 @@ def test_load_s5_saves_releases_files(tmp_path):
             path, engine='h5netcdf')
         paths.append(path)
 
-    samples = s6_spectra.load_s5_saves(sample_meta(tmp_path, 2), None,
-                                      ['emcee'])
+    samples = s6_spectra.load_s5_saves(
+        sample_meta(tmp_path, 2), None, ['emcee']
+    )
 
     # Windows refuses this rename if an HDF5 reader still holds the file.
     for path in paths:
@@ -35,8 +36,9 @@ def test_load_s5_saves_releases_files(tmp_path):
 
 
 def test_load_s5_saves_missing_file(tmp_path):
-    samples = s6_spectra.load_s5_saves(sample_meta(tmp_path), None,
-                                      ['emcee'], n_samples=3)
+    samples = s6_spectra.load_s5_saves(
+        sample_meta(tmp_path), None, ['emcee'], n_samples=3
+    )
     np.testing.assert_array_equal(samples[0], np.zeros(3))
 
 
@@ -79,8 +81,8 @@ def harmonica_model(monkeypatch):
 
 
 @pytest.mark.parametrize('limb, sign', [('morning', 1), ('evening', -1)])
-def test_harmonica_spectra_handle_unequal_chains(tmp_path, harmonica_model,
-                                                limb, sign):
+def test_harmonica_spectra_handle_unequal_chains(
+        tmp_path, harmonica_model, limb, sign):
     meta = sample_meta(tmp_path, 3)
     meta.y_param = f'{limb}_limb'
     meta.planetNumber = meta.channelNumber = 0

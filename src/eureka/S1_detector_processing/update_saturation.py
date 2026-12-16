@@ -40,7 +40,7 @@ def update_sat(input_model, log, meta):
         log.writelog('  Creating a saturation map based on the ' +
                      'percentile set in the ecf file.')
         saturated = np.percentile(groupdq & sat_flag, meta.dq_sat_percentile,
-                                 axis=0) == sat_flag
+                                  axis=0) == sat_flag
     elif meta.dq_sat_mode == "min":
         log.writelog('  Creating a saturation map based on the ' +
                      'minimum saturated group for each pixel.')

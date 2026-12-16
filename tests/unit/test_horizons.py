@@ -54,8 +54,10 @@ def test_hst_download_caches_utc_vectors(tmp_path, monkeypatch):
     assert queries[0]['TIME_TYPE'] == ['UT']
 
 
-@pytest.mark.parametrize('text', ['API error without a vector table',
-                                 _vector_table()])
+@pytest.mark.parametrize('text', [
+    'API error without a vector table',
+    _vector_table(),
+])
 def test_hst_download_does_not_cache_invalid_response(tmp_path, monkeypatch,
                                                       text):
     monkeypatch.setattr(suntimecorr, 'urlopen',

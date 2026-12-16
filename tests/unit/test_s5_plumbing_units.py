@@ -105,8 +105,8 @@ def test_dynesty_auto_sampling_name_identifies_resolved_method(
         sampler_class, ndim, expected):
     """Both dynesty 2.x and 3.x must report the resolved auto method."""
     sampler = sampler_class(lambda x: -np.sum(x**2), lambda u: u, ndim,
-                             nlive=100, sample='auto',
-                             rstate=np.random.default_rng(123))
+                            nlive=100, sample='auto',
+                            rstate=np.random.default_rng(123))
 
     name = fitters._get_dynesty_sampling_name(sampler)
 
