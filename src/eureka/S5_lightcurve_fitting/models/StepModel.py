@@ -1,6 +1,6 @@
 import numpy as np
 
-from ...lib.split_channels import get_trim, split
+from ...lib.split_channels import split
 from .Model import Model
 
 
@@ -30,23 +30,9 @@ class StepModel(Model):
     @time.setter
     def time(self, time_array):
         """A setter for the time."""
-        if time_array is None:
-            self._time = None
-            self.time_local = None
-            return
-
-        self._time = np.ma.masked_invalid(time_array)
-        # Convert to local time
-        if self.multwhite:
-            self.time_local = np.ma.zeros(self._time.shape)
-            for chan in self.fitted_channels:
-                # Split the arrays that have lengths
-                # of the original time axis
-                trim1, trim2 = get_trim(self.nints, chan)
-                piece = self._time[trim1:trim2]
-                self.time_local[trim1:trim2] = piece - piece.data[0]
-        else:
-            self.time_local = self._time - self._time.data[0]
+        self._time = (None if time_array is None else
+                      np.ma.masked_invalid(time_array))
+        self.time_local = self._time
 
     def _index_set_for_chan(self, chan):
         """Discover usable step indices for a given channel.
@@ -160,7 +146,7 @@ class StepModel(Model):
 
         pieces = []
         for chan in channels:
-            t = self.time_local
+            t = self.time
             if self.multwhite:
                 # Split the arrays that have lengths of the original time axis
                 t = split([t], self.nints, chan)[0]

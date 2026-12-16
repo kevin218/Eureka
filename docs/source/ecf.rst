@@ -1822,6 +1822,7 @@ Available fitting parameters are:
       - ``step0`` and ``steptime0`` - The step size and time for the first step function (useful for removing mirror segment tilt events).
 
          For additional steps, simply increment the integer at the end (e.g. ``step1`` and ``steptime1``).  The change in flux is relative to the flux from the previous step.
+         Specify each ``steptime#`` on the Stage 5 light curve time axis after subtracting ``time_offset``. To migrate values from before v1.5, add the first integration's time on that axis to each old step time and the location of its prior. For multi-visit white-light fits, use each visit's own first integration time and specify visit-specific parameters if needed.
       - ``xpos`` - Coefficient for linear decorrelation against drift/jitter in the x direction (spectral direction for spectroscopy data).
       - ``xwidth`` - Coefficient for linear decorrelation against changes in the PSF width in the x direction (cross-correlation width in the spectral direction for spectroscopy data).
       - ``ypos`` - Coefficient for linear decorrelation against drift/jitter in the y direction (spatial direction for spectroscopy data).

@@ -34,9 +34,9 @@ def test_exp_ramp_model_respects_wavelength_specific_parameter_precedence():
 
 
 def test_step_model_applies_sorted_steps_and_ignores_zero_amplitudes():
-    params = _params(step1=-0.1, steptime1=1.0,
-                     step2=0.5, steptime2=2.0,
-                     step3=0.0, steptime3=0.5)
+    params = _params(step1=-0.1, steptime1=11.0,
+                     step2=0.5, steptime2=12.0,
+                     step3=0.0, steptime3=10.5)
     model = models.StepModel(parameters=params)
     model.time = np.array([10.0, 11.0, 12.0, 13.0])
 
@@ -45,18 +45,18 @@ def test_step_model_applies_sorted_steps_and_ignores_zero_amplitudes():
     np.testing.assert_allclose(result, [1.0, 0.9, 1.4, 1.4])
 
 
-def test_step_model_uses_channel_specific_parameters_in_multwhite_mode():
-    """Protect local time slicing and channel parameters in multwhite fits."""
+def test_step_model_uses_the_fit_time_axis_for_each_multwhite_channel():
     params = _params(step1=0.1, steptime1=1.0,
-                     step1_ch1=0.5, steptime1_ch1=2.0)
+                     step1_ch1=0.5, steptime1_ch1=12.0)
     model = models.StepModel(parameters=params, multwhite=True,
                              nints=[3, 3], nchannel_fitted=2,
                              fitted_channels=[0, 1])
-    model.time = np.array([0.0, 1.0, 2.0, 10.0, 11.0, 12.0])
+    model.time = np.array([0.0, 1.0, 2.0, 10.0, np.nan, 12.0])
 
     result = model.eval()
 
-    np.testing.assert_allclose(result, [1.0, 1.1, 1.1, 1.0, 1.0, 1.5])
+    np.testing.assert_array_equal(result.mask, [0, 0, 0, 0, 1, 0])
+    np.testing.assert_allclose(result.compressed(), [1.0, 1.1, 1.1, 1.0, 1.5])
 
 
 @pytest.mark.parametrize('power', [2.0, 2.5])
