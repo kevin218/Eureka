@@ -789,6 +789,41 @@ def test_find_column_median_shifts_aligns_trace_to_detector_center():
     np.testing.assert_array_equal(trace_y, 4 - shifts)
 
 
+def test_calibrated_trace_recovers_from_masked_columns_and_a_failed_fit(
+        monkeypatch):
+    centers = np.linspace(6.0, 10.0, 41)
+    rows = np.arange(19)[:, None]
+    image = np.exp(-0.5 * ((rows - centers) / 1.2)**2)
+    image[:, :3] = np.nan
+    image[:, -3:] = 1.0
+    image[4, 28] = np.nan
+    image[:, 20] *= 10
+    fit = straighten.curve_fit
+
+    def fail_one_fit(func, x, y, *args, **kwargs):
+        if y.max() > 2:
+            raise RuntimeError('Synthetic non-convergence')
+        return fit(func, x, y, *args, **kwargs)
+
+    monkeypatch.setattr(straighten, 'curve_fit', fail_one_fit)
+    meta = SimpleNamespace(calibrated_spectra=True, isplots_S3=0)
+
+    shifts, new_center, trace = straighten.find_column_median_shifts(
+        image, meta, m=0, return_trace=True)
+
+    np.testing.assert_allclose(trace[3:-3], centers[3:-3], atol=0.6)
+    np.testing.assert_array_equal(shifts[:3], 0)
+    np.testing.assert_array_equal(shifts[-3:], 0)
+    np.testing.assert_array_equal(trace, new_center - shifts)
+
+
+def test_calibrated_trace_requires_a_usable_column():
+    meta = SimpleNamespace(calibrated_spectra=True, isplots_S3=0)
+    with pytest.raises(ValueError, match='Could not fit the calibrated trace'):
+        straighten.find_column_median_shifts(np.full((10, 20), np.nan),
+                                             meta, m=0)
+
+
 def test_roll_columns_applies_per_column_shifts_without_mutating_shifts():
     """Ensure per-column rolling preserves reusable shift arrays."""
     data = np.arange(2*4*3).reshape(2, 4, 3)

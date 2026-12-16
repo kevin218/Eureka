@@ -6,6 +6,39 @@ from . import plots_s3
 from .source_pos import gauss
 
 
+def _fit_calibrated_trace(data, pix_centers):
+    """Fit each masked column independently of its neighbors."""
+    centers = np.full(data.shape[1], np.nan)
+    has_signal = np.zeros(data.shape[1], dtype=bool)
+    mask = np.ma.getmaskarray(data)
+    bounds = ([0, 0, np.finfo(float).eps, -np.inf],
+              [np.inf, pix_centers[-1], len(pix_centers), np.inf])
+    for column in range(data.shape[1]):
+        good = ~mask[:, column]
+        if not good.any():
+            continue
+        rows = pix_centers[good]
+        profile = data.data[good, column]
+        profile = profile - profile.min()
+        peak = profile.argmax()
+        if profile[peak] <= 0:
+            continue
+        has_signal[column] = True
+        if rows.size < 4:
+            continue
+
+        center = rows[peak]
+        width = np.sqrt(np.average((rows - center)**2, weights=profile))
+        guess = [profile[peak], center, max(width, 1), 0]
+        try:
+            params, _ = curve_fit(gauss, rows, profile, guess, bounds=bounds)
+        except (RuntimeError, ValueError):
+            continue
+        centers[column] = params[1]
+
+    return centers, has_signal
+
+
 def find_column_median_shifts(data, meta, m, return_trace=False):
     '''Takes the median frame (in time) and finds the
     center of mass (COM) in pixels for each column. It then returns the needed
@@ -39,31 +72,25 @@ def find_column_median_shifts(data, meta, m, return_trace=False):
     # define an array of pixel positions (in their centers)
     pix_centers = np.arange(nb_rows)
 
-    # Do a super quick/simple background subtraction to reduce biases
-    data = np.copy(data) - np.ma.min(data, axis=0)
-
-    # Compute the center of mass of each column
-    column_coms = (np.ma.sum(pix_centers[:, None]*data, axis=0) /
-                   np.ma.sum(data, axis=0))
-
-    # Center of mass doesn't always work well with calibrated spectra
-    # Therefore, use CoM as starting point for Gaussian fit
     if meta.calibrated_spectra:
-        # Rough initial guess (heigh, center, width, BG)
-        width = np.ma.sqrt(np.ma.sum(data[:, 0] *
-                           (pix_centers-column_coms[0])**2) /
-                           np.ma.sum(data[:, 0]))
-        guess = [np.ma.max(data[:, 0]), column_coms[0], width, 0]
-        for i in np.arange(data.shape[1]):
-            # Gaussian fit for each column
-            params, _ = curve_fit(gauss, pix_centers, data[:, i],
-                                  guess, maxfev=10000)
-            column_coms[i] = params[1]
-            # Update guess for next iteration
-            guess = params
+        column_coms, has_signal = _fit_calibrated_trace(data, pix_centers)
+        fitted = np.isfinite(column_coms)
+        if not fitted.any():
+            raise ValueError('Could not fit the calibrated trace in any '
+                             'column. Check the Stage 3 extraction window '
+                             'or supply a trace_y_file.')
+        columns = np.arange(data.shape[1])
+        trace = np.interp(columns, columns[fitted], column_coms[fitted])
+    else:
+        # Subtract a constant background before computing centers of mass.
+        data = np.copy(data) - np.ma.min(data, axis=0)
+        column_coms = (np.ma.sum(pix_centers[:, None]*data, axis=0) /
+                       np.ma.sum(data, axis=0))
+        trace = column_coms
 
     # Smooth CoM values to get rid of outliers
-    smooth_coms = smooth.medfilt(column_coms, 11)
+    smooth_coms = (smooth.medfilt(trace, 11) if trace.size >= 11
+                   else trace.copy())
     # if a value in smooth coms is nan, set it to the last non-nan value
     smooth_coms[np.isnan(smooth_coms)] = \
         smooth_coms[~np.isnan(smooth_coms)][-1]
@@ -85,6 +112,8 @@ def find_column_median_shifts(data, meta, m, return_trace=False):
     # ensure columns of zeros or nans are not moved and dont induce bugs
     shifts[column_coms < 0] = 0
     shifts[column_coms > nb_rows] = 0
+    if meta.calibrated_spectra:
+        shifts[~has_signal] = 0
 
     if return_trace:
         # For invalid/empty columns the applied shift is deliberately zero;
