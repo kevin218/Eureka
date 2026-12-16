@@ -41,6 +41,15 @@ def preparation_step(meta, log):
     meta, log = separate_direct(meta, log)
     meta, log = separate_scan_direction(meta, log)
 
+    if meta.horizonsfile == 'auto':
+        headers = [fits.getheader(fname) for fname in meta.segment_list]
+        start_jd = 2400000.5 + min(header['EXPSTART'] for header in headers)
+        stop_jd = 2400000.5 + max(header['EXPEND'] for header in headers)
+        cache_dir = os.path.join(meta.hst_cal, 'horizons')
+        meta.horizons_path = str(suntimecorr.download_hst_vectors(
+            start_jd, stop_jd, cache_dir))
+        log.writelog(f'  Using HST Horizons table {meta.horizons_path}')
+
     if meta.segment_list[0].endswith('flt.fits'):
         # FLT files subtract first from last, 2 reads
         meta.nreads_full = 1
@@ -530,9 +539,10 @@ def read(filename, data, meta, log):
     # Padded reads need distinct finite coordinates for xarray alignment.
     jd = _fill_missing_read_times(jd, data.attrs['exptime'])
 
-    if meta.horizonsfile is not None:
-        horizon_path = os.path.join(meta.hst_cal,
-                                    *meta.horizonsfile.split(os.sep))
+    if meta.horizonsfile == 'auto':
+        horizon_path = meta.horizons_path
+    elif meta.horizonsfile is not None:
+        horizon_path = os.path.join(meta.hst_cal, meta.horizonsfile)
     if meta.horizonsfile is not None and os.path.isfile(horizon_path):
         # Apply light-time correction, convert to BJD_TDB
         # Horizons file created for HST around time of observations

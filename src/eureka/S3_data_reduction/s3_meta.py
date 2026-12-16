@@ -1,3 +1,5 @@
+import os
+
 import numpy as np
 from jwst.datamodels import JwstDataModel
 
@@ -346,7 +348,10 @@ class S3MetaClass(MetaClass):
         '''
         self.iref = getattr(self, 'iref', [2, 3])
         self.horizonsfile = getattr(self, 'horizonsfile', None)
-        if self.horizonsfile is not None:
+        if self.horizonsfile == 'auto':
+            self.hst_cal = getattr(self, 'hst_cal',
+                                   os.path.join(self.topdir, 'cal'))
+        elif self.horizonsfile is not None:
             # Require this parameter to be set if relevant
             self.hst_cal = getattr(self, 'hst_cal')
         self.leapdir = getattr(self, 'leapdir', 'leapdir')

@@ -1,4 +1,9 @@
 import re
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from urllib.error import URLError
+from urllib.parse import urlencode
+from urllib.request import urlopen
 
 import numpy as np
 from scipy.constants import c
@@ -53,7 +58,7 @@ def getcoords(file):
     for i in np.arange(len(file)):
         # Use regular expressions to match strings enclosed between X,
         # Y, Z and end of line
-        m = re.search(' X =(.*)Y =(.*) Z =(.*)\n', file[i])
+        m = re.search(r'\bX\s*=(.*)Y\s*=(.*)Z\s*=(.*)$', file[i])
         if m is not None:
             x.append(np.double(m.group(1)))
             y.append(np.double(m.group(2)))
@@ -64,6 +69,83 @@ def getcoords(file):
             time.append(np.double(t.group(1)))
     # return numpy arrays
     return np.array(x), np.array(y), np.array(z), np.array(time)
+
+
+def _read_vectors(text, source):
+    _, start, body = text.partition('$$SOE')
+    rows, end, _ = body.partition('$$EOE')
+    if not (start and end):
+        raise ValueError(f'{source} has no complete Horizons vector table.')
+
+    vectors = getcoords(rows.splitlines())
+    x, y, z, time = vectors
+    if (len(time) < 4 or x.shape != time.shape or y.shape != time.shape or
+            z.shape != time.shape or not np.all(np.isfinite(vectors)) or
+            np.any(np.diff(time) <= 0)):
+        raise ValueError(f'{source} must contain at least four finite '
+                         'Horizons vectors with strictly increasing times.')
+    return vectors
+
+
+def _check_coverage(obst, time, source):
+    if not np.all(np.isfinite(obst)):
+        raise ValueError('Horizons correction requires finite times.')
+    if obst.size and (obst.min() < time[0] or obst.max() > time[-1]):
+        raise ValueError(
+            f'Horizons table {source} covers JD {time[0]:.9f} to '
+            f'{time[-1]:.9f}, but the observations require JD '
+            f'{obst.min():.9f} to {obst.max():.9f}. Supply a table covering '
+            "the full observation or set horizonsfile to 'auto' for WFC3.")
+
+
+def download_hst_vectors(start_jd, stop_jd, cache_dir):
+    """Return a cached JPL Horizons table for the given WFC3 UTC date range."""
+    obst = np.array([start_jd, stop_jd], dtype=float)
+    if not np.all(np.isfinite(obst)) or start_jd > stop_jd:
+        raise ValueError('HST exposure times must be finite and ordered.')
+    # Round out to whole hours and leave at least one hour of padding.
+    start = (np.floor(start_jd * 24) - 1) / 24
+    stop = (np.ceil(stop_jd * 24) + 1) / 24
+    path = Path(cache_dir) / f'hst_{start:.6f}_{stop:.6f}.vec'
+    if path.is_file():
+        try:
+            *_, time = _read_vectors(path.read_text(encoding='utf-8'), path)
+            _check_coverage(obst, time, path)
+        except ValueError:
+            pass  # Replace an invalid cached response after a valid download.
+        else:
+            return path
+
+    query = urlencode({
+        'format': 'text', 'COMMAND': "'-48'", 'CENTER': "'500@0'",
+        'EPHEM_TYPE': 'VECTORS', 'REF_PLANE': 'FRAME', 'REF_SYSTEM': 'ICRF',
+        'TIME_TYPE': 'UT', 'OUT_UNITS': 'KM-S', 'VEC_TABLE': '1',
+        'CAL_FORMAT': 'BOTH', 'START_TIME': f"'JD{start:.9f}'",
+        'STOP_TIME': f"'JD{stop:.9f}'", 'STEP_SIZE': "'1 m'",
+    })
+    url = f'https://ssd.jpl.nasa.gov/api/horizons.api?{query}'
+    try:
+        with urlopen(url, timeout=30) as response:
+            text = response.read().decode('utf-8')
+        *_, time = _read_vectors(text, 'JPL Horizons response')
+        _check_coverage(obst, time, 'JPL Horizons response')
+    except (URLError, TimeoutError, ValueError) as exc:
+        raise RuntimeError('Could not get HST vectors from JPL Horizons for '
+                           f'JD {start_jd:.9f} to {stop_jd:.9f}. '
+                           'Supply a local horizonsfile or try again. '
+                           f'{exc}') from exc
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                             delete=False)
+    temporary_path = Path(tmp.name)
+    try:
+        with tmp:
+            tmp.write(text)
+        temporary_path.replace(path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+    return path
 
 
 def suntimecorr(ra, dec, obst, coordtable, verbose=False):
@@ -161,28 +243,10 @@ def suntimecorr(ra, dec, obst, coordtable, verbose=False):
     barycentric coordinates has a negligible effect on the trig
     functions used in the routine.
     """
-    start_data = '$$SOE'
-    end_data = '$$EOE'
-
-    # Read in whole table as an list of strings, one string per line
-    ctable = open(coordtable, 'r')
-    wholetable = ctable.readlines()
-    ctable.close()
-
-    # Find start and end line
-    i = 0
-    # while end has not been found:
-    while wholetable[i].find(end_data) == -1:
-        # if start is found get the index of next line:
-        if wholetable[i].find(start_data) != -1:
-            start = i + 1
-        i += 1
-
-    # Chop table
-    data = wholetable[start:i-2]
-
-    # Extract values:
-    x, y, z, time = getcoords(data)
+    text = Path(coordtable).read_text(encoding='utf-8')
+    x, y, z, time = _read_vectors(text, coordtable)
+    obst = np.asarray(obst, dtype=float)
+    _check_coverage(obst, time, coordtable)
 
     # Interpolate to observing times:
     # We must preserve the shape and order of obst.  Spline takes

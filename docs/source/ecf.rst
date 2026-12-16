@@ -598,7 +598,9 @@ Only used for HST analyses. The fully qualified path to the folder containing HS
 
 horizonsfile
 ''''''''''''
-Only used for HST analyses. The path with respect to hst_cal to the horizons file you've downloaded from https://ssd.jpl.nasa.gov/horizons/app.html#/. To get a new horizons file on that website, 1. Select "Vector Table", 2. Select "HST", 3. Select "@ssb" (Solar System Barycenter), 4. Select a date range that spans the days relevant to your observations. Then click Generate Ephemeris and click Download Results.
+For HST/WFC3, set ``horizonsfile`` to ``'auto'`` to download an HST ephemeris from JPL Horizons. Eureka! caches the table in the ``horizons`` subdirectory of ``hst_cal``. If ``hst_cal`` is omitted in this mode, it defaults to ``<topdir>/cal``.
+
+For a local vector table, specify its path relative to ``hst_cal`` or an absolute path. To prepare one in the `JPL Horizons web interface <https://ssd.jpl.nasa.gov/horizons/app.html#/>`__, select Vector Table, HST, the Solar System Barycenter (``@ssb``), the ICRF equatorial reference frame, UTC dates, and KM-S units. Choose a date range that covers the entire observation. Stage 3 raises an error if the table ends too early or starts too late. The default ``None`` skips this correction.
 
 leapdir
 '''''''
