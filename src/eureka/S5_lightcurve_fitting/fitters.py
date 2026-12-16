@@ -574,6 +574,8 @@ def _recent_unique_walkers(read_rows, nsamples, nwalkers):
         from the last occurrence of that position. The result owns its
         storage and is empty if no finite rows were found.
     """
+    # Try just the requested number of rows first. Read larger blocks only
+    # if we need to look farther back for distinct positions.
     rows_per_chunk = nwalkers
     stop = nsamples
     positions = []
@@ -582,6 +584,8 @@ def _recent_unique_walkers(read_rows, nsamples, nwalkers):
         start = max(0, stop - rows_per_chunk)
         rows = read_rows(slice(start, stop))
         finite = np.isfinite(rows).all(axis=1)
+        # Scan newest first and store immutable values so duplicate rows
+        # keep their latest occurrence without retaining the sample block.
         for row in rows[finite][::-1]:
             point = tuple(row)
             if point not in seen:
@@ -591,7 +595,7 @@ def _recent_unique_walkers(read_rows, nsamples, nwalkers):
                     break
         stop = start
         rows_per_chunk = max(nwalkers, 1024)
-    # Tuples preserve just the selected values, independent of reader buffers.
+    # Restore file order for the selected positions.
     return np.array(positions[::-1])
 
 
@@ -628,6 +632,8 @@ def _read_old_emcee_walkers(filename, full_keys, retained, nwalkers):
     dataset = xrio.readXR(filename, verbose=False)
     if dataset is not None:
         with dataset as ds:
+            # A legacy file can also open in xarray. Check for named sample
+            # arrays before using the modern reader.
             if all(key in ds and ds[key].dims == ('sample',) for key in keys):
                 variables = ds[keys]
 
@@ -645,6 +651,8 @@ def _read_old_emcee_walkers(filename, full_keys, retained, nwalkers):
                         Samples with rows in file order and columns in the
                         order of the retained parameter names.
                     """
+                    # Slice before stacking to load only this block. The
+                    # transpose puts samples on the first axis.
                     return variables.isel(sample=rows).to_array().T.values
 
                 return _recent_unique_walkers(read_rows, ds.sizes['sample'],
@@ -657,6 +665,7 @@ def _read_old_emcee_walkers(filename, full_keys, retained, nwalkers):
                 chain.shape[1] != len(full_keys)):
             raise ValueError(f'Old emcee chain {filename} does not match its '
                              'saved fit parameters.')
+        # h5py requires increasing column indices for fancy indexing.
         columns = np.flatnonzero(retained)
 
         def read_rows(rows):

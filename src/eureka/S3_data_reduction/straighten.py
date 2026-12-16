@@ -30,6 +30,8 @@ def _fit_calibrated_trace(data, pix_centers):
     centers = np.full(data.shape[1], np.nan)
     has_signal = np.zeros(data.shape[1], dtype=bool)
     mask = np.ma.getmaskarray(data)
+    # Bound the center to the detector and the width to a positive scale
+    # no larger than the detector height.
     bounds = ([0, 0, np.finfo(float).eps, -np.inf],
               [np.inf, pix_centers[-1], len(pix_centers), np.inf])
     for column in range(data.shape[1]):
@@ -38,14 +40,19 @@ def _fit_calibrated_trace(data, pix_centers):
             continue
         rows = pix_centers[good]
         profile = data.data[good, column]
+        # Shift the profile to nonnegative weights for the width estimate.
         profile = profile - profile.min()
         peak = profile.argmax()
         if profile[peak] <= 0:
             continue
+        # A column with too few points for the four fit parameters can still
+        # use a shift interpolated from its neighbors.
         has_signal[column] = True
         if rows.size < 4:
             continue
 
+        # Seed each fit from its own peak so a poor fit cannot bias the
+        # initial guess for the next column.
         center = rows[peak]
         width = np.sqrt(np.average((rows - center)**2, weights=profile))
         guess = [profile[peak], center, max(width, 1), 0]

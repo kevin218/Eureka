@@ -436,6 +436,7 @@ def _get_s5_fitter(meta, fit_methods):
     ValueError
         The sequence has no supported fitter.
     """
+    # Preserve Stage 6's fitter preference when Stage 5 saved multiple fits.
     if 'dynesty' in fit_methods:
         return 'dynamicdynesty' if meta.run_dynamic else 'dynesty'
     for fitter in ('emcee', 'lsq', 'nuts', 'exoplanet'):
@@ -831,6 +832,7 @@ def _iter_harmonica_parameters(meta):
     if meta.sharedp:
         files = [('shared', range(meta.nspecchan))]
     else:
+        # Match the channel number padding used in Stage 5 filenames.
         digits = len(str(meta.nspecchan))
         files = [(f'ch{channel:0{digits}d}', [channel])
                  for channel in range(meta.nspecchan)]
@@ -841,6 +843,7 @@ def _iter_harmonica_parameters(meta):
                                 f'S5_{meta.fitter}_samples_{key}.h5')
             dataset = xrio.readXR(path, verbose=False)
             if dataset is not None:
+                # Keep the file open while its channels read the lazy draws.
                 with dataset as ds:
                     for channel in channels:
                         yield channel, ds.data_vars
@@ -888,6 +891,8 @@ def _harmonica_draws(meta, channel, parameters):
     """
     names = ('rp', 'a1', 'b1', 'a2', 'b2', 'a3', 'b3')
     if meta.sharedp:
+        # Expose saved names through the Stage 5 resolver's dict interface
+        # to preserve the fit's suffix precedence.
         groups = getattr(meta, 'wl_groups', None)
         wl = 0 if groups is None else groups[channel]
         saved = SimpleNamespace(dict=parameters)
@@ -911,9 +916,11 @@ def _harmonica_draws(meta, channel, parameters):
                 raise ValueError(f'Harmonica channel {channel} has unaligned '
                                  f'posterior draws for {keys[0]} and {key}.')
         else:
+            # Each channel can have a different number of radius draws.
             coeff = np.zeros_like(rp)
         draws.append(coeff)
     aligned = np.column_stack(draws)
+    # Drop whole draws to preserve the pairing of radius and coefficients.
     return aligned[np.isfinite(aligned).all(axis=1)]
 
 

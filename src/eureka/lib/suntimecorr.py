@@ -96,6 +96,8 @@ def _read_vectors(text, source):
 
     vectors = getcoords(rows.splitlines())
     x, y, z, time = vectors
+    # Dates and positions are parsed from separate lines. Cubic interpolation
+    # needs one vector per date and at least four ordered points.
     if (len(time) < 4 or x.shape != time.shape or y.shape != time.shape or
             z.shape != time.shape or not np.all(np.isfinite(vectors)) or
             np.any(np.diff(time) <= 0)):
@@ -125,6 +127,7 @@ def _check_coverage(obst, time, source):
     """
     if not np.all(np.isfinite(obst)):
         raise ValueError('Horizons correction requires finite times.')
+    # The spline would otherwise extrapolate outside the table without error.
     if obst.size and (obst.min() < time[0] or obst.max() > time[-1]):
         raise ValueError(
             f'Horizons table {source} covers JD {time[0]:.9f} to '
@@ -168,7 +171,8 @@ def download_hst_vectors(start_jd, stop_jd, cache_dir):
     obst = np.array([start_jd, stop_jd], dtype=float)
     if not np.all(np.isfinite(obst)) or start_jd > stop_jd:
         raise ValueError('HST exposure times must be finite and ordered.')
-    # Round out to whole hours and leave at least one hour of padding.
+    # Round to whole hours for cache reuse and pad the observation so the
+    # requested times fall well inside the interpolation range.
     start = (np.floor(start_jd * 24) - 1) / 24
     stop = (np.ceil(stop_jd * 24) + 1) / 24
     path = Path(cache_dir) / f'hst_{start:.6f}_{stop:.6f}.vec'
@@ -181,6 +185,8 @@ def download_hst_vectors(start_jd, stop_jd, cache_dir):
         else:
             return path
 
+    # Target -48 is HST and center 500@0 is the Solar System barycenter.
+    # UTC keeps the table on the same time scale as the WFC3 read times.
     query = urlencode({
         'format': 'text', 'COMMAND': "'-48'", 'CENTER': "'500@0'",
         'EPHEM_TYPE': 'VECTORS', 'REF_PLANE': 'FRAME', 'REF_SYSTEM': 'ICRF',
@@ -200,6 +206,8 @@ def download_hst_vectors(start_jd, stop_jd, cache_dir):
                            'Supply a local horizonsfile or try again. '
                            f'{exc}') from exc
 
+    # Publish the validated response atomically so concurrent readers cannot
+    # open a partially written table.
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
                              delete=False)
