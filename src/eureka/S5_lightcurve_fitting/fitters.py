@@ -551,6 +551,58 @@ def emceefitter(lc, model, meta, log, **kwargs):
     return best_model
 
 
+def _recent_unique_walkers(read_rows, nsamples, nwalkers):
+    """Read the tail first, keeping only the latest distinct finite rows."""
+    rows_per_chunk = nwalkers
+    stop = nsamples
+    positions = []
+    seen = set()
+    while stop and len(positions) < nwalkers:
+        start = max(0, stop - rows_per_chunk)
+        rows = read_rows(slice(start, stop))
+        finite = np.isfinite(rows).all(axis=1)
+        for row in rows[finite][::-1]:
+            point = tuple(row)
+            if point not in seen:
+                seen.add(point)
+                positions.append(point)
+                if len(positions) == nwalkers:
+                    break
+        stop = start
+        rows_per_chunk = max(nwalkers, 1024)
+    # Tuples preserve just the selected values, independent of reader buffers.
+    return np.array(positions[::-1])
+
+
+def _read_old_emcee_walkers(filename, full_keys, retained, nwalkers):
+    keys = full_keys[retained].tolist()
+    dataset = xrio.readXR(filename, verbose=False)
+    if dataset is not None:
+        with dataset as ds:
+            if all(key in ds and ds[key].dims == ('sample',) for key in keys):
+                variables = ds[keys]
+
+                def read_rows(rows):
+                    return variables.isel(sample=rows).to_array().T.values
+
+                return _recent_unique_walkers(read_rows, ds.sizes['sample'],
+                                              nwalkers)
+
+    # Older Eureka! files have one HDF5 array in fit-parameter CSV order.
+    with h5py.File(filename, 'r') as hf:
+        chain = hf.get('samples')
+        if (not isinstance(chain, h5py.Dataset) or chain.ndim != 2 or
+                chain.shape[1] != len(full_keys)):
+            raise ValueError(f'Old emcee chain {filename} does not match its '
+                             'saved fit parameters.')
+        columns = np.flatnonzero(retained)
+
+        def read_rows(rows):
+            return chain[rows, columns]
+
+        return _recent_unique_walkers(read_rows, chain.shape[0], nwalkers)
+
+
 def start_from_oldchain_emcee(lc, meta, log, ndim, freenames, freepars,
                               prior1, prior2, priortype):
     """Restart emcee using the ending point of an old chain.
@@ -586,10 +638,10 @@ def start_from_oldchain_emcee(lc, meta, log, ndim, freenames, freepars,
 
     Raises
     ------
-    AssertionError
+    ValueError
         The old chain is not compatible with the current fit.
     AssertionError
-        Unable to get enough walkers within the prior range.
+        Unable to find enough distinct finite walker positions.
     """
     if lc.white:
         channel_tag = '_white'
@@ -605,98 +657,47 @@ def start_from_oldchain_emcee(lc, meta, log, ndim, freenames, freepars,
                                 escapechar='#', skipinitialspace=True)
     full_keys = np.array(fitted_values['Parameter'])
 
-    fname = f'S5_emcee_samples{channel_tag}'
-    # Load HDF5 files
-    full_fname = os.path.join(foldername, fname)+'.h5'
-    ds = xrio.readXR(full_fname, verbose=False)
-    if ds is None:
-        # Working with an old save file
-        with h5py.File(full_fname, 'r') as hf:
-            samples = hf['samples'][:]
-    else:
-        samples = ds.to_array().T.values
+    full_fname = os.path.join(foldername, f'S5_emcee_samples{channel_tag}.h5')
     log.writelog(f'Old chain path: {full_fname}')
+    retained = np.isin(full_keys, freenames)
+    if not retained.any():
+        raise ValueError('The old emcee chain has no fitted parameters in '
+                         'common with the current fit.')
+    if not retained.all():
+        log.writelog('Ignoring fitted parameters from the old chain:\n'
+                     f'    {full_keys[~retained]}',
+                     mute=not meta.verbose)
 
-    if not np.all([key in freenames for key in full_keys]):
-        # There were extra free parameters before - just get the relevant ones
-        relevant_inds = np.array([key in freenames for key in full_keys])
-        removed_inds = full_keys[~relevant_inds]
-        full_keys = full_keys[relevant_inds]
-        samples = samples[:, relevant_inds]
-        message = ('Old chain had extra fitted parameters. '
-                   'Removing the previously fitted parameters:\n'
-                   f'    {removed_inds}')
-        log.writelog(message, mute=(not meta.verbose))
+    pos = _read_old_emcee_walkers(full_fname, full_keys, retained,
+                                 meta.run_nwalkers)
+    nwalkers = len(pos)
+    if nwalkers <= ndim:
+        raise AssertionError(f'Old emcee chain has only {nwalkers} unique '
+                             f'finite starting positions for {ndim} fitted '
+                             'parameters.')
+    if nwalkers < meta.run_nwalkers:
+        log.writelog('Warning: The old chain has too few unique starting '
+                     f'positions. Using {nwalkers} walkers '
+                     f'instead of {meta.run_nwalkers}.')
 
-    # Initialize the walkers using samples from the old chain
-    nwalkers = meta.run_nwalkers
-    pos = samples[-nwalkers:]
-    walkers_used = nwalkers
+    old_keys = full_keys[retained]
+    if np.array_equal(old_keys, freenames):
+        return pos, nwalkers
 
-    # Make sure that no walkers are starting in the same place as
-    # they would then exactly follow each other
-    repeat_pos = np.array([
-        i for i in range(pos.shape[0])
-        if np.any(np.all(pos[i] == np.delete(pos, i, axis=0), axis=1))
-    ])
-
-    while (
-        repeat_pos.size > 0
-        and samples.shape[0] > (walkers_used + repeat_pos.size)
-    ):
-        pos[repeat_pos] = samples[:-walkers_used][-repeat_pos.size:]
-        walkers_used += repeat_pos.size
-        repeat_pos = np.array([
-            i for i in range(pos.shape[0])
-            if np.any(np.all(pos[i] == np.delete(pos, i, axis=0), axis=1))
-        ])
-
-    # If unable to initialize all walkers in unique starting locations,
-    # use fewer walkers unless there'd be fewer walkers than dimensions
-    if len(repeat_pos) > 0 and (nwalkers-len(repeat_pos) > ndim):
-        pos = np.delete(pos, repeat_pos, axis=0)
-        nwalkers = pos.shape[0]
-        log.writelog(f'Warning: Unable to initialize all walkers at different '
-                     f'positions using old chain!\nUsing {nwalkers} walkers '
-                     f'instead of the initially requested {meta.run_nwalkers} '
-                     f'walkers')
-    elif len(repeat_pos) > 0:
-        message = (f'Error: Unable to initialize all walkers at different '
-                   f'positions using old chain!\nUsing {nwalkers} walkers '
-                   f'instead of the initially requested {meta.run_nwalkers} '
-                   f'walkers is not permitted as there are {ndim} fitted '
-                   f'parameters')
-        log.writelog(message, mute=True)
-        raise AssertionError(message)
-
-    if not np.all([key in full_keys for key in freenames]):
-        # There are now extra free parameters
-        # Populate them using initialize_emcee_walkers
-        missing_freenames = np.array([key for key in freenames
-                                      if key not in full_keys])
-        message = ('Old chain was missing some fitted parameters. '
-                   'Adding the new fitted parameters:\n'
-                   f'    {missing_freenames}')
-        log.writelog(message, mute=(not meta.verbose))
-
+    missing = np.asarray(freenames)[~np.isin(freenames, old_keys)]
+    if missing.size:
+        log.writelog('Old chain was missing some fitted parameters. Adding '
+                     f'the new fitted parameters:\n    {missing}',
+                     mute=not meta.verbose)
         meta.run_nwalkers = nwalkers
-        temp_pos, nwalkers = initialize_emcee_walkers(
+        new_pos, nwalkers = initialize_emcee_walkers(
             meta, log, ndim, None, freepars, prior1, prior2, priortype)
+    else:
+        new_pos = np.empty((nwalkers, ndim), dtype=pos.dtype)
 
-        new_pos = np.zeros((nwalkers, len(freenames)))
-        for i, key in enumerate(freenames):
-            if key not in full_keys:
-                # There are now extra free parameters
-                # Populate them using initialize_emcee_walkers
-                new_pos[:, i] = temp_pos[:, i]
-            else:
-                # This variable already existed, so just add it
-                idx = np.flatnonzero(full_keys == key)[0]
-                new_pos[:, i] = pos[:, idx]
-
-        pos = new_pos
-
-    return pos, nwalkers
+    columns = {key: i for i, key in enumerate(freenames)}
+    new_pos[:, [columns[key] for key in old_keys]] = pos[-nwalkers:]
+    return new_pos, nwalkers
 
 
 def initialize_emcee_walkers(meta, log, ndim, lsq_sol, freepars, prior1,
