@@ -61,6 +61,28 @@ def test_explicit_pmap_does_not_query_crds(monkeypatch, instrument,
     assert os.environ['CRDS_CONTEXT'] == context
 
 
+@pytest.mark.parametrize('exp_type, override, expected', [
+    ('NRS_BRIGHTOBJ', None, False),
+    ('NRS_IMAGING', None, True),
+    ('NRS_IMAGING', False, False),
+])
+def test_get_inst_nirspec_photometry(tmp_path, exp_type, override, expected):
+    path = tmp_path / 'nirspec.fits'
+    primary = fits.PrimaryHDU()
+    primary.header.update(INSTRUME='NIRSPEC', DETECTOR='NRS1',
+                          FILTER='F100LP', GRATING='G140H', EXP_TYPE=exp_type)
+    primary.writeto(path)
+    meta = SimpleNamespace()
+    if override is not None:
+        meta.photometry = override
+
+    util.get_inst(meta, path)
+
+    assert meta.photometry is expected
+    assert (meta.inst_detector, meta.inst_filter, meta.inst_grating) == (
+        'nrs1', 'f100lp', 'g140h')
+
+
 @pytest.mark.parametrize('instrument, filter_name, photometry, '
                          'poly_wavelength, wavelength_mode', [
     (nirspec, 'F290LP', False, False, 'present'),

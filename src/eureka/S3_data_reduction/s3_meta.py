@@ -45,11 +45,20 @@ class S3MetaClass(MetaClass):
     def set_defaults(self):
         '''Set Stage 3 specific defaults for generic instruments.
         '''
-        # Make sure the inst, filt, and src_ypos attributes are at
-        # least initialized
-        self.inst = getattr(self, 'inst', None)
-        self.filter = getattr(self, 'filter', None)
+        if not hasattr(self, 'inst'):
+            self.inst = None
         self.src_ypos = getattr(self, 'src_ypos', None)
+
+        # Keep the observing mode names used by Stage 4 limb darkening.
+        if self.inst == 'miri' and not self.photometry:
+            self.filter = 'LRS'
+        elif self.inst == 'nirspec':
+            self.filter = self.inst_grating.upper()
+            self.nirspec_filter = self.inst_filter.upper()
+        elif self.inst in ('miri', 'nircam'):
+            self.filter = self.inst_filter.upper()
+        elif not hasattr(self, 'filter'):
+            self.filter = None
 
         self.ncpu = getattr(self, 'ncpu', 4)
         # By default, try to load a bunch of files if permitted by max_memory

@@ -69,7 +69,8 @@ def read(filename, data, meta, log):
         data.attrs['intstart'] = 0
         data.attrs['intend'] = sci.shape[0]
 
-    meta.filter = data.attrs['mhdr']['FILTER']
+    if getattr(meta, 'filter', None) is None:
+        meta.filter = data.attrs['mhdr']['FILTER']
 
     if not meta.photometry:
         wave_2d = wave_2d_file

@@ -98,6 +98,9 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
             meta.set_MIRI_Photometry_defaults()
         elif meta.inst == 'nircam':
             meta.set_NIRCam_Photometry_defaults()
+        elif meta.inst in ('nirspec', 'niriss'):
+            raise NotImplementedError(
+                f'Stage 3 photometry is not implemented for {meta.inst}.')
     else:
         if meta.inst == 'miri':
             meta.set_MIRI_defaults()

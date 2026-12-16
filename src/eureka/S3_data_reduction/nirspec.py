@@ -41,8 +41,10 @@ def read(filename, data, meta, log):
         data.attrs['filename'] = filename
         data.attrs['mhdr'] = hdulist[0].header
         data.attrs['shdr'] = hdulist['SCI', 1].header
-        meta.filter = data.attrs['mhdr']['GRATING']
-        meta.nirspec_filter = data.attrs['mhdr']['FILTER']
+        if getattr(meta, 'filter', None) is None:
+            meta.filter = data.attrs['mhdr']['GRATING']
+        if getattr(meta, 'nirspec_filter', None) is None:
+            meta.nirspec_filter = data.attrs['mhdr']['FILTER']
 
         sci = hdulist['SCI', 1].data
         err = hdulist['ERR', 1].data
@@ -61,7 +63,8 @@ def read(filename, data, meta, log):
         data.attrs['intstart'] = 0
         data.attrs['intend'] = sci.shape[0]
 
-    meta.photometry = False  # Photometry for NIRSpec not implemented yet.
+    if not hasattr(meta, 'photometry'):
+        meta.photometry = False
 
     # Increase pixel resolution along cross-dispersion direction
     if meta.expand > 1:
