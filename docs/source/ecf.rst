@@ -598,7 +598,9 @@ Only used for HST analyses. The fully qualified path to the folder containing HS
 
 horizonsfile
 ''''''''''''
-Only used for HST analyses. The path with respect to hst_cal to the horizons file you've downloaded from https://ssd.jpl.nasa.gov/horizons/app.html#/. To get a new horizons file on that website, 1. Select "Vector Table", 2. Select "HST", 3. Select "@ssb" (Solar System Barycenter), 4. Select a date range that spans the days relevant to your observations. Then click Generate Ephemeris and click Download Results.
+For HST/WFC3, set ``horizonsfile`` to ``'auto'`` to download an HST ephemeris from JPL Horizons. Eureka! caches the table in the ``horizons`` subdirectory of ``hst_cal``. If ``hst_cal`` is omitted in this mode, it defaults to ``<topdir>/cal``.
+
+For a local vector table, specify its path relative to ``hst_cal`` or an absolute path. To prepare one in the `JPL Horizons web interface <https://ssd.jpl.nasa.gov/horizons/app.html#/>`__, select Vector Table, HST, the Solar System Barycenter (``@ssb``), the ICRF equatorial reference frame, UTC dates, and KM-S units. Choose a date range that covers the entire observation. Stage 3 raises an error if the table ends too early or starts too late. The default ``None`` skips this correction.
 
 leapdir
 '''''''
@@ -1775,7 +1777,8 @@ Available fitting parameters are:
       - ``lor_t0`` - The midpoint of the Lorentzian.
       - ``lor_power`` - The exponent, ``p``, in a modified Lorentzian with functional form, ``1/(1+x^p)``.  The default is 2, representing a standard Lorentzian.
 
-         The Lorentzian model is defined as: ``lorentzian = 1 + lor_amp/(1 + x**lor_power)``, such that ``x = 2*(time-lor_t0)/lor_hwhm``.
+         The symmetric Lorentzian model uses ``lorentzian = 1 + lor_amp/(1 + x**lor_power)``, where ``x = abs(time-lor_t0)/lor_hwhm``.
+         For fits made before v1.5, halve the symmetric ``lor_hwhm`` starting value and prior parameters to retain the same width in time. For a log-uniform prior, subtract ``ln(2)`` from the log bounds.
    - Stellar Variability Parameters, Quasi-Periodic Pulsations
       - ``osc_amp`` - The initial amplitude of the sinusoidal function.
       - ``osc_amp_decay`` - The rate of amplitude damping.
@@ -1821,6 +1824,7 @@ Available fitting parameters are:
       - ``step0`` and ``steptime0`` - The step size and time for the first step function (useful for removing mirror segment tilt events).
 
          For additional steps, simply increment the integer at the end (e.g. ``step1`` and ``steptime1``).  The change in flux is relative to the flux from the previous step.
+         Specify each ``steptime#`` on the Stage 5 light curve time axis after subtracting ``time_offset``. To migrate values from before v1.5, add the first integration's time on that axis to each old step time and the location of its prior. For multi-visit white-light fits, use each visit's own first integration time and specify visit-specific parameters if needed.
       - ``xpos`` - Coefficient for linear decorrelation against drift/jitter in the x direction (spectral direction for spectroscopy data).
       - ``xwidth`` - Coefficient for linear decorrelation against changes in the PSF width in the x direction (cross-correlation width in the spectral direction for spectroscopy data).
       - ``ypos`` - Coefficient for linear decorrelation against drift/jitter in the y direction (spatial direction for spectroscopy data).

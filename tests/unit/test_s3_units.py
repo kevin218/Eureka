@@ -771,10 +771,15 @@ def test_interp_masked_helper_replaces_bad_pixels_without_touching_good_ones():
     assert integ == 7
 
 
-def test_find_column_median_shifts_aligns_trace_to_detector_center():
+@pytest.mark.parametrize('centers', [
+    pytest.param([4]*5 + [5]*5 + [6]*5, id='wider-than-filter'),
+    pytest.param([4]*3 + [5]*4 + [6]*4, id='equal-to-filter-width'),
+    pytest.param([4]*3 + [5]*3 + [6]*4, id='narrower-than-filter'),
+])
+def test_find_column_median_shifts_aligns_trace_to_detector_center(centers):
     """Protect trace-straightening shift signs for a curved synthetic trace."""
     ny = 11
-    centers = np.array([4]*5 + [5]*5 + [6]*5)
+    centers = np.array(centers)
     y = np.arange(ny)[:, None]
     image = np.exp(-0.5*((y-centers[None, :])/0.7)**2)
     meta = SimpleNamespace(calibrated_spectra=False, isplots_S3=0)
@@ -782,11 +787,46 @@ def test_find_column_median_shifts_aligns_trace_to_detector_center():
     shifts, new_center = straighten.find_column_median_shifts(image, meta, m=0)
 
     assert new_center == 4
-    np.testing.assert_array_equal(shifts, [0]*5 + [-1]*5 + [-2]*5)
+    np.testing.assert_array_equal(shifts, new_center - centers)
 
     shifts, _, trace_y = straighten.find_column_median_shifts(
         image, meta, m=0, return_trace=True)
     np.testing.assert_array_equal(trace_y, 4 - shifts)
+
+
+def test_calibrated_trace_recovers_from_masked_columns_and_a_failed_fit(
+        monkeypatch):
+    centers = np.linspace(6.0, 10.0, 41)
+    rows = np.arange(19)[:, None]
+    image = np.exp(-0.5 * ((rows - centers) / 1.2)**2)
+    image[:, :3] = np.nan
+    image[:, -3:] = 1.0
+    image[4, 28] = np.nan
+    image[:, 20] *= 10
+    fit = straighten.curve_fit
+
+    def fail_one_fit(func, x, y, *args, **kwargs):
+        if y.max() > 2:
+            raise RuntimeError('Synthetic non-convergence')
+        return fit(func, x, y, *args, **kwargs)
+
+    monkeypatch.setattr(straighten, 'curve_fit', fail_one_fit)
+    meta = SimpleNamespace(calibrated_spectra=True, isplots_S3=0)
+
+    shifts, new_center, trace = straighten.find_column_median_shifts(
+        image, meta, m=0, return_trace=True)
+
+    np.testing.assert_allclose(trace[3:-3], centers[3:-3], atol=0.6)
+    np.testing.assert_array_equal(shifts[:3], 0)
+    np.testing.assert_array_equal(shifts[-3:], 0)
+    np.testing.assert_array_equal(trace, new_center - shifts)
+
+
+def test_calibrated_trace_requires_a_usable_column():
+    meta = SimpleNamespace(calibrated_spectra=True, isplots_S3=0)
+    with pytest.raises(ValueError, match='Could not fit the calibrated trace'):
+        straighten.find_column_median_shifts(np.full((10, 20), np.nan),
+                                             meta, m=0)
 
 
 def test_roll_columns_applies_per_column_shifts_without_mutating_shifts():

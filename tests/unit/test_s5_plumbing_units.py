@@ -1,7 +1,9 @@
 from types import SimpleNamespace
 
+import h5py
 import numpy as np
 import pytest
+import xarray as xr
 from astropy.table import Table
 from astropy.table import Table as AstropyTable
 from tests.unit.helpers import RecordingLog
@@ -103,8 +105,8 @@ def test_dynesty_auto_sampling_name_identifies_resolved_method(
         sampler_class, ndim, expected):
     """Both dynesty 2.x and 3.x must report the resolved auto method."""
     sampler = sampler_class(lambda x: -np.sum(x**2), lambda u: u, ndim,
-                             nlive=100, sample='auto',
-                             rstate=np.random.default_rng(123))
+                            nlive=100, sample='auto',
+                            rstate=np.random.default_rng(123))
 
     name = fitters._get_dynesty_sampling_name(sampler)
 
@@ -163,6 +165,56 @@ def test_emcee_stretch_scale_defaults_to_two():
 def test_emcee_stretch_scale_rejects_invalid_values(stretch_scale):
     with pytest.raises(ValueError, match='must be greater than 1'):
         _emcee_meta(stretch_scale=stretch_scale)
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_emcee_restart_reads_recent_unique_positions_in_bounded_chunks(
+        tmp_path, monkeypatch, legacy):
+    path = tmp_path / 'S5_emcee_samples_white.h5'
+    (tmp_path / 'S5_emcee_fitparams_white.csv').write_text(
+        'Parameter\nunused\nx\ny\n')
+    x = np.arange(5000, dtype=float)
+    x[-1300:] = x[-1300]
+    y = 2 * x
+    reads = []
+    if legacy:
+        with h5py.File(path, 'w') as hf:
+            hf['samples'] = np.column_stack((np.arange(x.size), x, y))
+        original = h5py.Dataset.__getitem__
+
+        def read_legacy(dataset, key):
+            if (dataset.name == '/samples' and isinstance(key, tuple) and key
+                    and isinstance(key[0], slice)):
+                reads.append(key[0])
+            return original(dataset, key)
+
+        monkeypatch.setattr(h5py.Dataset, '__getitem__', read_legacy)
+    else:
+        dataset = xr.Dataset({'y': ('sample', y), 'x': ('sample', x),
+                              'unused': ('sample', np.arange(x.size))})
+        dataset.to_netcdf(path, engine='h5netcdf')
+        original = xr.Dataset.isel
+
+        def read_current(dataset, *args, **kwargs):
+            if 'sample' in kwargs:
+                reads.append(kwargs['sample'])
+            return original(dataset, *args, **kwargs)
+
+        monkeypatch.setattr(xr.Dataset, 'isel', read_current)
+
+    meta = SimpleNamespace(topdir=str(tmp_path), old_chain='', run_nwalkers=4,
+                           verbose=False)
+    pos, nwalkers = fitters.start_from_oldchain_emcee(
+        SimpleNamespace(white=True), meta, RecordingLog(), 2, ['y', 'x'],
+        None, None, None, None)
+
+    expected = np.arange(3697, 3701)
+    expected_positions = np.column_stack((2 * expected, expected))
+    np.testing.assert_array_equal(pos, expected_positions)
+    assert nwalkers == 4
+    assert pos.flags.owndata
+    assert reads[0] == slice(4996, 5000)
+    assert all(0 < read.stop - read.start <= 1024 for read in reads)
 
 
 def test_update_uncertainty_applies_scatter_mult_per_channel():

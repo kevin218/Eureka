@@ -1,3 +1,5 @@
+import os
+
 import numpy as np
 from jwst.datamodels import JwstDataModel
 
@@ -342,11 +344,25 @@ class S3MetaClass(MetaClass):
         self.set_spectral_defaults()
 
     def set_WFC3_defaults(self):
-        '''Set Stage 3 specific defaults for WFC3.
+        '''Set WFC3 Stage 3 defaults on this metadata object.
+
+        Preserve values supplied in the control file and initialize the
+        spectral extraction defaults. A local ``horizonsfile`` requires
+        ``hst_cal`` for the calibration directory. For ``horizonsfile='auto'``
+        that directory defaults to ``<topdir>/cal`` and holds the download
+        cache and leap-second files.
+
+        Raises
+        ------
+        AttributeError
+            A local Horizons file was specified without ``hst_cal``.
         '''
         self.iref = getattr(self, 'iref', [2, 3])
         self.horizonsfile = getattr(self, 'horizonsfile', None)
-        if self.horizonsfile is not None:
+        if self.horizonsfile == 'auto':
+            self.hst_cal = getattr(self, 'hst_cal',
+                                   os.path.join(self.topdir, 'cal'))
+        elif self.horizonsfile is not None:
             # Require this parameter to be set if relevant
             self.hst_cal = getattr(self, 'hst_cal')
         self.leapdir = getattr(self, 'leapdir', 'leapdir')

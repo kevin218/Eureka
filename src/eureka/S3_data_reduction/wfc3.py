@@ -17,29 +17,46 @@ from . import hst_scan as hst
 
 
 def preparation_step(meta, log):
-    """Perform preperatory steps which require many frames.
+    """Prepare the files and reference frames for WFC3 extraction.
 
-    Separate imaging and spectroscopy, separate observations into different
-    scan directions, and calculate centroid for each frame.
+    Separate images from spectra, identify scan directions, and determine
+    the expected number of reads. When ``horizonsfile`` is ``'auto'``, use
+    the spectroscopic FITS exposure headers to select a date range. Reuse or
+    download the Horizons table before reading the reference frames.
 
     Parameters
     ----------
     meta : eureka.lib.readECF.MetaClass
-        The current metadata object.
-    log : logedit.Logedit
-        The current log.
+        Stage 3 metadata with the WFC3 settings and input FITS file list.
+    log : eureka.lib.logedit.Logedit
+        Open reduction log.
 
     Returns
     -------
     meta : eureka.lib.readECF.MetaClass
-        The updated metadata object.
-    log : logedit.Logedit
-        The updated log.
+        Updated metadata with the scan groups, direct-image centroids, and
+        reference frames. Automatic Horizons mode also sets ``horizons_path``.
+    log : eureka.lib.logedit.Logedit
+        The same log with the preparation messages appended.
+
+    Raises
+    ------
+    RuntimeError
+        Automatic Horizons mode could not obtain a valid table from JPL.
     """
     meta.gain = 1
 
     meta, log = separate_direct(meta, log)
     meta, log = separate_scan_direction(meta, log)
+
+    if getattr(meta, 'horizonsfile', None) == 'auto':
+        headers = [fits.getheader(fname) for fname in meta.segment_list]
+        start_jd = 2400000.5 + min(header['EXPSTART'] for header in headers)
+        stop_jd = 2400000.5 + max(header['EXPEND'] for header in headers)
+        cache_dir = os.path.join(meta.hst_cal, 'horizons')
+        meta.horizons_path = str(suntimecorr.download_hst_vectors(
+            start_jd, stop_jd, cache_dir))
+        log.writelog(f'  Using HST Horizons table {meta.horizons_path}')
 
     if meta.segment_list[0].endswith('flt.fits'):
         # FLT files subtract first from last, 2 reads
@@ -451,27 +468,40 @@ def _fill_missing_read_times(jd, exptime):
 
 
 def read(filename, data, meta, log):
-    '''Reads single FITS file from HST's WFC3 instrument.
+    '''Read and prepare one WFC3 spectroscopic FITS exposure.
+
+    When a Horizons table is available, apply its light-travel-time correction
+    to the read midpoints and convert them to BJD_TDB. Otherwise, use the
+    uncorrected read times with the existing ``HJD_UTC`` label.
 
     Parameters
     ----------
     filename : str
-        Single filename to read
-    data : Xarray Dataset
-        The Dataset object in which the fits data will stored
+        Path to an IMA or FLT exposure file.
+    data : xarray.Dataset
+        Dataset to populate with the prepared exposure and FITS headers.
     meta : eureka.lib.readECF.MetaClass
-        The metadata object
-    log : logedit.Logedit
-        The current log.
+        WFC3 metadata from ``preparation_step``, including scan information,
+        calibration settings, and the resolved Horizons path in automatic
+        mode.
+    log : eureka.lib.logedit.Logedit
+        Open reduction log.
 
     Returns
     -------
-    data : Xarray Dataset
-        The updated Dataset object with the fits data stored inside
+    data : xarray.Dataset
+        Prepared science, uncertainty, and DQ arrays, with exposure metadata
+        and the time coordinates used by extraction.
     meta : eureka.lib.readECF.MetaClass
-        The metadata object
-    log : logedit.Logedit
-        The current log.
+        Updated metadata for this file.
+    log : eureka.lib.logedit.Logedit
+        The same log with exposure processing messages appended.
+
+    Raises
+    ------
+    ValueError
+        The selected Horizons table is invalid or does not span the read
+        timestamps.
     '''
     # Determine image size and filter/grism
     # Returned arrays must remain usable without locking the source FITS file.
@@ -530,9 +560,10 @@ def read(filename, data, meta, log):
     # Padded reads need distinct finite coordinates for xarray alignment.
     jd = _fill_missing_read_times(jd, data.attrs['exptime'])
 
-    if meta.horizonsfile is not None:
-        horizon_path = os.path.join(meta.hst_cal,
-                                    *meta.horizonsfile.split(os.sep))
+    if meta.horizonsfile == 'auto':
+        horizon_path = meta.horizons_path
+    elif meta.horizonsfile is not None:
+        horizon_path = os.path.join(meta.hst_cal, meta.horizonsfile)
     if meta.horizonsfile is not None and os.path.isfile(horizon_path):
         # Apply light-time correction, convert to BJD_TDB
         # Horizons file created for HST around time of observations
