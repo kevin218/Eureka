@@ -65,10 +65,11 @@ def read(filename, data, meta, log):
         data.attrs['intstart'] = 0
         data.attrs['intend'] = sci.shape[0]
 
-    if meta.photometry:
-        # Working on photometry data
-        meta.filter = data.attrs['mhdr']['FILTER']
+    if getattr(meta, 'filter', None) is None:
+        meta.filter = (data.attrs['mhdr']['FILTER'] if meta.photometry
+                       else 'LRS')
 
+    if meta.photometry:
         # The DISPAXIS argument does not exist in the header of the photometry
         # data. Added it here so that code in other sections doesn't have to
         # be changed
@@ -96,9 +97,6 @@ def read(filename, data, meta, log):
 
         wave_1d = np.ones_like(sci[0, 0]) * meta.phot_wave
     else:
-        # Working on spectroscopic data
-        meta.filter = 'LRS'
-
         # If wavelengths are all zero or missing --> use jwst to get
         # wavelengths. Otherwise use the wavelength array from the header
         if wave_2d is None and meta.firstFile:

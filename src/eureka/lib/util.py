@@ -159,38 +159,28 @@ def get_inst(meta, file):
         The updated metadata object with meta.inst set (if not previously
         set) to a lowercase string specifying the utilized instrument and with
         meta.photometry set (if not previously set) to a boolean specifying
-        whether or not the data is photometric.
+        whether or not the data is photometric. For JWST, also sets missing
+        detector, filter, and (for NIRSpec) grating metadata.
     """
     with fits.open(file) as hdulist:
-        # Figure out which instrument we are using
-        meta.inst = getattr(meta, 'inst',
-                            hdulist[0].header['INSTRUME'].lower())
+        header = hdulist[0].header
+        # Assigning inst also applies the instrument's CRDS context.
+        meta.inst = getattr(meta, 'inst', header['INSTRUME'].lower())
         if meta.inst != 'wfc3':
-            # Determine the instrument detector, filter, and grating
-            meta.inst_detector = getattr(meta, 'inst_detector',
-                                         hdulist[0].header['DETECTOR'].lower())
-            meta.inst_filter = getattr(meta, 'inst_filter',
-                                       hdulist[0].header['FILTER'].lower())
-            if meta.inst == 'nirspec':
-                meta.inst_grating = getattr(
-                    meta, 'inst_grating',
-                    hdulist[0].header['GRATING'].lower())
-            # Also figure out which pipeline we need to use
-            # (spectra or images)
-            exp_type = getattr(meta, 'exp_type',
-                               hdulist[0].header['EXP_TYPE'])
+            if not hasattr(meta, 'inst_detector'):
+                meta.inst_detector = header['DETECTOR'].lower()
+            if not hasattr(meta, 'inst_filter'):
+                meta.inst_filter = header['FILTER'].lower()
+            if meta.inst == 'nirspec' and not hasattr(meta, 'inst_grating'):
+                meta.inst_grating = header['GRATING'].lower()
 
-            if 'IMAGE' in exp_type:
-                # EXP_TYPE header is either MIR_IMAGE, NRC_IMAGE,
-                # NRC_TSIMAGE, NIS_IMAGE, or NRS_IMAGING
-                meta.photometry = getattr(meta, 'photometry', True)
+        if not hasattr(meta, 'photometry'):
+            if meta.inst == 'wfc3':
+                meta.photometry = False
             else:
-                # EXP_TYPE doesn't say image, so it should be a spectrum
-                # (or someone is putting weird files into Eureka!)
-                meta.photometry = getattr(meta, 'photometry', False)
-        else:
-            # WFC3 photometry isn't supported
-            meta.photometry = getattr(meta, 'photometry', False)
+                exp_type = (meta.exp_type if hasattr(meta, 'exp_type')
+                            else header['EXP_TYPE'])
+                meta.photometry = 'IMAG' in exp_type
 
     return meta
 

@@ -61,6 +61,28 @@ def test_explicit_pmap_does_not_query_crds(monkeypatch, instrument,
     assert os.environ['CRDS_CONTEXT'] == context
 
 
+@pytest.mark.parametrize('exp_type, override, expected', [
+    ('NRS_BRIGHTOBJ', None, False),
+    ('NRS_IMAGING', None, True),
+    ('NRS_IMAGING', False, False),
+])
+def test_get_inst_nirspec_photometry(tmp_path, exp_type, override, expected):
+    path = tmp_path / 'nirspec.fits'
+    primary = fits.PrimaryHDU()
+    primary.header.update(INSTRUME='NIRSPEC', DETECTOR='NRS1',
+                          FILTER='F100LP', GRATING='G140H', EXP_TYPE=exp_type)
+    primary.writeto(path)
+    meta = SimpleNamespace()
+    if override is not None:
+        meta.photometry = override
+
+    util.get_inst(meta, path)
+
+    assert meta.photometry is expected
+    assert (meta.inst_detector, meta.inst_filter, meta.inst_grating) == (
+        'nrs1', 'f100lp', 'g140h')
+
+
 @pytest.mark.parametrize('instrument, filter_name, photometry, '
                          'poly_wavelength, wavelength_mode', [
     (nirspec, 'F290LP', False, False, 'present'),
@@ -71,12 +93,13 @@ def test_explicit_pmap_does_not_query_crds(monkeypatch, instrument,
     (nircam, 'F444W', False, False, 'present'),
     (nircam, 'F444W', False, True, 'present'),
     (nircam, 'F322W2', False, True, 'present'),
+    (nircam, 'F150W2', False, True, 'present'),
     (nircam, 'F210M', True, False, 'present'),
     (niriss, 'CLEAR', False, False, 'present'),
 ], ids=['nirspec', 'miri-spectroscopy', 'miri-missing-wave',
         'miri-zero-wave', 'miri-photometry',
         'nircam-spectroscopy', 'nircam-poly-f444w', 'nircam-poly-f322w2',
-        'nircam-photometry', 'niriss'])
+        'nircam-dhs', 'nircam-photometry', 'niriss'])
 def test_jwst_reader_releases_fits_input(tmp_path, monkeypatch, instrument,
                                         filter_name, photometry,
                                         poly_wavelength, wavelength_mode):
@@ -88,7 +111,8 @@ def test_jwst_reader_releases_fits_input(tmp_path, monkeypatch, instrument,
         primary.header['GRATING'] = 'G395H'
     primary.header['FILTER'] = filter_name
     if instrument is nircam:
-        primary.header['CHANNEL'] = 'SHORT' if photometry else 'LONG'
+        short_channel = photometry or filter_name == 'F150W2'
+        primary.header['CHANNEL'] = 'SHORT' if short_channel else 'LONG'
     primary.header['INTSTART'] = 1
     primary.header['INTEND'] = 2
     sci = fits.ImageHDU(science, name='SCI')
@@ -133,6 +157,8 @@ def test_jwst_reader_releases_fits_input(tmp_path, monkeypatch, instrument,
     if wavelength_mode != 'present':
         np.testing.assert_array_equal(data.wave_2d.values,
                                       np.full((4, 3), 5.0))
+    if instrument is nircam and filter_name == 'F150W2':
+        np.testing.assert_array_equal(data.wave_2d.values, np.ones((3, 4)))
 
 
 def test_trim(capsys):

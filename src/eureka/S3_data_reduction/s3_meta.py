@@ -47,8 +47,6 @@ class S3MetaClass(MetaClass):
     def set_defaults(self):
         '''Set Stage 3 specific defaults for generic instruments.
         '''
-        # Make sure the inst, filt, and src_ypos attributes are at
-        # least initialized
         self.inst = getattr(self, 'inst', None)
         self.filter = getattr(self, 'filter', None)
         self.src_ypos = getattr(self, 'src_ypos', None)
@@ -276,6 +274,7 @@ class S3MetaClass(MetaClass):
     def set_MIRI_defaults(self):
         '''Set Stage 3 specific defaults for MIRI.
         '''
+        self.filter = 'LRS'
         self.set_spectral_defaults()
         self.isrotate = 2
         self.bg_dir = 'CxC'
@@ -286,6 +285,7 @@ class S3MetaClass(MetaClass):
     def set_NIRCam_defaults(self):
         '''Set Stage 3 specific defaults for NIRCam.
         '''
+        self.filter = self.inst_filter.upper()
         self.poly_wavelength = getattr(self, 'poly_wavelength', False)
         self.wave_pixel_offset = getattr(self, 'wave_pixel_offset', None)
         self.curvature = getattr(self, 'curvature', 'correct')
@@ -295,6 +295,8 @@ class S3MetaClass(MetaClass):
     def set_NIRSpec_defaults(self):
         '''Set Stage 3 specific defaults for NIRSpec.
         '''
+        self.filter = self.inst_grating.upper()
+        self.nirspec_filter = self.inst_filter.upper()
         self.curvature = getattr(self, 'curvature', 'correct')
         # When calibrated_spectra is True, flux values above the cutoff
         # will be set to zero.
@@ -375,6 +377,7 @@ class S3MetaClass(MetaClass):
     def set_NIRCam_Photometry_defaults(self):
         '''Set Stage 3 specific defaults for NIRCam Photometry.
         '''
+        self.filter = self.inst_filter.upper()
         self.ctr_cutout_size = getattr(self, 'ctr_cutout_size', 5)
         self.oneoverf_corr = getattr(self, 'oneoverf_corr', 'median')
         self.oneoverf_dist = getattr(self, 'oneoverf_dist', 350)
@@ -388,6 +391,7 @@ class S3MetaClass(MetaClass):
     def set_MIRI_Photometry_defaults(self):
         '''Set Stage 3 specific defaults for MIRI Photometry.
         '''
+        self.filter = self.inst_filter.upper()
         self.xwindow = getattr(self, 'xwindow', [None, None])
         self.ywindow = getattr(self, 'ywindow', [None, None])
         if self.xwindow is None:
