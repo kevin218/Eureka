@@ -1,0 +1,39 @@
+name: Build and smoke test a Eureka! wheel
+description: Build the wheel, install it with all extras, and import Eureka!
+
+inputs:
+  python-version:
+    description: Python version used to build and install the wheel.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python ${{ inputs.python-version }}
+      uses: actions/setup-python@v6
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Build, install, and import Eureka!
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        # Keep each Python version's artifacts and installed packages separate.
+        work_dir=$(mktemp -d "$RUNNER_TEMP/eureka-wheel.XXXXXX")
+        trap 'rm -rf -- "$work_dir"' EXIT
+        python -m venv "$work_dir/venv"
+        export PATH="$work_dir/venv/bin:$PATH"
+
+        python -m pip install --upgrade pip build
+        python -m build --outdir "$work_dir/dist"
+
+        wheels=("$work_dir"/dist/eureka_bang-*.whl)
+        if [[ ${#wheels[@]} -ne 1 || ! -f "${wheels[0]}" ]]; then
+          echo "Expected one Eureka! wheel in $work_dir/dist" >&2
+          exit 1
+        fi
+
+        python -m pip install --timeout 60 --retries 5 \
+          "${wheels[0]}[jwst,hst,test,docs,jupyter]"
+        python -c "import eureka; print('Eureka version:', eureka.__version__)"

@@ -1,0 +1,53 @@
+name: Set up CRDS for tests
+description: Restore public calibration data and configure CRDS network retries.
+
+runs:
+  using: composite
+  steps:
+    - name: Configure the test CRDS cache and retries
+      id: crds
+      shell: bash
+      run: |
+        cache_path="$RUNNER_TEMP/crds-cache"
+        mkdir -p "$cache_path"
+        {
+          echo "CRDS_PATH=$cache_path"
+          echo "CRDS_SERVER_URL=https://jwst-crds.stsci.edu"
+          echo "CRDS_CLIENT_RETRY_COUNT=3"
+          echo "CRDS_CLIENT_RETRY_DELAY_SECONDS=10"
+          echo "CRDS_CLIENT_TIMEOUT_SECONDS=60"
+        } >> "$GITHUB_ENV"
+        echo "path=$cache_path" >> "$GITHUB_OUTPUT"
+        echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+    # Keep snapshots per job because different JWST versions can select
+    # different contexts. Versioned CRDS files can still be reused across jobs.
+    - name: Cache CRDS configuration, mappings, and references
+      id: crds_cache
+      uses: actions/cache@v5
+      with:
+        path: |
+          ${{ steps.crds.outputs.path }}/config
+          ${{ steps.crds.outputs.path }}/mappings
+          ${{ steps.crds.outputs.path }}/references
+        # Cache entries are immutable. Rotate the key so a successful run
+        # can save calibration files published since the previous snapshot.
+        key: crds-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('pyproject.toml', 'ci/constraints/oldest-practical-py311.txt', 'tests/**/*.ecf') }}-${{ steps.crds.outputs.week }}
+        restore-keys: |
+          crds-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+          crds-v1-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Refresh HST CRDS server configuration
+      shell: bash
+      env:
+        CRDS_CACHE_HIT: ${{ steps.crds_cache.outputs.cache-hit }}
+        CRDS_SERVER_URL: https://hst-crds.stsci.edu
+      run: |
+        # The WFC3 tests look up the context for provenance. That lookup
+        # alone does not save server metadata for CRDS's offline fallback.
+        # Refresh older snapshots while keeping the restored file available offline.
+        if [[ "$CRDS_CACHE_HIT" != true || ! -s "$CRDS_PATH/config/hst/server_config" ]]; then
+          if ! python -c 'from crds.core.heavy_client import update_config_info; update_config_info("hst")'; then
+            echo "::warning::Could not cache HST CRDS server configuration. Continuing to pytest."
+          fi
+        fi

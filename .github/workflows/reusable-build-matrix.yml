@@ -8,12 +8,11 @@ permissions:
 
 jobs:
   smoke:
-    name: Build Check - ${{ matrix.os }} / Python ${{ matrix.python-version }}
-    runs-on: ${{ matrix.os }}
+    name: Build Check - ubuntu-latest / Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
 
     steps:
@@ -21,32 +20,46 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-
       - name: Install system dependencies (Linux)
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libnetcdf-dev libhdf5-dev
 
-      - name: Upgrade pip and build package
-        run: |
-          python -m pip install --upgrade pip build
-          python -m build
+      - name: Build and smoke test the wheel
+        uses: ./.github/actions/check-wheel
+        with:
+          python-version: ${{ matrix.python-version }}
 
-      - name: Install built wheel with extras
-        shell: bash
-        run: |
-          WHL=$(ls dist/eureka_bang-*.whl)
-          if [ -z "$WHL" ]; then
-            echo "No wheel file found"
-            exit 1
-          fi
-          pip install --timeout 60 --retries 5 "$WHL[jwst,hst,test,docs,jupyter]"
+  smoke_macos:
+    name: Build Check - macos-latest
+    runs-on: macos-latest
 
-      - name: Run smoke test (import + version check)
-        run: |
-          python -c "import eureka; print('Eureka version:', eureka.__version__)"
+    steps:
+      - uses: actions/checkout@v6
+        id: checkout
+        with:
+          fetch-depth: 0
+
+      - name: Build and smoke test with Python 3.11
+        uses: ./.github/actions/check-wheel
+        with:
+          python-version: "3.11"
+
+      # Attempt the other versions after a build failure, as on Linux.
+      - name: Build and smoke test with Python 3.12
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        uses: ./.github/actions/check-wheel
+        with:
+          python-version: "3.12"
+
+      - name: Build and smoke test with Python 3.13
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        uses: ./.github/actions/check-wheel
+        with:
+          python-version: "3.13"
+
+      - name: Build and smoke test with Python 3.14
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        uses: ./.github/actions/check-wheel
+        with:
+          python-version: "3.14"

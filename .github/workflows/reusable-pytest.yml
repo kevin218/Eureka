@@ -35,9 +35,9 @@ jobs:
           sudo apt-get install -y libnetcdf-dev libhdf5-dev
           python -m pip install --timeout 60 --retries 5 --upgrade pip
           pip install --timeout 60 --retries 5 -e ".[jwst,hst,test]"
-          mkdir -p "$HOME/crds_cache"
-          echo "CRDS_PATH=$HOME/crds_cache" >> "$GITHUB_ENV"
-          echo "CRDS_SERVER_URL=https://jwst-crds.stsci.edu" >> "$GITHUB_ENV"
+
+      - name: Set up CRDS for tests
+        uses: ./.github/actions/setup-test-crds
 
       - name: Log the current Eureka version
         run: pip show eureka-bang
