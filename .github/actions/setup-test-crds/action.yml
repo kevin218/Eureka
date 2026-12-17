@@ -23,6 +23,7 @@ runs:
     # Keep snapshots per job because different JWST versions can select
     # different contexts. Versioned CRDS files can still be reused across jobs.
     - name: Cache CRDS configuration, mappings, and references
+      id: crds_cache
       uses: actions/cache@v5
       with:
         path: |
@@ -36,14 +37,16 @@ runs:
           crds-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
           crds-v1-${{ runner.os }}-${{ runner.arch }}-
 
-    - name: Cache HST CRDS server configuration
+    - name: Refresh HST CRDS server configuration
       shell: bash
       env:
+        CRDS_CACHE_HIT: ${{ steps.crds_cache.outputs.cache-hit }}
         CRDS_SERVER_URL: https://hst-crds.stsci.edu
       run: |
         # The WFC3 tests look up the context for provenance. That lookup
         # alone does not save server metadata for CRDS's offline fallback.
-        if [[ ! -s "$CRDS_PATH/config/hst/server_config" ]]; then
+        # Refresh older snapshots while keeping the restored file available offline.
+        if [[ "$CRDS_CACHE_HIT" != true || ! -s "$CRDS_PATH/config/hst/server_config" ]]; then
           if ! python -c 'from crds.core.heavy_client import update_config_info; update_config_info("hst")'; then
             echo "::warning::Could not cache HST CRDS server configuration. Continuing to pytest."
           fi
