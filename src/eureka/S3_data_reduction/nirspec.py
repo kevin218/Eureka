@@ -63,9 +63,6 @@ def read(filename, data, meta, log):
         data.attrs['intstart'] = 0
         data.attrs['intend'] = sci.shape[0]
 
-    if not hasattr(meta, 'photometry'):
-        meta.photometry = False
-
     # Increase pixel resolution along cross-dispersion direction
     if meta.expand > 1:
         log.writelog(f'    Super-sampling y axis from {sci.shape[1]} ' +
