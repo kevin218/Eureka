@@ -771,10 +771,15 @@ def test_interp_masked_helper_replaces_bad_pixels_without_touching_good_ones():
     assert integ == 7
 
 
-def test_find_column_median_shifts_aligns_trace_to_detector_center():
+@pytest.mark.parametrize('centers', [
+    pytest.param([4]*5 + [5]*5 + [6]*5, id='wider-than-filter'),
+    pytest.param([4]*3 + [5]*4 + [6]*4, id='equal-to-filter-width'),
+    pytest.param([4]*3 + [5]*3 + [6]*4, id='narrower-than-filter'),
+])
+def test_find_column_median_shifts_aligns_trace_to_detector_center(centers):
     """Protect trace-straightening shift signs for a curved synthetic trace."""
     ny = 11
-    centers = np.array([4]*5 + [5]*5 + [6]*5)
+    centers = np.array(centers)
     y = np.arange(ny)[:, None]
     image = np.exp(-0.5*((y-centers[None, :])/0.7)**2)
     meta = SimpleNamespace(calibrated_spectra=False, isplots_S3=0)
@@ -782,7 +787,7 @@ def test_find_column_median_shifts_aligns_trace_to_detector_center():
     shifts, new_center = straighten.find_column_median_shifts(image, meta, m=0)
 
     assert new_center == 4
-    np.testing.assert_array_equal(shifts, [0]*5 + [-1]*5 + [-2]*5)
+    np.testing.assert_array_equal(shifts, new_center - centers)
 
     shifts, _, trace_y = straighten.find_column_median_shifts(
         image, meta, m=0, return_trace=True)

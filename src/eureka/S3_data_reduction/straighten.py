@@ -129,7 +129,7 @@ def find_column_median_shifts(data, meta, m, return_trace=False):
         trace = column_coms
 
     # Smooth CoM values to get rid of outliers
-    smooth_coms = (smooth.medfilt(trace, 11) if trace.size >= 11
+    smooth_coms = (smooth.medfilt(trace, 11) if trace.size > 11
                    else trace.copy())
     # if a value in smooth coms is nan, set it to the last non-nan value
     smooth_coms[np.isnan(smooth_coms)] = \
