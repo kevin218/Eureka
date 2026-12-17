@@ -39,7 +39,8 @@ def evaluate_step_model_jax(
     Parameters
     ----------
     time_global : array-like
-        Full time array for the observation.
+        Stage 5 fit times after applying ``time_offset``. Step times use
+        this time axis, including in multi-visit white-light fits.
     nints : list[int]
         Number of integrations per channel.
     multwhite : bool
@@ -74,8 +75,6 @@ def evaluate_step_model_jax(
         else:
             time = time_global
 
-        time = time - jnp.nanmin(time)
-
         # Start at unity and add step contributions
         lcpiece = jnp.ones_like(time)
 
@@ -97,6 +96,7 @@ def evaluate_step_model_jax(
             # Bool arrays are promoted to 0/1 in arithmetic with floats.
             lcpiece = lcpiece + step_val_arr * (time >= t_step_arr)
 
+        lcpiece = jnp.where(jnp.isfinite(time), lcpiece, jnp.nan)
         lcfinal = lcfinal.at[offset:offset + len(lcpiece)].set(lcpiece)
         offset += len(lcpiece)
 

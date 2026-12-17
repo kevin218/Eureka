@@ -55,8 +55,7 @@ def test_step_model_uses_the_fit_time_axis_for_each_multwhite_channel():
 
     result = model.eval()
 
-    np.testing.assert_array_equal(result.mask, [0, 0, 0, 0, 1, 0])
-    np.testing.assert_allclose(result.compressed(), [1.0, 1.1, 1.1, 1.0, 1.5])
+    np.testing.assert_allclose(result, [1.0, 1.1, 1.1, 1.0, np.nan, 1.5])
 
 
 @pytest.mark.parametrize('power', [2.0, 2.5])

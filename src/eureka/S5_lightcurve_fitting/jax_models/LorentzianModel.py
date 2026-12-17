@@ -74,6 +74,7 @@ def evaluate_lorentzian_model_jax(
       - ``lor_hwhm_lhs``, ``lor_hwhm_rhs``,
         ``lor_amp_lhs``, ``lor_amp_rhs`` all absent
       - Uses ``lor_amp`` and ``lor_hwhm``
+      - Excess flux is half its peak at ``lor_t0 ± lor_hwhm``
 
     Any other combination of parameters raises an Exception.
     """
@@ -191,7 +192,7 @@ def evaluate_lorentzian_model_jax(
             t0_arr = jnp.asarray(t0)
             power_arr = jnp.asarray(power)
 
-            ut = 2. * (time_good - t0_arr) / hwhm_arr
+            ut = jnp.abs(time_good - t0_arr) / hwhm_arr
             lorentzian_good = 1. + amp_arr / (1. + ut**power_arr)
 
         else:

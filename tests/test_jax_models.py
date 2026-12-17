@@ -124,14 +124,15 @@ def systematic_expectation(name, values, time):
         t = (local - v["h5"]) % v["h4"]
         return 1.0 + 0.01 * np.exp(-2.0 * t) + 0.01 * t + 0.02 * t**2
     if name == "StepModel":
-        return 1.0 + 0.01 * (local >= 0.0)
+        return 1.0 + v["step0"] * (time >= v["steptime0"])
     if name == "DampedOscillatorModel":
         amp = 0.02 * np.exp(-0.1 * (time + 0.03))
         period = 0.04 * np.exp(-0.1 * (time + 0.03))
         signal = 1.0 + amp * np.sin(2.0 * np.pi * (time - 0.01) / period)
         return np.where(time < -0.03, 1.0, signal)
     if "lor_hwhm" in v:
-        return 1.0 + 0.02 / (1.0 + (2.0 * (time - 0.001) / 0.02) ** 2)
+        distance = np.abs(time - v["lor_t0"]) / v["lor_hwhm"]
+        return 1.0 + v["lor_amp"] / (1.0 + distance ** v["lor_power"])
     width = np.where(time <= 0.001, 0.02, 0.03)
     shape = 1.0 / (1.0 + ((time - 0.001) / width) ** 2)
     if "lor_amp" in v:
@@ -1562,5 +1563,5 @@ def test_sparse_ramp_and_high_step_indices():
     ramp = jm.ExpRampModel(**cfg)
     np.testing.assert_allclose(ramp.eval(), 1.02)
     step = jm.StepModel(**cfg)
-    expected = 1.0 + 0.01 * ((step.time - step.time[0]) >= 0.03)
+    expected = 1.0 + 0.01 * (step.time >= 0.03)
     np.testing.assert_allclose(step.eval(), expected)
