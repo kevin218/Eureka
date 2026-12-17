@@ -26,9 +26,10 @@ def get_outliers(meta, spec):
     wave_1d = spec.wave_1d.values
     iwmin = np.nanargmin(np.abs(wave_1d - meta.wave_min))
     iwmax = np.nanargmin(np.abs(wave_1d - meta.wave_max))
-    optspec = spec.optspec.values[:, iwmin:iwmax]
-    opterr = spec.opterr.values[:, iwmin:iwmax]
-    optmask = spec.optmask.values[:, iwmin:iwmax]
+    wave_slice = slice(iwmin, iwmax + 1)
+    optspec = spec.optspec.values[:, wave_slice]
+    opterr = spec.opterr.values[:, wave_slice]
+    optmask = spec.optmask.values[:, wave_slice]
     norm_lcdata, norm_lcerr = util.normalize_spectrum(meta, optspec, opterr,
                                                       optmask=optmask)
     norm_lcdata = norm_lcdata.filled(np.nan)
@@ -49,7 +50,7 @@ def get_outliers(meta, spec):
 
     # Remove broad trends from native-resolution MAED values
     mask = np.isnan(maed)
-    x = spec.x[iwmin:iwmax]
+    x = spec.x[wave_slice]
     x_mask = x[~mask]
     smoothed_maed = smooth.medfilt(maed[~mask], window_len=meta.maed_box_width)
     residual_maed = maed[~mask] - smoothed_maed

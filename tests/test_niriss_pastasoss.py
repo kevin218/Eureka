@@ -13,6 +13,39 @@ from eureka.S3_data_reduction import niriss, plots_s3
 from eureka.S3_data_reduction.s3_meta import S3MetaClass
 
 
+@pytest.mark.parametrize(
+    'trace, order1_rows, order2_rows',
+    [
+        ((40, 100), slice(85, 116), slice(25, 56)),
+        ((100, 40), slice(25, 56), slice(85, 116)),
+        ((40, 48), slice(60, 64), slice(25, 29)),
+        ((2, 247), slice(232, 249), slice(0, 18)),
+        ((-3, 4), slice(17, 20), slice(0, 0)),
+    ],
+)
+def test_mask_other_orders(trace, order1_rows, order2_rows):
+    """Keep each target's background exclusion region clear of new masks."""
+    data = xr.Dataset(
+        {
+            'trace': (('x', 'order'), [trace, trace]),
+            'wave_1d': (('x', 'order'), [[1.5, 0.8], [np.nan, np.nan]]),
+            'mask': (('time', 'y', 'x', 'order'),
+                     np.zeros((2, 249, 2, 2), dtype=bool)),
+        },
+        coords={'order': [1, 2]},
+    )
+    meta = SimpleNamespace(orders=[1, 2], all_orders=[1, 2],
+                           bg_hw=19, spec_hw=15)
+    data.mask.values[0, 200, 1, 1] = True
+    expected = data.mask.values.copy()
+    expected[:, order1_rows, 0, 0] = True
+    expected[:, order2_rows, 0, 1] = True
+
+    niriss.mask_other_orders(data, meta)
+
+    np.testing.assert_array_equal(data.mask.values, expected)
+
+
 @pytest.fixture
 def reference_model(monkeypatch):
     """Use a real reference model with simple, analytically known traces."""

@@ -252,6 +252,7 @@ def mask_other_orders(data, meta):
     data : Xarray Dataset
         The updated Dataset object with regions masked.
     '''
+    ny = data.sizes['y']
     for order in meta.all_orders:
         trace = np.round(data.trace.sel(order=order).values).astype(int)
         wave = data.wave_1d.sel(order=order).values
@@ -261,15 +262,19 @@ def mask_other_orders(data, meta):
             if other_order in meta.orders:
                 other_trace = np.round(
                     data.trace.sel(order=other_order).values).astype(int)
+                other_mask = data['mask'].sel(order=other_order)
                 # Loop over valid wavelengths in current order
                 for j in np.where(~np.isnan(wave))[0]:
-                    ymin = np.max((0,
-                                   trace[j] - meta.spec_hw,
-                                   other_trace[j] + meta.bg_hw + 1))
-                    ymax = np.min((len(data.y) + 1,
-                                   trace[j] + meta.spec_hw + 1))
-                    # Mask extraction region for 'order' in 'other_order'
-                    data['mask'].sel(order=other_order)[:, ymin:ymax, j] = True
+                    ymin = max(0, trace[j] - meta.spec_hw)
+                    ymax = min(ny, trace[j] + meta.spec_hw + 1)
+                    # Keep the mask outside the target order's BG exclusion
+                    # region on the side containing the contaminating trace.
+                    if trace[j] < other_trace[j]:
+                        ymax = min(ymax, other_trace[j] - meta.bg_hw)
+                    else:
+                        ymin = max(ymin, other_trace[j] + meta.bg_hw + 1)
+                    if ymin < ymax:
+                        other_mask[:, ymin:ymax, j] = True
     return data
 
 

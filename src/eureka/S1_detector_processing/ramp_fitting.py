@@ -194,6 +194,13 @@ class Eureka_RampFitStep(RampFitStep):
                 )
                 self.algorithm = "OLS_C"
 
+            if (self.algorithm == 'OLS_C' and
+                    self.weighting not in ['default', 'optimal']):
+                log.warning(
+                    'Weighting %s is not supported by OLS_C; switching to '
+                    'the Python OLS implementation.', self.weighting)
+                self.algorithm = 'OLS'
+
             log.info('Using READNOISE reference file: %s', readnoise_filename)
             log.info('Using GAIN reference file: %s', gain_filename)
 

@@ -56,6 +56,28 @@ minimum_sigclip_groups
 ''''''''''''''''''''''
 The minimum number of groups to switch the jump detection to use sigma clipping. The default is 100.
 
+The following optional jump-step settings default to ``None``, which leaves the installed JWST pipeline's coded default unchanged. Stage 1 does not apply CRDS parameter reference files; it still uses CRDS calibration reference files. See the `JWST jump-step arguments <https://jwst-pipeline.readthedocs.io/en/latest/jwst/jump/arguments.html>`__ for further details.
+
+expand_large_events
+'''''''''''''''''''
+Boolean. Enable expanded flagging of large cosmic-ray events (snowballs) in near-infrared detectors. This requires the jump step to run.
+
+expand_factor
+'''''''''''''
+Floating-point factor used to expand the flagged area around a snowball.
+
+min_jump_to_flag_neighbors
+''''''''''''''''''''''''''
+Minimum jump significance, in sigma, for flagging neighboring pixels. This also affects ordinary jump detection, not just snowballs.
+
+sat_required_snowball
+'''''''''''''''''''''
+Boolean. Require a saturated core when identifying a snowball, except near the detector edge as controlled by ``edge_size``.
+
+edge_size
+'''''''''
+Distance in pixels from the detector edge within which a saturated core is not required for snowball detection.
+
 skip_*
 ''''''
 If True, skip the named step.
@@ -260,6 +282,44 @@ The path to the directory in which to output the Stage 1 JWST data and plots. Di
 testing_S1
 ''''''''''
 If True, only a single file will be used, outputs won't be saved, and plots won't be made. Useful for making sure most of the code can run.
+
+combine_segments
+''''''''''''''''
+Optional, defaults to ``False``. Long JWST exposures are split by the archive
+into several segment files (e.g., ``*-seg001_nrs1_uncal.fits``,
+``*-seg002_nrs1_uncal.fits``, ...). If ``True``, the segments of each exposure
+(and detector) in the ``inputdir`` are combined into a single exposure before
+Stage 1 processing, so the whole exposure is processed at once. This ensures
+that detector-level steps behave consistently for every segment; for example,
+the ``jump`` step changes its algorithm depending on the number of integrations
+available (see ``minimum_sigclip_groups``), which can otherwise lead to flux
+offsets in shorter segments.
+
+Segments are grouped using their exposure metadata, must be consecutive, and
+must have matching instrument, subarray, observation, and exposure settings. A
+contiguous subset of an exposure's segments can be combined (a warning is
+printed), as can superstripe/multistripe data (e.g., NIRISS SOSS
+``SUB*STRIPE_SOSS`` subarrays) as long as the combined data contain complete
+sets of stripes. The combined exposure has the metadata of an unsegmented
+exposure (``INTSTART``, ``INTEND``, ``EXSEGNUM``, ``EXSEGTOT``, and
+``FILENAME`` are updated) and the output files are named without the
+``-seg###`` tag (e.g., ``jw01366004001_04101_00001_nrs1_rateints.fits``).
+
+Note that this requires holding an entire exposure's group-level data in
+memory at once (as float32), which can be many GB for long exposures.
+Combining is skipped if ``testing_S1`` or ``firstSegOnly_S1`` is ``True``.
+
+The same functionality is available outside of Stage 1 using
+:func:`combine_segments.save_combined_segments<eureka.S1_detector_processing.combine_segments.save_combined_segments>`,
+which writes combined ``_uncal.fits`` files that can be used with any JWST
+reduction software.
+
+save_combined_uncal
+'''''''''''''''''''
+Optional, defaults to ``False``. Only used if ``combine_segments`` is
+``True``. If ``True``, the combined ``_uncal.fits`` file for each exposure is
+also saved in the Stage 1 output directory (and then processed from disk). If
+``False``, the combined exposure is only kept in memory.
 
 
 
@@ -749,6 +809,22 @@ fittype
 '''''''
 Used during Optimal Extraction. fittype defines how to construct the normalized spatial profile for optimal spectral extraction. Options are: 'smooth', 'meddata', 'wavelet', 'wavelet2D', 'gauss', or 'poly'. Using the median frame (meddata) should work well with JWST. Otherwise, using a smoothing function (smooth) is the most robust and versatile option. Default is meddata. For more information, see the source code of :func:`optspex.optimize<eureka.S3_data_reduction.optspex.optimize>`.
 
+For HST/WFC3, ``meddata`` uses a separate median for each read position and scan
+direction, after background subtraction and 2D drift correction. With
+``indep_batches=False``, the first batch with usable data for a given read
+position and scan direction supplies a fixed template for subsequent batches.
+Templates with no usable source aperture, wholly unobserved aperture rows,
+or no positive source flux are retried when later batches provide usable
+data. Missing template pixels are interpolated along the dispersion direction,
+including when ``window_len=1`` disables smoothing. With
+``indep_batches=True``, templates are rebuilt independently for each batch.
+Include multiple exposures per scan direction in the template-building batch
+for a more robust median; if only one usable exposure is available at a read
+position and scan direction, that exposure supplies its template. Templates
+are reset for each aperture/background combination.
+The saved overall median image remains a diagnostic rather than the extraction
+template for individual reads.
+
 window_len
 ''''''''''
 Used during Optimal Extraction. window_len is only used when fittype = 'smooth' or 'meddata' (when computing median frame). It sets the length scale over which the data are smoothed. You can set this to 1 for no smoothing when computing median frame for fittype=meddata.
@@ -757,6 +833,14 @@ For more information, see the source code of :func:`optspex.optimize<eureka.S3_d
 median_thresh
 '''''''''''''
 Used during Optimal Extraction. Sigma threshold when flagging outliers in median frame, when fittype=meddata and window_len > 1. Default is 5.
+
+sigma_clip_cenfunc
+''''''''''''''''''
+Used during optimal spectral extraction when cleaning the median frame. This selects the ``cenfunc`` passed to ``astropy.stats.sigma_clip``. Options are ``'ma_median'`` (default), ``'nanmedian'``, or ``'median'``.
+
+sigma_clip_stdfunc
+''''''''''''''''''
+Used during optimal spectral extraction when cleaning the median frame. This selects the ``stdfunc`` passed to ``astropy.stats.sigma_clip``. Options are ``'ma_std'`` (default), ``'nanstd'``, or ``'std'``.
 
 prof_deg
 ''''''''
@@ -769,6 +853,10 @@ Only used for HST analyses. The file indices to use as reference frames for 2D d
 curvature
 '''''''''
 Current options: 'None', 'correct'. Using 'None' will not use any curvature correction and is strongly recommended against for instruments with strong curvature like NIRSpec/G395. Using 'correct' will bring the center of mass of each column to the center of the detector and perform the extraction on this straightened trace. If using 'correct', you should also be using fittype = 'meddata'.
+
+trace_y_file
+''''''''''''
+Optional path to a Stage 3 ``_SpecData.h5`` file containing a previously computed one-dimensional ``trace_y`` variable. When supplied with ``curvature = 'correct'``, this trace is used for every batch of the current reduction. With ``indep_batches = True``, the trace from the first batch is saved in the combined output. This option is not available for NIRISS, which uses separate traces for its spectral orders. This option can be useful when computing calibrated spectra.
 
 interp_method
 '''''''''''''
@@ -1446,6 +1534,12 @@ Integer. The number of walkers to use.
 run_nburn
 ^^^^^^^^^
 Integer. The number of burn-in steps to run.
+
+stretch_scale
+^^^^^^^^^^^^^
+Float controlling the scale of emcee's stretch-move proposals. Defaults to
+``2.0``. Larger values propose broader moves, while smaller values propose
+narrower moves. This value must be greater than ``1``.
 
 
 Dynesty Fitting Parameters

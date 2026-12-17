@@ -7,11 +7,29 @@ import pytest
 from astropy.utils.exceptions import AstropyUserWarning
 from tests.unit.helpers import RecordingLog
 
-from eureka.lib import (clipping, gaussian, imageedit, interp2d, meanerr,
-                        naninterp1d, readECF, smooth, sort_nicely, util)
+from eureka.lib import (centroid, clipping, gaussian, imageedit, interp2d,
+                        meanerr, naninterp1d, readECF, smooth, sort_nicely,
+                        util)
 from eureka.lib.readEPF import Parameters
 from eureka.lib.split_channels import get_trim, split
 from eureka.S5_lightcurve_fitting import models
+
+
+def test_ctrgauss_trim_includes_both_sides_of_each_axis(monkeypatch):
+    data = np.arange(81.0).reshape(9, 9)
+    mask = np.zeros_like(data, dtype=bool)
+    mask[6, 6] = True
+
+    def fit(image, indarr, guess, mask):
+        assert image.shape == (5, 5)
+        assert mask.shape == (5, 5)
+        assert mask[-1, -1]
+        return np.array([1, 1, 2, 2, 1]), None
+
+    monkeypatch.setattr(centroid.g, 'fitgaussian', fit)
+    np.testing.assert_array_equal(
+        centroid.ctrgauss(data, guess=np.array([4, 4]), mask=mask, trim=2),
+        [4, 4])
 
 
 def test_gaussian_1d_matches_analytic_pdf_and_background():
@@ -225,6 +243,36 @@ def test_clip_outliers_masks_or_replaces_known_time_series_outlier():
     assert noutliers == 3
     assert not np.ma.is_masked(filled[3])
     assert filled[10] == -99
+
+
+def test_clip_outliers_boxcar_preserves_input_masks():
+    """Boxcar filling must not unmask points masked before clipping."""
+    data = np.ones(7)
+    input_mask = np.zeros(7, dtype=bool)
+    input_mask[3] = True
+
+    filled, outliers, noutliers = clipping.clip_outliers(
+        data, RecordingLog(), wavelength=2.0, mask=input_mask, sigma=10,
+        box_width=3, fill_value='boxcar'
+    )
+
+    assert noutliers == 0
+    np.testing.assert_array_equal(outliers, input_mask)
+    np.testing.assert_array_equal(np.ma.getmaskarray(filled), input_mask)
+
+
+def test_clip_outliers_boxcar_masks_all_invalid_series():
+    """An all-invalid series must not become unmasked NaN values."""
+    data = np.full(5, np.nan)
+
+    filled, outliers, noutliers = clipping.clip_outliers(
+        data, RecordingLog(), wavelength=2.0, sigma=3, box_width=3,
+        fill_value='boxcar'
+    )
+
+    assert noutliers == 0
+    assert np.all(outliers)
+    assert np.all(np.ma.getmaskarray(filled))
 
 
 def test_trimimage_pads_out_of_bounds_pixels_and_carries_mask_uncertainty():
