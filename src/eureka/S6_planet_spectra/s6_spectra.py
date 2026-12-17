@@ -26,7 +26,7 @@ from ..version import version
 from . import plots_s6 as plots
 from .s6_meta import S6MetaClass
 
-POSTERIOR_SAMPLERS = ('dynamicdynesty', 'dynesty', 'emcee', 'nuts')
+POSTERIOR_SAMPLERS = ('dynamicdynesty', 'dynesty', 'jaxns', 'emcee', 'nuts')
 
 
 def plot_spectra(eventlabel, ecf_path=None, s5_meta=None, input_meta=None):
@@ -431,8 +431,8 @@ def _select_s5_fitter(meta, fit_methods):
     -------
     str
         Method label used in Stage 5 filenames. Precedence is dynesty
-        (including dynamic dynesty), emcee, lsq, nuts, jaxopt, and exoplanet,
-        regardless of the order in ``fit_methods``.
+        (including dynamic dynesty), jaxns, emcee, lsq, nuts, jaxopt, and
+        exoplanet, regardless of the order in ``fit_methods``.
 
     Raises
     ------
@@ -444,7 +444,7 @@ def _select_s5_fitter(meta, fit_methods):
     methods = {name.strip().strip("'\"") for name in fit_methods}
     if 'dynesty' in methods:
         return 'dynamicdynesty' if meta.run_dynamic else 'dynesty'
-    for fitter in ('dynamicdynesty', 'emcee', 'lsq', 'nuts', 'jaxopt',
+    for fitter in ('dynamicdynesty', 'jaxns', 'emcee', 'lsq', 'nuts', 'jaxopt',
                    'exoplanet'):
         if fitter in methods:
             return fitter

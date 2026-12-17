@@ -1531,7 +1531,8 @@ def load_old_fitparams(lc, meta, log, freenames, fitter):
     return oldfitparam
 
 
-def save_fit(meta, lc, model, fitter, results_table, freenames, samples=[]):
+def save_fit(meta, lc, model, fitter, results_table, freenames, samples=[],
+             *, sample_attrs=None):
     """Save a fit as a txt file as well as the entire chain if provided.
 
     Parameters
@@ -1550,6 +1551,8 @@ def save_fit(meta, lc, model, fitter, results_table, freenames, samples=[]):
         The list of fitted parameter names.
     samples : ndarray; optional
         The full chain from a sampling method, by default [].
+    sample_attrs : dict, optional
+        Run statistics to store as attributes of the sample dataset.
     """
     if lc.white:
         channel_tag = '_white'
@@ -1571,6 +1574,8 @@ def save_fit(meta, lc, model, fitter, results_table, freenames, samples=[]):
                                                name=freenames[i]))
                    for i in range(len(freenames))])
         ds = xrio.makeDataset(ds)
+        if sample_attrs is not None:
+            ds.attrs.update(sample_attrs)
         xrio.writeXR(fname, ds)
 
     # Directory structure should not use expanded HW values

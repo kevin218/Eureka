@@ -1,7 +1,7 @@
 # Eureka! Control File for Stage 5: Lightcurve Fitting with the JAX fitters
 
 # Stage 5 Documentation: https://eurekadocs.readthedocs.io/en/latest/ecf.html#stage-5
-# This template fits a transit with jaxoplanet. The jaxopt and nuts fitters require JAX-compatible models:
+# This template fits a transit with jaxoplanet. The JAX fitters require JAX-compatible models:
 # jaxoplanet, starry, harmonica_tr, fleck_tr, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step,
 # xpos, ypos, xwidth, ywidth, lorentzian, damped_osc, common_mode, and GP (with tinygp).
 
@@ -15,7 +15,7 @@ allapers        False  # Run S5 on all of the apertures considered in S4? Otherw
 manual_clip     None    # A list of lists specifying the start and end integration numbers for manual removal.
 
 fit_par         ./S5_fit_par_jax_template.epf   # What fitting epf do you want to use?
-fit_method      [jaxopt,nuts]                   # options are: jaxopt and nuts (can list multiple types separated by commas)
+fit_method      [jaxopt,nuts]                   # options: jaxopt, nuts, jaxns (requires the jaxns extra)
 run_myfuncs     [jaxoplanet,polynomial]         # See the list of JAX-compatible models above
 compute_ltt     False                           # The JAX models do not correct for the light travel time effect
 force_positivity False                          # Optional boolean for sinusoid_pc.  Set True to force positive phase variations.
@@ -44,10 +44,17 @@ chains          3       # Number of independent chains
 dense_mass      False   # False for a diagonal mass matrix, True for a full one, or a list of parameter-name tuples for dense blocks
 nuts_regularize_mass_matrix True  # Regularize the mass matrix estimated during warmup
 
+# JAXNS nested sampler (set fit_method [jaxns] to use)
+jaxns_nlive      None   # Initial live points; None uses the JAXNS default
+jaxns_max_samples None  # Maximum nested samples; None uses the JAXNS default
+jaxns_remaining_evidence 0.001 # Remaining-evidence threshold
+jaxns_num_samples 2000  # Equally weighted posterior draws saved for Stage 6
+jaxns_seed        1     # Random seed
+
 #GP inputs
 kernel_inputs   ['time']     # options: time
-kernel_class    ['Matern32'] # jaxopt and nuts require a single Matern32 or SHO kernel
-GP_package      'tinygp'     # jaxopt and nuts require tinygp
+kernel_class    ['Matern32'] # JAX fitters require a single Matern32 or SHO kernel
+GP_package      'tinygp'     # JAX fitters require tinygp
 
 # Plotting controls
 interp          False   # Should astrophysical model be interpolated (useful for uneven sampling like that from HST)

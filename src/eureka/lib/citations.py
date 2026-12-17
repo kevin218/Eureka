@@ -491,6 +491,16 @@ CITATIONS = {
             adsurl = {https://ui.adsabs.harvard.edu/abs/2020MNRAS.493.3132S},
                 adsnote = {Provided by the SAO/NASA Astrophysics Data System}
             }"""],
+    "jaxns":
+        [r"""@MISC{Albert2026,
+            author = {{Albert}, Joshua G.},
+            title = {Phantom-Conditioned Nested Sampling},
+            year = {2026},
+            eprint = {2609.32120},
+            archivePrefix = {arXiv},
+            primaryClass = {stat.CO},
+            doi = {10.48550/arXiv.2609.32120},
+            }"""],
     "batman":
         [r"""@ARTICLE{Kreidberg2015,
                 author = {{Kreidberg}, Laura},

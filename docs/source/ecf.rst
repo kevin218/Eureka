@@ -1340,7 +1340,7 @@ Stage 5
 .. include:: ../media/S5_template.ecf
    :literal:
 
-To use the JAX-based ``jaxopt`` and ``nuts`` fitters, start from the following template and its companion
+To use the JAX-based ``jaxopt``, ``nuts``, or ``jaxns`` fitters, start from the following template and its companion
 fit parameter file (``demos/JWST/S5_jax_template.ecf`` and ``demos/JWST/S5_fit_par_jax_template.epf``):
 
 .. include:: ../media/S5_jax_template.ecf
@@ -1378,9 +1378,11 @@ If True, more details will be printed about steps.
 fit_method
 ''''''''''
 Fitting routines to run for Stage 5 lightcurve fitting.
-This can be one or more of the following: [lsq, emcee, dynesty, jaxopt, nuts].
+This can be one or more of the following: [lsq, emcee, dynesty, jaxopt, nuts, jaxns].
 ``lsq``, ``emcee``, and ``dynesty`` are derivative-free and work with all of the models listed under ``run_myfuncs``.
-``jaxopt`` uses gradient-based optimization (via ``numpyro_ext`` and ``jaxopt``) and ``nuts`` uses NumPyro's No U-Turn Sampler; both require every model to be JAX-compatible.
+``jaxopt`` uses optimization through ``numpyro_ext`` and ``jaxopt``.
+``nuts`` uses NumPyro's No U-Turn Sampler and ``jaxns`` uses JAXNS nested
+sampling. These three fitters require every model to be JAX-compatible.
 The PyMC3-based ``exoplanet`` fitter is no longer supported.
 
 run_myfuncs
@@ -1388,10 +1390,10 @@ run_myfuncs
 Determines the astrophysical and systematics models used in the Stage 5 fitting.
 With the ``lsq``, ``emcee``, and ``dynesty`` fitters, this can be one or more (separated by commas) of the following:
 [batman_tr, batman_ecl, jaxoplanet, harmonica_tr, catwoman_tr, fleck_tr, starry, poet_tr, poet_ecl, poet_pc, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth, lorentzian, damped_osc, common_mode, GP].
-With the ``jaxopt`` and ``nuts`` fitters, this can be one or more of the following JAX-compatible models:
+With the ``jaxopt``, ``nuts``, and ``jaxns`` fitters, this can be one or more of the following JAX-compatible models:
 [jaxoplanet, starry, harmonica_tr, fleck_tr, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth, lorentzian, damped_osc, common_mode, GP],
 where ``jaxoplanet`` is a transit model and ``starry`` replaces both the transit and eclipse models and offers a more complicated phase variation model than sinusoid_pc that accounts for eclipse mapping signals.
-The ``batman_tr``, ``batman_ecl``, ``catwoman_tr``, ``poet_tr``, ``poet_ecl``, and ``poet_pc`` models cannot be used with ``jaxopt`` or ``nuts``.
+The ``batman_tr``, ``batman_ecl``, ``catwoman_tr``, ``poet_tr``, ``poet_ecl``, and ``poet_pc`` models require ``lsq``, ``emcee``, or ``dynesty``.
 The POET transit and eclipse models assume a symmetric transit shape and, thus, are best-suited for planets with small eccentricities (e < 0.2).  POET has a fast implementation of the 4-parameter limb darkening model that is valid for small planets (Rp/Rs < 0.1).
 
 compute_ltt
@@ -1502,7 +1504,7 @@ Only used for fits with a GP. With ordinary fitters, ``george`` and ``tinygp``
 support ``ExpSquared``, ``Matern32``, ``Exp``, and ``RationalQuadratic``.
 List multiple kernels to sum them with those backends. ``celerite`` supports
 one ``Matern32`` or ``SHO`` kernel. With ``tinygp``, choose a single kernel
-for ``SHO``. The ``jaxopt`` and ``nuts`` fitters require ``tinygp`` with one
+for ``SHO``. The ``jaxopt``, ``nuts``, and ``jaxns`` fitters require ``tinygp`` with one
 ``Matern32`` or ``SHO`` kernel.
 
 GP_package
@@ -1651,6 +1653,26 @@ Float between 0 and 1 (exclusive). The fraction of samples to draw from the post
 
 Use ``run_pfrac = 0.5`` for a balanced approach. Increase to ``0.7-0.9`` if you are primarily interested in posterior parameter estimation. If your goal is Bayesian model comparison, where precise estimation of the evidence (logZ) is important, consider lower values such as ``run_pfrac = 0.1-0.3``.
 
+
+JAXNS Fitting Parameters
+''''''''''''''''''''''''
+Set ``fit_method [jaxns]`` to run JAX-based nested sampling. Install the
+optional JAXNS dependencies from the repository root with
+``python -m pip install -e '.[jaxns]'``. Every fitted EPF parameter needs
+a proper ``U``, ``N``, ``LU``, or ``LN`` prior. JAXNS uses the same physical
+truncations on normal priors as the other JAX fitters.
+
+``jaxns_nlive`` sets the initial number of live points. ``None`` uses the
+JAXNS default of 30 per free parameter. ``jaxns_remaining_evidence`` sets
+the remaining-evidence fraction threshold and defaults to ``0.001``.
+``jaxns_max_samples`` caps the number of nested samples, with ``None`` using
+the JAXNS default. Reaching the cap before convergence stops the fit with an
+error. ``jaxns_seed`` defaults to ``1``.
+
+``jaxns_num_samples`` sets how many equally weighted posterior draws are
+saved for Stage 6 and defaults to ``2000``. The HDF5 sample file also stores
+the log evidence, its uncertainty, posterior effective sample size, and
+number of likelihood evaluations as dataset attributes.
 
 NUTS Fitting Parameters
 '''''''''''''''''''''''
@@ -1904,7 +1926,7 @@ Available fitting parameters are:
 
 
 
-The ``PriorType`` can be U (Uniform), LU (Log Uniform), N (Normal), or LN (Log Normal). If U, then ``PriorPar1`` and ``PriorPar2`` are the lower and upper limits of the prior distribution. If LU, then ``PriorPar1`` and ``PriorPar2`` are the natural logarithms of the lower and upper limits. If N, then ``PriorPar1`` is the mean and ``PriorPar2`` is the standard deviation of the Gaussian prior. If LN, then ``PriorPar1`` and ``PriorPar2`` are the mean and standard deviation of the natural logarithm of the parameter, which must be positive. All fitters accept these four prior types. The ``jaxopt`` and ``nuts`` fitters additionally truncate normal priors to the physical range of some parameters (e.g., ``ecc`` to [0, 1] and ``inc`` to at most 90 degrees).
+The ``PriorType`` can be U (Uniform), LU (Log Uniform), N (Normal), or LN (Log Normal). If U, then ``PriorPar1`` and ``PriorPar2`` are the lower and upper limits of the prior distribution. If LU, then ``PriorPar1`` and ``PriorPar2`` are the natural logarithms of the lower and upper limits. If N, then ``PriorPar1`` is the mean and ``PriorPar2`` is the standard deviation of the Gaussian prior. If LN, then ``PriorPar1`` and ``PriorPar2`` are the mean and standard deviation of the natural logarithm of the parameter, which must be positive. All fitters accept these four prior types. The ``jaxopt``, ``nuts``, and ``jaxns`` fitters additionally truncate normal priors to the physical range of some parameters (e.g., ``ecc`` to [0, 1] and ``inc`` to at most 90 degrees).
 
 Here's an example fit parameter file:
 

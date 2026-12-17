@@ -1,4 +1,5 @@
 import sys
+from copy import deepcopy
 from io import StringIO
 from time import perf_counter
 
@@ -8,10 +9,11 @@ from astropy import table
 
 try:
     import jax
+    import jax.numpy as jnp
     import numpyro
     import numpyro_ext
     from numpyro.infer import MCMC, NUTS
-    from numpyro.infer.util import log_density
+    from numpyro.infer.util import log_density, log_likelihood
 
     from .jax_models.JaxModel import build_scatter_array_jax
 except ModuleNotFoundError:
@@ -55,6 +57,128 @@ def numpyro_lnprob(numpyro_model, lc, freenames, values):
             return -np.inf
     density = float(density)
     return density if np.isfinite(density) else -np.inf
+
+
+def jaxnsfitter(lc, model, meta, log, **kwargs):
+    """Fit a JAX composite model with nested sampling and save its posterior.
+
+    JAXNS samples a unit cube, which is mapped into the same normalized
+    parameter priors used by the NumPyro fitters. Only observation likelihood
+    terms are evaluated inside the nested sampler.
+    """
+    try:
+        from jaxns.core import NestedSampler
+        from jaxns.depth_condition import DepthCondition
+        from jaxns.model import Model
+        from jaxns.priors import Prior
+        from tensorflow_probability.substrates.jax.distributions import Uniform
+    except ImportError as exc:
+        raise ImportError(
+            'The jaxns fitter requires JAXNS 3. Install the optional '
+            "dependencies with `python -m pip install -e '.[jaxns]'`."
+        ) from exc
+
+    freenames = lc.freenames
+    if not len(freenames):
+        raise ValueError('jaxns requires at least one free parameter.')
+    priors = []
+    for name in freenames:
+        parameter = getattr(model.parameters, name)
+        if parameter.prior is None:
+            raise ValueError(f'jaxns requires a proper EPF prior for {name}.')
+        first, second = np.asarray(
+            [parameter.priorpar1, parameter.priorpar2], dtype=float)
+        minimum = first if parameter.prior in ('U', 'LU') else 0
+        if not np.isfinite([first, second]).all() or second <= minimum:
+            raise ValueError(f'Invalid jaxns prior parameters for {name}.')
+        priors.append(model._prior_distribution(parameter, name))
+
+    data = tuple(np.ma.filled(values, np.nan)
+                 for values in (lc.time, lc.flux, lc.unc))
+    numpyro_model = make_numpyro_composite_model(model, *data)
+    cube = Prior(Uniform(jnp.zeros(len(priors)), jnp.ones(len(priors))),
+                 name='unit_cube')
+
+    def transform_prior(unit):
+        # Keep inverse CDFs finite at the endpoints of unbounded priors.
+        eps = jnp.finfo(unit.dtype).eps
+        unit = jnp.clip(unit, eps, 1 - eps)
+        return {name: prior.icdf(value)
+                for name, prior, value in zip(freenames, priors, unit)}
+
+    def nested_model(time, flux, unc):
+        params = transform_prior(cube.realise())
+        terms = log_likelihood(numpyro_model, params, time, flux, unc,
+                               batch_ndims=0)
+        density = sum(jnp.sum(value) for value in terms.values())
+        return jnp.where(jnp.isfinite(density), density, -jnp.inf)
+
+    sampler = NestedSampler(
+        model=Model(prior_model=nested_model),
+        root_allocation_degree=meta.jaxns_nlive,
+        max_samples=meta.jaxns_max_samples,
+        depth_condition=DepthCondition(dlogZ=meta.jaxns_remaining_evidence),
+    )
+    key = jax.random.PRNGKey(meta.jaxns_seed)
+    run_key, posterior_key = jax.random.split(key)
+    log.writelog('Running JAXNS nested sampler...')
+    state = sampler.run(key=run_key, args=data)
+    reason = int(state.termination_reason)
+    if reason:
+        raise RuntimeError(
+            f'JAXNS stopped before reaching the requested evidence threshold '
+            f'(termination code {reason}). '
+            'If the sample limit was reached, increase jaxns_max_samples.')
+
+    results = state.to_result().trim()
+    evidence = float(results.log_Z_mean)
+    evidence_uncertainty = float(results.log_Z_uncert)
+    if not np.isfinite([evidence, evidence_uncertainty]).all():
+        raise RuntimeError('JAXNS did not produce a finite evidence estimate.')
+    posterior = results.resample(meta.jaxns_num_samples, key=posterior_key)
+    draws = jax.vmap(transform_prior)(posterior.X_samples['unit_cube'])
+    samples = np.column_stack([np.asarray(draws[name]) for name in freenames])
+    if not np.isfinite(samples).all():
+        raise RuntimeError('JAXNS returned non-finite posterior samples.')
+
+    lower, fit_params, upper = np.percentile(samples, [16, 50, 84], axis=0)
+    summary = table.Table(
+        [freenames, samples.mean(axis=0), lower - fit_params,
+         upper - fit_params, lower, fit_params, upper],
+        names=('Parameter', 'Mean', '-1sigma', '+1sigma',
+               '16th', '50th', '84th'),
+    )
+    best_model = deepcopy(model)
+    best_model.update(fit_params)
+    best_model.errs = dict(zip(freenames, samples.std(axis=0)))
+    best_model.fitter = 'jaxns'
+    best_model.fit_params = fit_params
+    time, _, unc = data
+    lc.unc_fit = np.asarray(build_scatter_array_jax(
+        unc, time, lc.nints, best_model.fitted_channels,
+        best_model.nchannel_fitted, best_model.multwhite,
+        best_model._prepare_param_dict()))
+    stats = {
+        'log_evidence': evidence,
+        'log_evidence_uncertainty': evidence_uncertainty,
+        'posterior_ess': float(results.ess),
+        'likelihood_evaluations': int(
+            results.total_num_likelihood_evaluations),
+    }
+    save_fit(meta, lc, best_model, 'jaxns', summary, freenames, samples,
+             sample_attrs=stats)
+    log.writelog(f'JAXNS log evidence: {evidence:.6g} +/- '
+                 f'{evidence_uncertainty:.6g}. Posterior ESS: '
+                 f'{stats["posterior_ess"]:.1f}.')
+    best_model.chi2red = computeRedChiSq(lc, log, best_model, meta, freenames)
+
+    if meta.isplots_S5 >= 1:
+        plots.plot_fit(lc, best_model, meta, fitter='jaxns')
+        if best_model.GP:
+            plots.plot_GP_components(lc, best_model, meta, fitter='jaxns')
+    if meta.isplots_S5 >= 5:
+        plots.plot_corner(samples, lc, meta, freenames, fitter='jaxns')
+    return best_model
 
 
 def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',

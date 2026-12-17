@@ -163,6 +163,8 @@ class LightCurve(Model):
             self.fitter_func = jax_fitters.jaxoptfitter
         elif fitter == 'nuts':
             self.fitter_func = jax_fitters.nutsfitter
+        elif fitter == 'jaxns':
+            self.fitter_func = jax_fitters.jaxnsfitter
         else:
             raise ValueError("{} is not a valid fitter.".format(fitter))
 

@@ -163,6 +163,10 @@ dependencies = [
 ]
 
 [tool.unidep.optional_dependencies]
+jaxns = [
+    { pip = "jaxns>=3,<4" }, # Stage 5 JAX nested sampling uses the v3 API
+    { pip = "numpyro>=0.21" }, # Older NumPyro cannot import with current JAX
+]
 jwst = [
     { pip = "jwst==3.0.0" }, # Pinned due to CRDS/stcal compatibility requirements
     { pip = "stcal>=1.19.1" }, # Lower limit implied by jwst 3.0.0

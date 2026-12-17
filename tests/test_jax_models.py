@@ -831,17 +831,25 @@ def test_nonzero_channel_and_explicit_data(name):
     )
 
 
-@pytest.mark.parametrize("fitter", ["jaxopt", "nuts"])
-@pytest.mark.parametrize("gp", [False, True, "SHO"])
+@pytest.mark.parametrize(
+    "fitter,gp",
+    [(fitter, gp) for fitter in ("jaxopt", "nuts")
+     for gp in (False, True, "SHO")]
+    + [("jaxns", "SHO")],
+)
 def test_fitters_save_and_reuse_model(tmp_path, fitter, gp):
     from eureka.lib.logedit import Logedit
     from eureka.S5_lightcurve_fitting import jax_fitters, jax_lightcurve
 
+    if fitter == "jaxns":
+        pytest.importorskip("jaxns.core")
     model, time, flux, unc = composite(gp=gp)
     names = ["c0", "Q"] if gp == "SHO" else ["c0"]
     model.freenames = names
     model.parameters.A = -12.0, "fixed"
     model.parameters.m = -2.0, "fixed"
+    if fitter == "jaxns":
+        model.parameters.Q = 0.5, "free", 0.5, 0.75, "N"
     log = Logedit(str(tmp_path / "fit.log"))
     lc = jax_lightcurve.LightCurve(
         time,
@@ -881,6 +889,11 @@ def test_fitters_save_and_reuse_model(tmp_path, fitter, gp):
         run_nburn=100,
         run_nsteps=100,
         run_nwalkers=4,
+        jaxns_nlive=60,
+        jaxns_max_samples=None,
+        jaxns_num_samples=500,
+        jaxns_remaining_evidence=0.01,
+        jaxns_seed=1,
     )
     function = getattr(jax_fitters, fitter + "fitter")
     result = function(lc, model, meta, log)
@@ -893,6 +906,12 @@ def test_fitters_save_and_reuse_model(tmp_path, fitter, gp):
         log_text = (tmp_path / "fit.log").read_text()
         assert "Leapfrog steps per posterior draw" in log_text
         assert f"nuts_regularize_mass_matrix={not gp}" in log_text
+    if fitter == "jaxns":
+        import xarray as xr
+
+        with xr.open_dataset(tmp_path / "S5_jaxns_samples_ch0.h5") as dataset:
+            assert np.all(dataset["Q"].values > 0)
+        assert "JAXNS log evidence" in (tmp_path / "fit.log").read_text()
     # This failed in the old implementation after optimizer/sampler tracing.
     assert np.all(np.isfinite(result.eval(incl_GP=True)))
     assert result.physeval(interp=True)[0].shape == flux.shape
@@ -1226,6 +1245,7 @@ def test_sho_rejects_invalid_quality():
         ("lsq", "jaxoplanet"),
         ("jaxopt", "jaxoplanet"),
         ("nuts", "jaxoplanet"),
+        ("jaxns", "jaxoplanet"),
         ("lsq", "batman_tr"),
     ],
 )
@@ -1236,8 +1256,12 @@ def test_stage5_fit_channel_dispatch_and_plot(tmp_path, fitter, transit):
     from eureka.S5_lightcurve_fitting import s5_fit
     from eureka.S5_lightcurve_fitting.s5_meta import S5MetaClass
 
+    if fitter == "jaxns":
+        pytest.importorskip("jaxns.core")
     pars = orbit(c0=1.0, c1=0.02)
     pars.c0 = 1.0, "free", 0.9, 1.1, "U"
+    if fitter == "jaxns":
+        pars.c0 = 1.0, "free", 1.0, 0.02, "N"
     time = np.linspace(-0.05, 0.05, 21)
     truth = jm.JaxoplanetModel(**config(pars, time=time)).eval()
     flux = np.ma.asarray(np.asarray(truth) * (1.01 + 0.02 * time))
@@ -1266,6 +1290,9 @@ def test_stage5_fit_channel_dispatch_and_plot(tmp_path, fitter, transit):
         run_nburn=100,
         run_nsteps=100,
         lsq_method="BFGS",
+        jaxns_nlive=64,
+        jaxns_num_samples=600,
+        jaxns_remaining_evidence=0.01,
     )
     meta.set_defaults()
     (tmp_path / "figs").mkdir()
@@ -1295,6 +1322,32 @@ def test_stage5_fit_channel_dispatch_and_plot(tmp_path, fitter, transit):
     result = Table.read(filename)
     np.testing.assert_allclose(result["Mean"][0], 1.01, atol=0.002)
     assert list((tmp_path / "figs").glob("fig5101*"))
+    if fitter == "jaxns":
+        import xarray as xr
+        from scipy.stats import norm
+
+        from eureka.S6_planet_spectra import s6_spectra
+
+        # The transit is fixed, so the model is linear in c0. Its normal
+        # prior is cut off at zero, 50 standard deviations from the mean.
+        sigma = np.sum((np.asarray(truth) / np.asarray(unc)) ** 2) ** -0.5
+        marginalized_sigma = np.hypot(sigma, 0.02)
+        exact_logz = (norm.logpdf(0, scale=unc).sum()
+                      + np.log(np.sqrt(2 * np.pi) * sigma)
+                      + norm.logpdf(1.01, loc=1.0, scale=marginalized_sigma))
+        with xr.open_dataset(tmp_path / "S5_jaxns_samples_ch0.h5") as dataset:
+            logz = dataset.attrs["log_evidence"]
+            logz_unc = dataset.attrs["log_evidence_uncertainty"]
+            assert abs(logz - exact_logz) < max(0.5, 4 * logz_unc)
+
+        s6_meta = SimpleNamespace(inputdir=meta.outputdir, nspecchan=1,
+                                  sharedp=False, y_param="c0",
+                                  y_param_basic="c0")
+        draws, = s6_spectra.load_s5_saves(s6_meta, log, meta.fit_method)
+        s6_spectra.parse_unshared_saves(s6_meta, log, meta.fit_method)
+        assert draws.shape == (meta.jaxns_num_samples,)
+        np.testing.assert_allclose(s6_meta.spectrum_median, np.median(draws))
+        assert np.all(s6_meta.spectrum_err > 0)
 
 
 @pytest.mark.parametrize("nbin_plot", [None, 10])

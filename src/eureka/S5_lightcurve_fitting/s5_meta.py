@@ -2,6 +2,8 @@ import numpy as np
 
 from ..lib.readECF import MetaClass
 
+JAX_FITTERS = ('jaxopt', 'nuts', 'jaxns')
+
 
 class S5MetaClass(MetaClass):
     '''A class to hold Eureka! S5 metadata.
@@ -184,6 +186,28 @@ class S5MetaClass(MetaClass):
                 raise ValueError(
                     'run_pfrac must be between 0 and 1, exclusive.')
 
+        if 'jaxns' in self.fit_method:
+            self.jaxns_nlive = getattr(self, 'jaxns_nlive', None)
+            self.jaxns_max_samples = getattr(self, 'jaxns_max_samples', None)
+            self.jaxns_num_samples = getattr(self, 'jaxns_num_samples', 2000)
+            self.jaxns_seed = getattr(self, 'jaxns_seed', 1)
+            self.jaxns_remaining_evidence = getattr(
+                self, 'jaxns_remaining_evidence', 1e-3)
+            for setting in ('jaxns_nlive', 'jaxns_max_samples',
+                            'jaxns_num_samples'):
+                value = getattr(self, setting)
+                if value is None and setting != 'jaxns_num_samples':
+                    continue
+                if type(value) is not int or value <= 0:
+                    raise ValueError(f'{setting} must be a positive integer.')
+            if (type(self.jaxns_seed) is not int or
+                    not 0 <= self.jaxns_seed < 2**32):
+                raise ValueError('jaxns_seed must be an unsigned 32-bit '
+                                 'integer.')
+            if not 0 < self.jaxns_remaining_evidence < 1:
+                raise ValueError('jaxns_remaining_evidence must be between '
+                                 'zero and one, exclusive.')
+
         # numpyro NUTS sampler settings
         self.jaxopt_first = getattr(self, 'jaxopt_first', False)
         self.chains = getattr(self, 'chains', 3)
@@ -212,9 +236,8 @@ class S5MetaClass(MetaClass):
         # GP inputs
         self.kernel_inputs = getattr(self, 'kernel_inputs', ['time'])
         self.kernel_class = getattr(self, 'kernel_class', ['Matern32'])
-        default_gp = ('tinygp' if any(f in self.fit_method
-                                      for f in ('jaxopt', 'nuts'))
-                      else 'celerite')
+        use_jax = any(f in self.fit_method for f in JAX_FITTERS)
+        default_gp = 'tinygp' if use_jax else 'celerite'
         self.GP_package = getattr(self, 'GP_package', default_gp)
         self.useHODLR = getattr(self, 'useHODLR', False)
 

@@ -810,70 +810,38 @@ class JaxModel(Model):
         """
         if param.ptype in ['fixed', 'independent']:
             return param.value
-        elif param.prior is None:
-            return numpyro.sample(parname, ImproperUniform(
-                constraints.real, (), ()))
-        elif param.prior == 'U':
-            return numpyro.sample(
-                parname, Uniform(param.priorpar1, param.priorpar2),
-            )
-        elif param.prior == 'N':
+        prior = self._prior_distribution(param, parname)
+        return numpyro.sample(parname, prior)
+
+    def _prior_distribution(self, param, parname):
+        """Return the NumPyro distribution for a free EPF parameter."""
+        if param.prior is None:
+            return ImproperUniform(constraints.real, (), ())
+        if param.prior == 'U':
+            return Uniform(param.priorpar1, param.priorpar2)
+        if param.prior == 'N':
+            loc, scale = param.priorpar1, param.priorpar2
             if any(sub in parname for sub in ['ecosw', 'esinw']):
-                # ecosw and esinw are defined on [-1,1]
-                return numpyro.sample(
-                    parname,
-                    TruncatedNormal(
-                        param.priorpar1, param.priorpar2,
-                        low=-1., high=1.,
-                    ),
-                )
-            elif ('ecc' in parname or
-                  (any(sub in parname for sub in ['u1', 'u2']) and
-                   self.parameters.limb_dark.value == 'kipping2013')):
-                # Kipping2013 parameters are only on [0,1]
-                # Eccentricity is only [0,1]
-                return numpyro.sample(
-                    parname,
-                    TruncatedNormal(
-                        param.priorpar1, param.priorpar2, low=0., high=1.
-                    ),
-                )
-            elif any(sub in parname for sub in ['per', 'scatter_mult',
-                                                'scatter_ppm', 'c0',
-                                                'r1', 'r3']):
-                # These parameters are only on [0, inf)
-                return numpyro.sample(
-                    parname,
-                    TruncatedNormal(
-                        param.priorpar1, param.priorpar2, low=0.,
-                    ),
-                )
-            elif 'inc' in parname:
-                # An inclination > 90 is not meaningful
-                return numpyro.sample(
-                    parname,
-                    TruncatedNormal(
-                        param.priorpar1, param.priorpar2, high=90.,
-                    ),
-                )
-            else:
-                return numpyro.sample(
-                    parname, Normal(param.priorpar1, param.priorpar2),
-                )
-        elif param.prior == 'LU':
-            return numpyro.sample(
-                parname, LogUniform(jnp.exp(param.priorpar1),
-                                    jnp.exp(param.priorpar2)),
-            )
-        elif param.prior == 'LN':
-            return numpyro.sample(
-                parname, LogNormal(param.priorpar1, param.priorpar2),
-            )
-        else:
-            raise ValueError(
-                f"Unsupported prior '{param.prior}' for '{parname}'. "
-                f"Expected one of ['U', 'N', 'LU', 'LN'].",
-            )
+                return TruncatedNormal(loc, scale, low=-1., high=1.)
+            if ('ecc' in parname or
+                    (any(sub in parname for sub in ['u1', 'u2']) and
+                     self.parameters.limb_dark.value == 'kipping2013')):
+                return TruncatedNormal(loc, scale, low=0., high=1.)
+            if any(sub in parname for sub in ['per', 'scatter_mult',
+                                             'scatter_ppm', 'c0', 'r1', 'r3']):
+                return TruncatedNormal(loc, scale, low=0.)
+            if 'inc' in parname:
+                return TruncatedNormal(loc, scale, high=90.)
+            return Normal(loc, scale)
+        if param.prior == 'LU':
+            return LogUniform(jnp.exp(param.priorpar1),
+                              jnp.exp(param.priorpar2))
+        if param.prior == 'LN':
+            return LogNormal(param.priorpar1, param.priorpar2)
+        raise ValueError(
+            f"Unsupported prior '{param.prior}' for '{parname}'. "
+            "Expected one of ['U', 'N', 'LU', 'LN']."
+        )
 
 
 class CompositeJaxModel(JaxModel, CompositeModel):

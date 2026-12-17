@@ -15,7 +15,7 @@ from . import jax_lightcurve
 from . import jax_models as jm
 from . import models as m
 from .jax_models.JaxModel import valid_systematics_covariates
-from .s5_meta import S5MetaClass
+from .s5_meta import JAX_FITTERS, S5MetaClass
 
 
 def fitlc(eventlabel, ecf_path=None, s4_meta=None, input_meta=None):
@@ -70,8 +70,7 @@ def fitlc(eventlabel, ecf_path=None, s4_meta=None, input_meta=None):
     meta = me.filter_allapers_inputdir(meta)
 
     # Check to make sure that jm is accessible if using jm models/fitters
-    if jm is None and ('jaxopt' in meta.fit_method or
-                       'nuts' in meta.fit_method):
+    if jm is None and any(f in meta.fit_method for f in JAX_FITTERS):
         raise AssertionError(f"meta.fit_method is set to {meta.fit_method}, "
                              "but could not import jax-related packages. "
                              "Ensure that you installed the jax-related "
@@ -546,14 +545,15 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
         log.writelog("=========================")
         return meta, params
 
-    if 'jaxopt' in meta.fit_method or 'nuts' in meta.fit_method:
+    if any(f in meta.fit_method for f in JAX_FITTERS):
         incompatible = set(meta.run_myfuncs) & {
             'batman_tr', 'batman_ecl', 'catwoman_tr', 'poet_tr',
             'poet_ecl', 'poet_pc'}
         if incompatible:
             raise ValueError(
-                f'JAX fitters cannot differentiate {sorted(incompatible)}. '
-                'Use jaxoplanet/starry or a derivative-free fitter for '
+                f'JAX fitters require JAX-compatible models, but found '
+                f'{sorted(incompatible)}. '
+                'Use jaxoplanet/starry or a NumPy-compatible fitter for '
                 'these components.')
         LightCurve = jax_lightcurve.LightCurve
         AstroModel = jm.AstroModel
@@ -1127,6 +1127,12 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
         lc_model.fit(model, meta, log, fitter='nuts')
         log.writelog("Completed NUTS fit.")
         log.writelog("-------------------------")
+    if 'jaxns' in meta.fit_method:
+        log.writelog("Starting JAXNS fit.")
+        model.fitter = 'jaxns'
+        lc_model.fit(model, meta, log, fitter='jaxns')
+        log.writelog("Completed JAXNS fit.")
+        log.writelog("-------------------------")
     if 'jaxopt' in meta.fit_method:
         log.writelog("Starting jaxopt fit.")
         model.fitter = 'jaxopt'
@@ -1152,8 +1158,8 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
                 best_model = model
             elif model.fitter == 'lsq' and best_model is None:
                 best_model = model
-            # Gradient based models: nuts > jaxopt
-            elif model.fitter == 'nuts':
+            # Prefer JAX posterior draws over a JAX point estimate.
+            elif model.fitter in ('nuts', 'jaxns'):
                 best_model = model
             elif model.fitter == 'jaxopt' and best_model is None:
                 best_model = model
