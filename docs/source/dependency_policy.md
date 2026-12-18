@@ -14,6 +14,7 @@ Eureka! currently defines optional dependency groups including:
 
 - `jwst`
 - `hst`
+- `jaxns`
 - `docs`
 - `test`
 - `jupyter`
@@ -133,10 +134,12 @@ It also requires NumPyro 0.21 or later for compatibility with newer JAX
 releases. The latest-dependency pytest job installs this extra. The
 oldest-practical job uses JAX 0.5 for the other fitters.
 
-The generated environment targets `linux-64` and `osx-arm64`. The standard
-install requires JAX 0.5 or newer, and upstream stopped publishing Intel
-macOS wheels starting with that release. The supported macOS install uses
-a native Apple Silicon Python.
+The generated environment targets `linux-64` and `osx-arm64`. For
+`osx-64`, `environment-osx-64.yml` provides a Python 3.12 bootstrap
+environment with conda-forge builds of JAX, jaxlib, and celerite2.
+Upstream JAX stopped publishing Intel macOS wheels with version 0.5.
+The Intel CI job installs the JWST, HST, test, and JAXNS extras and
+exercises the Stage 5 fitter dispatch tests on an Intel macOS runner.
 
 ## CI expectations
 

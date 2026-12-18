@@ -14,16 +14,15 @@ There are two supported installation routes:
 - Install directly from GitHub with ``pip``.
 - Create the repository-managed conda environment from the generated
   ``environment.yml`` file, then install ``Eureka!`` into that environment.
+  Intel Macs use the ``environment-osx-64.yml`` bootstrap environment.
 
 The examples below use the ``v1.5`` tag. If you prefer a different branch or
 tag, substitute that ref in the Git URL shown below.
 
-Versions that include JAX-based Stage 5 fitting require native Apple Silicon
-Python on macOS. The required JAX versions have no Intel macOS wheels, so
-native Intel macOS and Intel Python under Rosetta are outside the supported
-installation paths for these versions. On an Intel Mac, use a pre-JAX
-release such as ``v1.4`` or run the JAX-enabled version on a supported Linux
-system. See the
+On an Intel Mac, use the :ref:`Intel macOS installation <intel-macos-install>`
+below for versions that include JAX-based Stage 5 fitting. Conda-forge
+provides Intel builds of JAX and jaxlib, which are required because JAX
+stopped publishing Intel macOS wheels starting with version 0.5. See the
 `JAX 0.5.0 release notes <https://docs.jax.dev/en/latest/changelog.html#jax-0-5-0-jan-17-2025>`_.
 
 If you are using a macOS device with an Apple Silicon processor (for example,
@@ -80,6 +79,8 @@ Optional dependency groups
 
 - ``jwst`` installs the packages needed to run Stages 1 and 2 on JWST data.
 - ``hst`` installs the packages needed to run Stage 3 on HST/WFC3 data.
+- ``jaxns`` installs the dependencies needed for JAX-based nested sampling
+  in Stage 5.
 - ``docs`` installs the dependencies needed to build the documentation.
 - ``test`` installs the local test tooling.
 - ``jupyter`` installs Jupyter and notebook-related tooling.
@@ -116,6 +117,30 @@ repository-managed environment. To install this way:
 	conda activate eureka
 	python -m pip install --no-deps .
 
+.. _intel-macos-install:
+
+Installing on Intel macOS
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+For Intel Macs (``osx-64``), create the Python 3.12 bootstrap environment
+from ``environment-osx-64.yml``, which includes the conda-forge builds of
+JAX, jaxlib, and celerite2. Install the Xcode Command Line Tools
+(``xcode-select --install``) if they are missing. With the desired version
+of the Eureka! repository cloned, run:
+
+.. code-block:: bash
+
+	conda env create --file environment-osx-64.yml
+	conda activate eureka
+	CFLAGS="${CFLAGS:-} -fgnu89-inline" python -m pip install --no-build-isolation \
+	    --no-deps --no-cache-dir --no-binary=batman-package,catwoman \
+	    batman-package "catwoman>=1.1.0"
+	python -m pip install ".[jwst,hst,jaxns]"
+
+The Batman and Catwoman extensions are compiled against NumPy in the
+active environment to ensure compatibility with NumPy 2. The extra
+compiler flag allows their C inline functions to link on Intel macOS.
+Adjust the optional extras in the final command as needed.
 
 Upgrading your Eureka! installation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -128,6 +153,9 @@ support for upgrades performed that way. Remove the old environment and create a
 
 	conda env remove --name eureka
 	conda env create --file environment.yml
+
+On Intel macOS, recreate the environment by following the Intel installation
+steps above.
 
 Additional ExoTiC-LD Downloads
 ------------------------------

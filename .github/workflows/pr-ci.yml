@@ -153,6 +153,38 @@ jobs:
             echo "::endgroup::"
           done
 
+  env_validate_macos_intel:
+    name: Validate env on macos-15-intel / Python 3.12
+    runs-on: macos-15-intel
+    steps:
+      - name: Check out exact PR head commit
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: Create Intel environment with micromamba
+        uses: mamba-org/setup-micromamba@v3
+        with:
+          environment-file: environment-osx-64.yml
+          environment-name: eureka-ci
+
+      - name: Install Eureka! and test dependencies
+        shell: micromamba-shell {0}
+        run: |
+          CFLAGS="${CFLAGS:-} -fgnu89-inline" python -m pip install --no-build-isolation \
+            --no-deps --no-cache-dir --no-binary=batman-package,catwoman \
+            batman-package "catwoman>=1.1.0"
+          python -m pip install -e ".[jwst,hst,test,jaxns]"
+          python -m pip check
+
+      - name: Smoke test the Intel Stage 5 fitters
+        shell: micromamba-shell {0}
+        run: |
+          python -c "import eureka, jax, jaxns; print(eureka.__file__, jax.devices())"
+          python -m pytest tests/test_jax_models.py::test_stage5_fit_channel_dispatch_and_plot
+
   env_sync:
     name: Sync environment.yml
     needs: [env_prepare, env_validate, env_validate_macos]
