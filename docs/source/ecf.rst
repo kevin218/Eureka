@@ -96,9 +96,23 @@ Optional, defaults to ``False`` for every step. If ``True``, the output of the
 named ``jwst`` pipeline step is saved as an intermediate FITS file in the Stage
 1 output directory, with the step name as the file suffix (e.g.,
 ``save_dq_init`` saves ``*_dq_init.fits``). Steps that are skipped are not
-saved. See the `calwebb_detector1 docs <https://jwst-pipeline.readthedocs.io/en/latest/jwst/pipeline/calwebb_detector1.html>`__
-for the list of steps run for each instrument/mode. Note that these files can
-be large, especially for group-level products.
+saved. The available options are:
+
+.. code-block:: python
+
+    # All instruments
+    SAVE_STEPS_COMMON = ['group_scale', 'dq_init', 'saturation', 'ipc',
+                         'refpix', 'linearity', 'dark_current',
+                         'charge_migration', 'jump', 'clean_flicker_noise',
+                         'gain_scale']
+    # NIRCam, NIRISS, and NIRSpec only
+    SAVE_STEPS_NIR = ['superbias', 'persistence']
+    # MIRI only
+    SAVE_STEPS_MIRI = ['emicorr', 'reset', 'lastframe', 'rscd']
+
+See the `calwebb_detector1 docs <https://jwst-pipeline.readthedocs.io/en/latest/jwst/pipeline/calwebb_detector1.html>`__
+for more details on each step. Note that these files can be large, especially
+for group-level products.
 
 save_calibrated_ramp
 ''''''''''''''''''''
