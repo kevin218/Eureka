@@ -1051,7 +1051,7 @@ List of pixel columns that should not be used when constructing a light curve.  
 
 recordDrift
 '''''''''''
-If True, compute drift/jitter in 1D spectra (always recorded if correctDrift is True)
+If True, compute drift/jitter in 1D spectra (always recorded if correctDrift is True). Defaults to False. Figures 4103 and 4104 (``isplots_S4`` >= 1) and Figures 4301 and 4302 (``isplots_S4`` >= 5) are only made if this or correctDrift is True.
 
 
 correctDrift
@@ -1196,7 +1196,7 @@ Sets how many plots should be saved when running Stage 4. A full description of 
 
 nplots
 ''''''
-Sets how many integrations will be used for per-integration figures (Figs 4301 and 4302). Useful for in-depth diagnoses of a few integrations without making thousands of figures. If set to None, a plot will be made for every integration.
+Sets how many integrations will be used for per-integration figures (Figs 4301 and 4302, which are only made if ``isplots_S4`` >= 5 and ``recordDrift`` or ``correctDrift`` is True). Useful for in-depth diagnoses of a few integrations without making thousands of figures. If set to None, a plot will be made for every integration.
 
 vmin
 ''''
