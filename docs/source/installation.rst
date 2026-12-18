@@ -14,7 +14,7 @@ There are two supported installation routes:
 - Install directly from GitHub with ``pip``.
 - Create the repository-managed conda environment from the generated
   ``environment.yml`` file, then install ``Eureka!`` into that environment.
-  Intel Macs use the ``environment-osx-64.yml`` bootstrap environment.
+  Intel Macs use the same generated file with an installation helper.
 
 The examples below use the ``v1.5`` tag. If you prefer a different branch or
 tag, substitute that ref in the Git URL shown below.
@@ -103,8 +103,8 @@ The repository also includes an ``environment.yml`` file for users who want the
 repository-managed conda environment. This file is generated from
 ``pyproject.toml`` and should not be edited manually. It currently constrains
 the repository-managed conda environment to Python 3.11-3.14 on
-``linux-64`` and native Apple Silicon (``osx-arm64``) for versions that
-include JAX support.
+``linux-64`` and native Apple Silicon (``osx-arm64``). Python 3.12 is
+tested on Intel macOS (``osx-64``) using the installation helper below.
 
 This route is especially useful for contributors and for users who want the
 repository-managed environment. To install this way:
@@ -122,25 +122,21 @@ repository-managed environment. To install this way:
 Installing on Intel macOS
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-For Intel Macs (``osx-64``), create the Python 3.12 bootstrap environment
-from ``environment-osx-64.yml``, which includes the conda-forge builds of
-JAX, jaxlib, and celerite2. Install the Xcode Command Line Tools
+For Intel Macs (``osx-64``), the installation helper creates a Python 3.12
+environment using the same generated ``environment.yml``. It installs
+celerite2 from conda-forge, which provides Intel builds, and builds Batman
+and Catwoman against the environment's NumPy 2 with the compiler flag needed
+to link their C inline functions before installing the remaining pip
+dependencies. Install the Xcode Command Line Tools
 (``xcode-select --install``) if they are missing. With the desired version
 of the Eureka! repository cloned, run:
 
 .. code-block:: bash
 
-	conda env create --file environment-osx-64.yml
+	conda activate base
+	python ci/install_osx64.py
 	conda activate eureka
-	CFLAGS="${CFLAGS:-} -fgnu89-inline" python -m pip install --no-build-isolation \
-	    --no-deps --no-cache-dir --no-binary=batman-package,catwoman \
-	    batman-package "catwoman>=1.1.0"
-	python -m pip install ".[jwst,hst,jaxns]"
-
-The Batman and Catwoman extensions are compiled against NumPy in the
-active environment to ensure compatibility with NumPy 2. The extra
-compiler flag allows their C inline functions to link on Intel macOS.
-Adjust the optional extras in the final command as needed.
+	python -m pip install --no-deps .
 
 Upgrading your Eureka! installation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

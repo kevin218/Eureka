@@ -18,6 +18,8 @@ dependencies:
   - ipympl >=0.9.3
   - ipython >=7.0.0
   - isort
+  - jax >=0.5
+  - jaxlib =*=cpu*
   - jupyter >=1.0.0
   - libblas =*=*openblas*
   - liblapack =*=*openblas*
@@ -25,7 +27,7 @@ dependencies:
   - lmfit
   - matplotlib >=3.6
   - nbsphinx >=0.8.9
-  - numpy >=1.25
+  - numpy >=2
   - numpydoc >=1.5
   - pandas
   - photutils <3.1
@@ -41,12 +43,14 @@ dependencies:
   - requests
   - ruff
   - scipy >=1.12.0
+  - setuptools
   - shapely
   - sphinx >=6.0
   - sphinx-automodapi >=0.13.0
   - tqdm
   - twine
   - unidep >=3.2.0
+  - wheel
   - pip:
     - arviz >=0.21,<1
     - astraeus-io
@@ -58,7 +62,6 @@ dependencies:
     - fleck @ git+https://github.com/taylorbell57/fleck.git@numpy_v2
     - george
     - image_registration >=0.2.10
-    - jax[cpu] >=0.5
     - jaxns >=3,<4
     - jaxoplanet >=0.1.0
     - jaxopt >=0.8
@@ -78,4 +81,5 @@ dependencies:
     - tinygp
 platforms:
   - linux-64
+  - osx-64
   - osx-arm64

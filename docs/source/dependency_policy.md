@@ -134,12 +134,14 @@ It also requires NumPyro 0.21 or later for compatibility with newer JAX
 releases. The latest-dependency pytest job installs this extra. The
 oldest-practical job uses JAX 0.5 for the other fitters.
 
-The generated environment targets `linux-64` and `osx-arm64`. For
-`osx-64`, `environment-osx-64.yml` provides a Python 3.12 bootstrap
-environment with conda-forge builds of JAX, jaxlib, and celerite2.
-Upstream JAX stopped publishing Intel macOS wheels with version 0.5.
-The Intel CI job installs the JWST, HST, test, and JAXNS extras and
-exercises the Stage 5 fitter dispatch tests on an Intel macOS runner.
+The generated environment targets `linux-64`, `osx-arm64`, and `osx-64`,
+and installs JAX and CPU jaxlib from conda-forge. Upstream JAX stopped
+publishing Intel macOS wheels with version 0.5. The Intel installation
+helper uses the generated environment, installing celerite2 from
+conda-forge and building Batman and Catwoman against the environment's
+NumPy before installing the remaining pip dependencies. The Intel CI
+job validates this full environment with Python 3.12 and exercises the
+Stage 5 fitter dispatch tests.
 
 ## CI expectations
 
