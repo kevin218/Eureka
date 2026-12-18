@@ -95,9 +95,9 @@ def lc_nodriftcorr(meta, wave_1d, optspec, optmask=None, scandir=None,
         im1 = ax1.pcolormesh(wave_1d, np.arange(meta.n_int)+0.5,
                              normspec, vmin=meta.vmin, vmax=meta.vmax,
                              cmap=cmap)
-        im2 = ax2.imshow(normspec, origin='lower', aspect='auto',
-                         extent=[pmin, pmax, 0, meta.n_int], vmin=meta.vmin,
-                         vmax=meta.vmax, cmap=cmap)
+        im2 = ax2.pcolormesh(optspec.x.values, np.arange(meta.n_int)+0.5,
+                             normspec, vmin=meta.vmin, vmax=meta.vmax,
+                             cmap=cmap)
         ax1.set_xlim(wmin, wmax)
         ax2.set_xlim(pmin, pmax)
         ax1.set_ylim(0, meta.n_int)
@@ -110,9 +110,9 @@ def lc_nodriftcorr(meta, wave_1d, optspec, optmask=None, scandir=None,
         im1 = ax1.pcolormesh(np.arange(meta.n_int), wave_1d,
                              normspec.swapaxes(0, 1), vmin=meta.vmin,
                              vmax=meta.vmax, cmap=cmap)
-        im2 = ax2.imshow(normspec.swapaxes(0, 1), origin='lower',
-                         aspect='auto', extent=[0, meta.n_int, pmin, pmax],
-                         vmin=meta.vmin, vmax=meta.vmax, cmap=cmap)
+        im2 = ax2.pcolormesh(np.arange(meta.n_int), optspec.x.values,
+                             normspec.swapaxes(0, 1), vmin=meta.vmin,
+                             vmax=meta.vmax, cmap=cmap)
         ax1.set_ylim(wmin, wmax)
         ax2.set_ylim(pmin, pmax)
         ax1.set_xlim(0, meta.n_int)
@@ -711,13 +711,16 @@ def median_frame(data, meta, m, medflux, order=None):
 
     # Plot spectral traces over median frame
     if meta.inst == "niriss":  # nominal trace for NIRISS/SOSS
-        for order in meta.orders:
-            trace = data["trace"].sel(order=order)
-            plt.plot(data.flux.x.values, trace,
-                     c="white", lw=2)
-            plt.plot(data.flux.x.values, trace,
-                     "--k", lw=1, label=f"Trace Order {order}")
-        plt.legend()
+        fmt = ["--", ":", "-."]
+        for trace_order in meta.orders:
+            x = data.flux.x.values
+            trace = data.trace.sel(order=trace_order).values
+            wave = data.wave_1d.sel(order=trace_order).values
+            # Only plot the trace where the wavelength is finite.
+            trace_plot = np.where(np.isfinite(wave), trace, np.nan)
+            plt.plot(x, trace_plot, c="white", lw=2)
+            plt.plot(x, trace_plot, fmt[trace_order-1], color='k', lw=1,
+                     label=f"Trace Order {trace_order}")
     else:  # NIRSpec, NIRCam, MIRI
         # identify empirical smoothed center-of-mass trace
         smooth_coms, new_center = find_column_median_shifts(data.medflux, meta,
@@ -727,7 +730,9 @@ def median_frame(data, meta, m, medflux, order=None):
         plt.plot(data.x.values, smooth_coms+meta.ywindow[0], c="white", lw=2)
         plt.plot(data.x.values, smooth_coms+meta.ywindow[0], "--k", lw=1,
                  label="Spectral Trace")
-        plt.legend()
+    plt.legend()
+    plt.xlim(xmin, xmax)
+    plt.ylim(ymin, ymax)
 
     plt.ylabel('Detector Pixel Position')
     plt.xlabel('Detector Pixel Position')
@@ -931,7 +936,8 @@ def phot_centroid_fgc(img, mask, x, y, sx, sy, i, m, meta):
     plt.suptitle('Centroid gaussian fit')
 
     # Image of source
-    ax[1, 0].imshow(img, origin='lower', aspect='auto')
+    ax[1, 0].imshow(img, origin='lower', aspect='auto',
+                    interpolation='nearest')
 
     # X gaussian plot
     norm_x_factor = np.ma.sum(np.ma.sum(img, axis=0))

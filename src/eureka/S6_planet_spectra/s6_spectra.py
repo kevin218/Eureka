@@ -2,8 +2,10 @@
 import os
 import re
 import time as time_pkg
+from contextlib import nullcontext
 from copy import copy, deepcopy
 from glob import glob
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -16,7 +18,7 @@ try:
     from harmonica import HarmonicaTransit
 except ModuleNotFoundError:
     # Harmonica hasn't been installed
-    pass
+    HarmonicaTransit = None
 
 from ..lib import astropytable, logedit, util
 from ..lib import manageevent as me
@@ -47,7 +49,7 @@ def plot_spectra(eventlabel, ecf_path=None, s5_meta=None, input_meta=None):
     -------
     meta : eureka.lib.readECF.MetaClass
         The metadata object with attributes added by S6.
-    lc : Astreaus object
+    lc : Astraeus object
         Data object of time-like arrays (light curve).
     '''
     s5_meta = deepcopy(s5_meta)
@@ -412,27 +414,65 @@ def plot_spectra(eventlabel, ecf_path=None, s5_meta=None, input_meta=None):
     return meta, lc
 
 
-def parse_s5_saves(meta, log, fit_methods, channel_key='shared'):
-    """Load in an S5 save file.
+def _get_s5_fitter(meta, fit_methods):
+    """Choose the fitter name used in Stage 5 output filenames.
 
     Parameters
     ----------
     meta : eureka.lib.readECF.MetaClass
-        The current meta data object.
-    log : logedit.Logedit
-        The open log in which notes from this step can be added.
-    fit_methods : list
-        The fitting methods used in S5.
-    channel_key : str; optional
-        A string describing the current channel (e.g. ch0),
-        by default 'shared'.
+        Fit metadata. ``run_dynamic`` selects the dynamic dynesty filename
+        when dynesty was used.
+    fit_methods : sequence of str
+        Stage 5 fitters that were run. The priority is dynesty, emcee, lsq,
+        nuts, then exoplanet.
 
     Returns
     -------
-    medians
-        The best-fit values from S5.
-    errs
-        The uncertainties from a sampling algorithm like dynesty or emcee.
+    str
+        Saved-file fitter name, including ``dynamicdynesty`` when applicable.
+
+    Raises
+    ------
+    ValueError
+        The sequence has no supported fitter.
+    """
+    # Preserve Stage 6's fitter preference when Stage 5 saved multiple fits.
+    if 'dynesty' in fit_methods:
+        return 'dynamicdynesty' if meta.run_dynamic else 'dynesty'
+    for fitter in ('emcee', 'lsq', 'nuts', 'exoplanet'):
+        if fitter in fit_methods:
+            return fitter
+    raise ValueError(f'No recognized fitter in fit_methods = {fit_methods}')
+
+
+def parse_s5_saves(meta, log, fit_methods, channel_key='shared'):
+    """Read parameter estimates and errors from a Stage 5 fit summary CSV.
+
+    Parameters
+    ----------
+    meta : eureka.lib.readECF.MetaClass
+        Stage 6 metadata with the input directory, requested parameter, and
+        number of spectral channels.
+    log : eureka.lib.logedit.Logedit
+        Open log for reporting missing parameters.
+    fit_methods : sequence of str
+        Stage 5 fitters that produced the available summaries.
+    channel_key : str, optional
+        Saved file suffix such as ``'ch0'`` or ``'shared'``.
+
+    Returns
+    -------
+    meta : eureka.lib.readECF.MetaClass
+        The same metadata object. When the parameter is found, sets
+        ``spectrum_median`` to its estimates and ``spectrum_err`` to a
+        two-row array of lower and upper errors. Point fits have NaN errors.
+
+    Raises
+    ------
+    FileNotFoundError
+        The expected summary file is missing.
+    ValueError
+        None of the supplied fitters has a supported save format.
     """
     if (meta.y_param_basic[:2] == 'rp' and
             meta.y_param_basic[-2:] == '^2'):
@@ -442,22 +482,7 @@ def parse_s5_saves(meta, log, fit_methods, channel_key='shared'):
     else:
         y_param = meta.y_param
 
-    if 'dynesty' in fit_methods:
-        if meta.run_dynamic:
-            fitter = 'dynamicdynesty'
-        else:
-            fitter = 'dynesty'
-    elif 'emcee' in fit_methods:
-        fitter = 'emcee'
-    elif 'lsq' in fit_methods:
-        fitter = 'lsq'
-    elif 'nuts' in fit_methods:
-        fitter = 'nuts'
-    elif 'exoplanet' in fit_methods:
-        fitter = 'exoplanet'
-    else:
-        raise ValueError('No recognized fitters in fit_methods = '
-                         f'{fit_methods}')
+    fitter = _get_s5_fitter(meta, fit_methods)
 
     lowers = []
     uppers = []
@@ -640,7 +665,7 @@ def convert_s5_LC(meta, log):
     -------
     meta : eureka.lib.readECF.MetaClass
         The updated meta data object.
-    lc : Astreaus object
+    lc : Astraeus object
         Data object of time-like arrays (light curve).
     '''
     # Directory structure should not use expanded HW values
@@ -713,43 +738,36 @@ def convert_s5_LC(meta, log):
 
 
 def load_s5_saves(meta, log, fit_methods, n_samples=1):
-    """
-    Return samples from Stage 5 uncertainty fits.
+    """Load saved draws or point estimates for one fitted parameter.
 
     Parameters
     ----------
     meta : eureka.lib.readECF.MetaClass
-        The current meta data object.
-    log : logedit.Logedit
-        The open log in which notes from this step can be added.
-    fit_methods : string
-        The type of uncertainty fitting method used in Stage 5.
-    n_samples : int; optional
-        The number of samples used when parameter is not found.
-        Default is 1.
+        Stage 6 metadata with the saved outputs' directory, parameter name,
+        and channel layout. This function sets ``meta.fitter``.
+    log : eureka.lib.logedit.Logedit
+        Open log used when reading point-fit summaries.
+    fit_methods : sequence of str
+        Stage 5 fitters that were run.
+    n_samples : int, optional
+        Initial length of the zero-filled array for a missing sampled
+        parameter. If the first file contains the parameter, its draw count
+        is used for missing values in subsequent files.
 
     Returns
     -------
-    samples : list
-        A list of sample arrays, one for each channel.
+    samples : list of numpy.ndarray or numpy.ndarray
+        For a sampling fitter, a list of arrays in file order with one
+        entry per unshared channel or one entry for a shared fit. For a
+        point fitter, an array of estimates, with a zero-filled column when
+        the parameter is absent from every channel.
+
+    Raises
+    ------
+    ValueError
+        None of the supplied fitters has a supported save format.
     """
-    if 'dynesty' in fit_methods:
-        if meta.run_dynamic:
-            fitter = 'dynamicdynesty'
-        else:
-            fitter = 'dynesty'
-    elif 'emcee' in fit_methods:
-        fitter = 'emcee'
-    elif 'lsq' in fit_methods:
-        fitter = 'lsq'
-    # Gradient based models: nuts > exoplanet
-    elif 'nuts' in fit_methods:
-        fitter = 'nuts'
-    elif 'exoplanet' in fit_methods:
-        fitter = 'exoplanet'
-    else:
-        raise ValueError('No recognized fitters in fit_methods = '
-                         f'{fit_methods}')
+    fitter = _get_s5_fitter(meta, fit_methods)
     meta.fitter = fitter
 
     if fitter in ['dynamicdynesty', 'dynesty', 'emcee', 'nuts']:
@@ -770,11 +788,10 @@ def load_s5_saves(meta, log, fit_methods, n_samples=1):
 
             # Load HDF5 files
             full_fname = meta.inputdir+fname+'.h5'
-            ds = xrio.readXR(full_fname, verbose=False)
-            if ds is None:
-                sample = np.zeros(n_samples)
-            else:
-                if meta.y_param in list(ds._variables):
+            dataset = xrio.readXR(full_fname, verbose=False)
+            # readXR returns None when a channel's file cannot be read.
+            with (nullcontext() if dataset is None else dataset) as ds:
+                if ds is not None and meta.y_param in ds.variables:
                     sample = ds[meta.y_param].values
                     if ch == 0:
                         n_samples = len(sample)
@@ -794,64 +811,163 @@ def load_s5_saves(meta, log, fit_methods, n_samples=1):
     return samples
 
 
-def compute_strings(meta, log, fit_methods, limb):
-    """
-    Compute transit depth at morning/evening limb.
+def _iter_harmonica_parameters(meta):
+    """Iterate over the Stage 5 parameters available for Harmonica spectra.
 
     Parameters
     ----------
     meta : eureka.lib.readECF.MetaClass
-        The current meta data object.
-    log : logedit.Logedit
-        The open log in which notes from this step can be added.
-    fit_methods : string
-        The type of uncertainty fitting method used in Stage 5.
-    limb : string
-        Can be either 'morning' or 'evening'
+        Stage 6 metadata with the input directory, selected fitter, number
+        of spectral channels, and shared-fit flag.
+
+    Yields
+    ------
+    channel : int
+        Zero-based spectral channel index. Missing files are skipped.
+    parameters : mapping or pandas.Series
+        Mapping from saved parameter names to posterior draws or point
+        estimates. Consume sampled values before advancing the iterator
+        because the dataset closes when processing of that file finishes.
+    """
+    if meta.sharedp:
+        files = [('shared', range(meta.nspecchan))]
+    else:
+        # Match the channel number padding used in Stage 5 filenames.
+        digits = len(str(meta.nspecchan))
+        files = [(f'ch{channel:0{digits}d}', [channel])
+                 for channel in range(meta.nspecchan)]
+
+    for key, channels in files:
+        if meta.fitter in ['dynamicdynesty', 'dynesty', 'emcee', 'nuts']:
+            path = os.path.join(meta.inputdir,
+                                f'S5_{meta.fitter}_samples_{key}.h5')
+            dataset = xrio.readXR(path, verbose=False)
+            if dataset is not None:
+                # Keep the file open while its channels read the lazy draws.
+                with dataset as ds:
+                    for channel in channels:
+                        yield channel, ds.data_vars
+        else:
+            path = os.path.join(meta.inputdir,
+                                f'S5_{meta.fitter}_fitparams_{key}.csv')
+            try:
+                table = pd.read_csv(path, escapechar='#',
+                                    skipinitialspace=True,
+                                    index_col='Parameter')
+            except FileNotFoundError:
+                continue
+            values = table['50th' if '50th' in table else 'Mean']
+            for channel in channels:
+                yield channel, values
+
+
+def _harmonica_draws(meta, channel, parameters):
+    """Build the aligned radius and Fourier draws for one spectral channel.
+
+    Parameters
+    ----------
+    meta : eureka.lib.readECF.MetaClass
+        Stage 6 metadata describing the shared-fit setting, selected planet
+        and channel, and any wavelength groups used for parameter lookup.
+    channel : int
+        Zero-based spectral channel index for this spectrum bin.
+    parameters : mapping or pandas.Series
+        Saved parameter names mapped to one-dimensional posterior arrays or
+        scalar estimates from a point fit.
+
+    Returns
+    -------
+    draws : numpy.ndarray
+        Array with columns ``rp``, ``a1``, ``b1``, ``a2``, ``b2``, ``a3``,
+        and ``b3``. Missing Fourier coefficients are zero and rows with any
+        nonfinite value are discarded together. The result has zero rows
+        when the radius is absent or there are no finite draws.
+
+    Raises
+    ------
+    ValueError
+        A saved Fourier coefficient and the radius have different draw
+        shapes in this channel.
+    """
+    names = ('rp', 'a1', 'b1', 'a2', 'b2', 'a3', 'b3')
+    if meta.sharedp:
+        # Expose saved names through the Stage 5 resolver's dict interface
+        # to preserve the fit's suffix precedence.
+        groups = getattr(meta, 'wl_groups', None)
+        wl = 0 if groups is None else groups[channel]
+        saved = SimpleNamespace(dict=parameters)
+        keys = [util.resolve_param_key(name, saved, pid=meta.planetNumber,
+                                       channel=meta.channelNumber or channel,
+                                       wl=wl) for name in names]
+    else:
+        suffix = f'_pl{meta.planetNumber}' if meta.planetNumber else ''
+        if meta.channelNumber:
+            suffix += f'_ch{meta.channelNumber}'
+        keys = [name + suffix for name in names]
+
+    if keys[0] not in parameters:
+        return np.empty((0, len(names)))
+    rp = np.atleast_1d(np.asarray(parameters[keys[0]], dtype=float))
+    draws = [rp]
+    for key in keys[1:]:
+        if key in parameters:
+            coeff = np.atleast_1d(np.asarray(parameters[key], dtype=float))
+            if coeff.shape != rp.shape:
+                raise ValueError(f'Harmonica channel {channel} has unaligned '
+                                 f'posterior draws for {keys[0]} and {key}.')
+        else:
+            # Each channel can have a different number of radius draws.
+            coeff = np.zeros_like(rp)
+        draws.append(coeff)
+    aligned = np.column_stack(draws)
+    # Drop whole draws to preserve the pairing of radius and coefficients.
+    return aligned[np.isfinite(aligned).all(axis=1)]
+
+
+def compute_strings(meta, log, fit_methods, limb):
+    """Compute a morning- or evening-limb transit depth spectrum.
+
+    Evaluate the saved Harmonica draws on the selected angular interval,
+    square the radii, and average the depth percentiles over angle. Each
+    wavelength channel is evaluated with its own draws.
+
+    Parameters
+    ----------
+    meta : eureka.lib.readECF.MetaClass
+        Stage 6 metadata with the saved fits, selected planet and channel,
+        full limb angle in degrees, and posterior draw stride.
+    log : eureka.lib.logedit.Logedit
+        Open log for reporting a spectrum with no usable radius draws.
+    fit_methods : sequence of str
+        Stage 5 fitters that were run.
+    limb : {'morning', 'evening'}
+        Limb to evaluate. The angular interval is centered at zero for the
+        morning limb and at pi radians for the evening limb.
 
     Returns
     -------
     meta : eureka.lib.readECF.MetaClass
-        The updated meta data object.
+        Updated metadata with the selected ``fitter``, one transit depth per
+        wavelength channel in ``spectrum_median``, and upper and lower
+        errors in ``spectrum_err``. Unavailable channels have NaN values and
+        point fits have NaN errors. Both spectrum attributes are None if no
+        channel yields a usable depth.
+
+    Raises
+    ------
+    ImportError
+        Harmonica is unavailable.
+    ValueError
+        No supported fitter is present or a channel's saved radius and
+        Fourier coefficients have incompatible draw shapes.
     """
-    # Save meta.y_param
-    y_param = meta.y_param
+    if HarmonicaTransit is None:
+        raise ImportError("Could not import harmonica. Make sure it is "
+                          "installed.")
 
-    suffix = ''
-    if meta.planetNumber > 0:
-        suffix += f'_pl{meta.planetNumber}'
-    if meta.channelNumber > 0:
-        suffix += f'_ch{meta.channelNumber}'
-
-    # Load rp string coefficients
-    meta.y_param = 'rp'+suffix
-    rp = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in rp):
-        # The parameter could not be found - skip it
-        log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                     'fitted parameters')
-        log.writelog(f'  Skipping {y_param}')
-        return meta
-    n_samples = len(rp[0])
-
-    # Load string coefficients
-    coeffs = ['a1', 'b1', 'a2', 'b2', 'a3', 'b3']
-    ab_list = []
-    for coeff in coeffs:
-        meta.y_param = coeff+suffix
-        vals = load_s5_saves(meta, log, fit_methods, n_samples=n_samples)
-        if all(np.all(v == 0) for v in vals):
-            # The parameter could not be found - assume fixed to 0
-            log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                         'fitted parameters, assumed to be 0.')
-        ab_list.append(vals)
-    a1, b1, a2, b2, a3, b3 = ab_list
-
-    # Reset meta.y_param
-    meta.y_param = y_param
-
-    meta.spectrum_median = []
-    meta.spectrum_err = []
+    meta.fitter = _get_s5_fitter(meta, fit_methods)
+    medians = np.full(meta.nspecchan, np.nan)
+    errors = np.full((2, meta.nspecchan), np.nan)
 
     # Convert full angle in degrees to half angle in radians
     # e.g., an angle of 60 degrees spans -30 to +30 degrees
@@ -861,38 +977,29 @@ def compute_strings(meta, log, fit_methods, limb):
     elif limb == 'evening':
         theta = np.linspace(np.pi-rad, np.pi+rad, 100)
 
-    # Choose a subset of samples
-    ss = meta.strings_stepsize
-
     ht = HarmonicaTransit()
-    for i in tqdm(range(meta.nspecchan)):
-        if np.all(rp[i] == 0):
-            # Channel wasn't found
-            meta.spectrum_median.append(np.nan)
-            meta.spectrum_err.append([np.nan, np.nan])
-        else:
-            # Compute transmission string
-            ab = np.array([rp[i][::ss],
-                           a1[i][::ss], b1[i][::ss],
-                           a2[i][::ss], b2[i][::ss],
-                           a3[i][::ss], b3[i][::ss]]).T
-            ht.set_planet_transmission_string(ab)
-            samples = ht.get_planet_transmission_string(theta)
-            sm_16, sm_50, sm_84 = np.percentile(samples**2,
-                                                [16., 50., 84.], axis=0)
-            # Mean transit depth over range of angles
-            sm_mean = np.mean(sm_50)
-            meta.spectrum_median.append(sm_mean)
-            # Two-sided uncertainty over range of angles
-            meta.spectrum_err.append([np.mean(sm_84)-sm_mean,
-                                     sm_mean-np.mean(sm_16)])
+    for channel, parameters in tqdm(_iter_harmonica_parameters(meta),
+                                    total=meta.nspecchan):
+        draws = _harmonica_draws(meta, channel, parameters)
+        if not np.any(draws[:, 0]):
+            continue
+        ht.set_planet_transmission_string(draws[::meta.strings_stepsize])
+        samples = ht.get_planet_transmission_string(theta)
+        sm_16, sm_50, sm_84 = np.percentile(samples**2, [16., 50., 84.],
+                                            axis=0)
+        sm_mean = np.mean(sm_50)
+        medians[channel] = sm_mean
+        if meta.fitter not in ['lsq', 'exoplanet']:
+            errors[:, channel] = [np.mean(sm_84)-sm_mean,
+                                  sm_mean-np.mean(sm_16)]
 
-    # Convert the lists to an array
-    meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter == 'lsq':
-        meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
+    if np.all(np.isnan(medians)):
+        meta.spectrum_median = None
+        meta.spectrum_err = None
+        log.writelog(f'  No usable Harmonica radius draws for {meta.y_param}.')
     else:
-        meta.spectrum_err = np.array(meta.spectrum_err).T
+        meta.spectrum_median = medians
+        meta.spectrum_err = errors
 
     return meta
 

@@ -22,7 +22,7 @@ jobs:
 
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.11.0"
+          python-version: "3.11"
 
       - name: Setup system packages
         run: |
@@ -35,9 +35,9 @@ jobs:
           python -m pip install --timeout 60 --retries 5 \
             -c ci/constraints/oldest-practical-py311.txt \
             -e ".[jwst,hst,test]"
-          mkdir -p "$HOME/crds_cache"
-          echo "CRDS_PATH=$HOME/crds_cache" >> "$GITHUB_ENV"
-          echo "CRDS_SERVER_URL=https://jwst-crds.stsci.edu" >> "$GITHUB_ENV"
+
+      - name: Set up CRDS for tests
+        uses: ./.github/actions/setup-test-crds
 
       - name: Run full test suite
         run: |

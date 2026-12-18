@@ -19,17 +19,7 @@ jobs:
       changed: ${{ steps.diff_check.outputs.changed }}
 
     steps:
-      - name: Check out same-repo PR branch
-        if: github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/checkout@v6
-        with:
-          repository: ${{ github.repository }}
-          ref: ${{ github.head_ref }}
-          token: ${{ secrets.ENV_SYNC_PAT }}
-          fetch-depth: 0
-
-      - name: Check out exact fork PR head commit
-        if: github.event.pull_request.head.repo.full_name != github.repository
+      - name: Check out exact PR head commit
         uses: actions/checkout@v6
         with:
           repository: ${{ github.event.pull_request.head.repo.full_name }}
@@ -71,15 +61,14 @@ jobs:
           fi
 
   env_validate:
-    name: Validate env on ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    name: Validate env on ubuntu-latest / Python ${{ matrix.python-version }}
     needs: env_prepare
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
 
     strategy:
       fail-fast: true
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
 
     steps:
       - name: Check out exact PR head commit
@@ -123,10 +112,50 @@ jobs:
           python -m pip install -e . --no-deps
           python -c "import eureka; print(eureka.__file__)"
 
+  env_validate_macos:
+    name: Validate env on macos-latest
+    needs: env_prepare
+    runs-on: macos-latest
+
+    steps:
+      - name: Check out exact PR head commit
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: Set up Python for UniDep
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Generate environment.yml
+        run: |
+          python -m pip install --upgrade "unidep==3.3.2"
+          unidep merge -n eureka -o environment.yml --all-optional-dependencies
+
+      - name: Set up micromamba
+        uses: mamba-org/setup-micromamba@v3
+        with:
+          init-shell: none
+
+      - name: Validate each Python version on the same runner
+        shell: bash
+        run: |
+          for version in 3.11 3.12 3.13 3.14; do
+            echo "::group::Validate environment with Python $version"
+            env_name="eureka-ci-$version"
+            micromamba create --yes --name "$env_name" --file environment.yml "python=$version"
+            micromamba run --name "$env_name" python -m pip install -e . --no-deps
+            micromamba run --name "$env_name" python -c "import eureka; print(eureka.__file__)"
+            micromamba env remove --yes --name "$env_name"
+            echo "::endgroup::"
+          done
+
   env_sync:
     name: Sync environment.yml
-    needs: [env_prepare, env_validate]
-    if: needs.env_validate.result == 'success'
+    needs: [env_prepare, env_validate, env_validate_macos]
     runs-on: ubuntu-latest
     outputs:
       proceed: ${{ steps.set_proceed.outputs.proceed || steps.sync_push.outputs.proceed || steps.set_fail.outputs.proceed }}
@@ -186,12 +215,14 @@ jobs:
       - name: Commit and push updated environment.yml
         if: needs.env_prepare.outputs.changed == 'true' && github.event.pull_request.head.repo.full_name == github.repository
         id: sync_push
+        env:
+          PR_HEAD_REF: ${{ github.head_ref }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if ! git diff --cached --quiet -- environment.yml; then
             git commit -m "Regenerate environment.yml"
-            git push origin "HEAD:${{ github.head_ref }}"
+            git push origin "HEAD:refs/heads/$PR_HEAD_REF"
             echo "proceed=false" >> "$GITHUB_OUTPUT"
           else
             echo "environment.yml is already current after regeneration."
@@ -231,8 +262,10 @@ jobs:
           exit 1
 
   pytest:
-    needs: env_sync
-    if: needs.env_sync.outputs.proceed == 'true'
+    # A current environment.yml and successful Linux solves are enough to
+    # start pytest while macOS validation is waiting for a runner.
+    needs: [env_prepare, env_validate]
+    if: needs.env_prepare.outputs.changed == 'false'
     uses: ./.github/workflows/reusable-pytest.yml
     with:
       upload-codecov: ${{ github.event.pull_request.head.repo.full_name == github.repository }}

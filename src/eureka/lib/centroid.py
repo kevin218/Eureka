@@ -108,7 +108,7 @@ def ctrgauss(data, guess=None, mask=None, indarr=None, trim=None):
         parameters and the width index.  Defaults to 4, 5, and 6
         respectively.
     trim : Scalar (positive); optional
-        If trim!=None, trims the image in a box of 2*trim pixels around
+        If trim!=None, trims the image in a box of 2*trim+1 pixels around
         the guess center. Must be !=None for 'col' method.
 
     Returns
@@ -133,10 +133,10 @@ def ctrgauss(data, guess=None, mask=None, indarr=None, trim=None):
 
     # Trim the image around the star if requested
     if trim is not None:
-        image = data[roundguess[0]-trim:roundguess[0]+trim,
-                     roundguess[1]-trim:roundguess[1]+trim]
-        mask = mask[roundguess[0]-trim:roundguess[0]+trim,
-                    roundguess[1]-trim:roundguess[1]+trim]
+        image = data[roundguess[0]-trim:roundguess[0]+trim+1,
+                     roundguess[1]-trim:roundguess[1]+trim+1]
+        mask = mask[roundguess[0]-trim:roundguess[0]+trim+1,
+                    roundguess[1]-trim:roundguess[1]+trim+1]
         loc = (trim, trim)
     else:
         image = np.ma.copy(data)

@@ -13,18 +13,19 @@ from eureka.S5_lightcurve_fitting.s5_meta import S5MetaClass
 
 REFERENCE_ROOT = Path(__file__).parent / "references"
 S4_REFERENCE_ROOT = Path(__file__).parents[1] / "Stage4" / "references"
+# Case paths are relative to the repository root, not pytest's inferred
+# rootdir.
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 @pytest.fixture
-def run_s5(tmp_path, pytestconfig):
+def run_s5(tmp_path):
     """Return a callable that runs one S5 case using S4 outputs.
 
     The returned S5 metadata identifies the temporary
     output directory, which the regression test then compares with the Stage 5
     golden reference files.
     """
-    repo_root = Path(pytestconfig.rootpath)
-
     def _run(case):
         """Run ``case`` with temporary copies of its two S4 references."""
         input_dir = tmp_path / "stage4-input"
@@ -45,11 +46,11 @@ def run_s5(tmp_path, pytestconfig):
         # S4 adds its final spectral-bin definitions to LCData rather than to
         # SpecData metadata. Supply the values S5 expects on its predecessor
         # metadata object directly from the fixed LCData reference.
-        lc = xrio.readXR(str(lcdata_path), verbose=False)
-        s4_meta.nspecchan = lc.sizes["wavelength"]
-        s4_meta.wave_low = lc.wave_low.values
-        s4_meta.wave_hi = lc.wave_hi.values
-        s4_meta.n_int = lc.sizes["time"]
+        with xrio.readXR(str(lcdata_path), verbose=False) as lc:
+            s4_meta.nspecchan = lc.sizes["wavelength"]
+            s4_meta.wave_low = lc.wave_low.values
+            s4_meta.wave_hi = lc.wave_hi.values
+            s4_meta.n_int = lc.sizes["time"]
 
         # SpecData stores these as scalar attributes, while S5 iterates over
         # aperture/background ranges. Normalizing them to one-element arrays
@@ -67,13 +68,13 @@ def run_s5(tmp_path, pytestconfig):
         s4_meta.s4_logname = str(input_dir / f"S4_{case.eventlabel}.log")
         # ``mergeevents`` retains the predecessor ``folder`` while S5 resolves
         # its EPF. Point it at this regression configuration's ECF directory.
-        s4_meta.folder = str(repo_root / case.ecf_dir)
+        s4_meta.folder = str(REPO_ROOT / case.ecf_dir)
         Path(s4_meta.s4_logname).touch()
 
         # Load the case's normal S5 ECF. Then redirect file paths to pytest's
         # temporary workspace and disable plots, without changing the fitting
         # setup.
-        input_meta = S5MetaClass(folder=str(repo_root / case.ecf_dir),
+        input_meta = S5MetaClass(folder=str(REPO_ROOT / case.ecf_dir),
                                  file=case.ecf_filename)
         input_meta.topdir = str(tmp_path)
         input_meta.outputdir = "stage5-output/"
@@ -81,7 +82,12 @@ def run_s5(tmp_path, pytestconfig):
         input_meta.isplots_S5 = 0
         input_meta.hide_plots = True
 
-        return s5_fit.fitlc(case.eventlabel, s4_meta=s4_meta,
-                            input_meta=input_meta)
+        result = s5_fit.fitlc(case.eventlabel, s4_meta=s4_meta,
+                              input_meta=input_meta)
+        # Fitting must not leave the source light curve locked on Windows.
+        moved_path = lcdata_path.with_suffix('.closed.h5')
+        lcdata_path.rename(moved_path)
+        moved_path.rename(lcdata_path)
+        return result
 
     return _run

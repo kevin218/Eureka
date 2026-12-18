@@ -35,20 +35,23 @@ def read(filename, data, meta, log):
         The current log.
 
     '''
-    hdulist = fits.open(filename)
+    # Returned arrays must remain usable without locking the source FITS file.
+    with fits.open(filename, memmap=False) as hdulist:
+        # Load master and science headers
+        data.attrs['filename'] = filename
+        data.attrs['mhdr'] = hdulist[0].header
+        data.attrs['shdr'] = hdulist['SCI', 1].header
+        if getattr(meta, 'filter', None) is None:
+            meta.filter = data.attrs['mhdr']['GRATING']
+        if getattr(meta, 'nirspec_filter', None) is None:
+            meta.nirspec_filter = data.attrs['mhdr']['FILTER']
 
-    # Load master and science headers
-    data.attrs['filename'] = filename
-    data.attrs['mhdr'] = hdulist[0].header
-    data.attrs['shdr'] = hdulist['SCI', 1].header
-    meta.filter = data.attrs['mhdr']['GRATING']
-    meta.nirspec_filter = data.attrs['mhdr']['FILTER']
-
-    sci = hdulist['SCI', 1].data
-    err = hdulist['ERR', 1].data
-    dq = hdulist['DQ', 1].data
-    v0 = hdulist['VAR_RNOISE', 1].data
-    wave_2d = hdulist['WAVELENGTH', 1].data
+        sci = hdulist['SCI', 1].data
+        err = hdulist['ERR', 1].data
+        dq = hdulist['DQ', 1].data
+        v0 = hdulist['VAR_RNOISE', 1].data
+        wave_2d = hdulist['WAVELENGTH', 1].data
+        int_times = hdulist['INT_TIMES', 1].data
 
     try:
         data.attrs['intstart'] = data.attrs['mhdr']['INTSTART']-1
@@ -59,8 +62,6 @@ def read(filename, data, meta, log):
                      'to NINTS')
         data.attrs['intstart'] = 0
         data.attrs['intend'] = sci.shape[0]
-
-    meta.photometry = False  # Photometry for NIRSpec not implemented yet.
 
     # Increase pixel resolution along cross-dispersion direction
     if meta.expand > 1:
@@ -74,7 +75,6 @@ def read(filename, data, meta, log):
         wave_2d = supersample(wave_2d, meta.expand, 'wave', axis=0)
 
     # Record integration mid-times in BMJD_TDB
-    int_times = hdulist['INT_TIMES', 1].data
     if meta.time_file is not None:
         time = read_time(meta, data, log)
     elif len(int_times['int_mid_BJD_TDB']) == 0:
@@ -336,7 +336,7 @@ def calibrated_spectra(data, meta, log):
     return data
 
 
-def straighten_trace(data, meta, log, m):
+def straighten_trace(data, meta, log, m, trace_y=None):
     """Instrument-specific wrapper for straighten.straighten_trace
 
     Parameters
@@ -357,7 +357,7 @@ def straighten_trace(data, meta, log, m):
     meta : eureka.lib.readECF.MetaClass
         The updated metadata object.
     """
-    return straighten.straighten_trace(data, meta, log, m)
+    return straighten.straighten_trace(data, meta, log, m, trace_y=trace_y)
 
 
 def residualBackground(data, meta, m, vmin=None, vmax=None):

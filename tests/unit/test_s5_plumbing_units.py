@@ -1,14 +1,16 @@
 from types import SimpleNamespace
 
+import h5py
 import numpy as np
 import pytest
+import xarray as xr
 from astropy.table import Table
 from astropy.table import Table as AstropyTable
 from tests.unit.helpers import RecordingLog
 
 from eureka.lib.readEPF import Parameters
 from eureka.S5_lightcurve_fitting import (fitters, likelihood, models, s5_fit,
-                                          utils)
+                                          s5_meta, utils)
 from eureka.S5_lightcurve_fitting.lightcurve import LightCurve
 
 
@@ -41,6 +43,178 @@ def _params(**values):
     for name, spec in values.items():
         setattr(params, name, spec)
     return params
+
+
+@pytest.mark.parametrize('law, expected', [
+    pytest.param('linear', [[0.1]], id='single-channel-linear'),
+    pytest.param('linear', [[0.1], [0.2]], id='multiple-channel-linear'),
+    pytest.param('quadratic', [[0.1, 0.2]], id='single-channel-quadratic'),
+    pytest.param('quadratic', [[0.1, 0.2], [0.3, 0.4]],
+                 id='multiple-channel-quadratic'),
+    pytest.param('4-parameter', [[0.1, 0.2, 0.3, 0.4]],
+                 id='single-channel-nonlinear'),
+])
+def test_custom_limb_darkening_file_loads_coefficients_per_channel(
+        tmp_path, law, expected):
+    """Custom files must preserve channel rows even for one row or column."""
+    expected = np.array(expected)
+    filename = tmp_path / 'limb_darkening.txt'
+    np.savetxt(filename, expected)
+    coeffs = s5_fit._load_ld_coeffs(filename)
+
+    nchannel, ncoeffs = expected.shape
+    params = _params(limb_dark=(law, 'independent'),
+                     **{f'u{n+1}': (0.0, 'fixed') for n in range(ncoeffs)})
+    meta = SimpleNamespace(multwhite=False, sharedp=True,
+                           wl_groups=[0]*nchannel)
+    longparamlist, paramtitles, _, params = s5_fit.make_longparamlist(
+        meta, params, nchannel)
+    model = models.BatmanTransitModel(
+        parameters=params, paramtitles=paramtitles,
+        longparamlist=longparamlist, nchannel=nchannel,
+        nchannel_fitted=nchannel, fitted_channels=np.arange(nchannel),
+        ld_from_S4=False, ld_from_file=True, ld_coeffs=coeffs,
+        log=RecordingLog(),
+    )
+
+    np.testing.assert_allclose(coeffs, expected)
+    for channel in range(nchannel):
+        for n in range(ncoeffs):
+            index = paramtitles.index(f'u{n+1}')
+            param = getattr(model.parameters, longparamlist[channel][index])
+            assert param.value == pytest.approx(expected[channel, n])
+
+
+def test_custom_limb_darkening_file_reports_missing_path(tmp_path):
+    filename = tmp_path / 'missing.txt'
+
+    with pytest.raises(Exception, match=f'{filename} could not be found'):
+        s5_fit._load_ld_coeffs(filename)
+
+
+@pytest.mark.parametrize('sampler_class', [
+    pytest.param(fitters.NestedSampler, id='static'),
+    pytest.param(fitters.DynamicNestedSampler, id='dynamic'),
+])
+@pytest.mark.parametrize('ndim, expected', [
+    (2, ('unif', 'UniformBoundSampler')),
+    (15, ('rwalk', 'RWalkSampler')),
+    (25, ('rslice', 'RSliceSampler')),
+])
+def test_dynesty_auto_sampling_name_identifies_resolved_method(
+        sampler_class, ndim, expected):
+    """Both dynesty 2.x and 3.x must report the resolved auto method."""
+    sampler = sampler_class(lambda x: -np.sum(x**2), lambda u: u, ndim,
+                            nlive=100, sample='auto',
+                            rstate=np.random.default_rng(123))
+
+    name = fitters._get_dynesty_sampling_name(sampler)
+
+    assert name in expected
+
+
+@pytest.mark.parametrize('method', ['unif', 'rwalk', 'rslice'])
+def test_dynesty_sampling_name_preserves_string_method(method):
+    """dynesty 2.x static samplers expose the method string directly."""
+    sampler = SimpleNamespace(sampling=method)
+
+    assert fitters._get_dynesty_sampling_name(sampler) == method
+
+
+def _emcee_meta(**kwargs):
+    values = dict(spec_hw=5, bg_hw=10, fit_par='params', fit_method=['emcee'],
+                  run_myfuncs=[], run_nsteps=10, run_nwalkers=6, run_nburn=2,
+                  topdir='.')
+    values.update(kwargs)
+    meta = SimpleNamespace(**values)
+    s5_meta.S5MetaClass.set_defaults(meta)
+    return meta
+
+
+@pytest.mark.parametrize('stretch_scale', [1.5, 2.0, 7.0])
+def test_emcee_stretch_scale_configures_sampler_move(
+        stretch_scale, monkeypatch):
+    meta = _emcee_meta(stretch_scale=stretch_scale)
+    meta.ncpu = 1
+    meta.isplots_S5 = 0
+    monkeypatch.setattr(fitters, 'group_variables',
+                        lambda model: ([0, 0], [0, 0], [1, 1], [], []))
+    monkeypatch.setattr(fitters, 'initialize_emcee_walkers',
+                        lambda *args: (np.zeros((6, 2)), 6))
+    monkeypatch.setattr(fitters, 'lnprob', lambda *args: 0)
+
+    class SamplerReached(Exception):
+        pass
+
+    def capture_sampler(*args, **kwargs):
+        assert isinstance(kwargs['moves'], fitters.emcee.moves.StretchMove)
+        assert kwargs['moves'].a == pytest.approx(stretch_scale)
+        raise SamplerReached
+
+    monkeypatch.setattr(fitters.emcee, 'EnsembleSampler', capture_sampler)
+    with pytest.raises(SamplerReached):
+        fitters.emceefitter(SimpleNamespace(freenames=['a', 'b']), None,
+                            meta, RecordingLog())
+
+
+def test_emcee_stretch_scale_defaults_to_two():
+    assert _emcee_meta().stretch_scale == 2.0
+
+
+@pytest.mark.parametrize('stretch_scale', [1.0, 0.5, -2.0, np.nan])
+def test_emcee_stretch_scale_rejects_invalid_values(stretch_scale):
+    with pytest.raises(ValueError, match='must be greater than 1'):
+        _emcee_meta(stretch_scale=stretch_scale)
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_emcee_restart_reads_recent_unique_positions_in_bounded_chunks(
+        tmp_path, monkeypatch, legacy):
+    path = tmp_path / 'S5_emcee_samples_white.h5'
+    (tmp_path / 'S5_emcee_fitparams_white.csv').write_text(
+        'Parameter\nunused\nx\ny\n')
+    x = np.arange(5000, dtype=float)
+    x[-1300:] = x[-1300]
+    y = 2 * x
+    reads = []
+    if legacy:
+        with h5py.File(path, 'w') as hf:
+            hf['samples'] = np.column_stack((np.arange(x.size), x, y))
+        original = h5py.Dataset.__getitem__
+
+        def read_legacy(dataset, key):
+            if (dataset.name == '/samples' and isinstance(key, tuple) and key
+                    and isinstance(key[0], slice)):
+                reads.append(key[0])
+            return original(dataset, key)
+
+        monkeypatch.setattr(h5py.Dataset, '__getitem__', read_legacy)
+    else:
+        dataset = xr.Dataset({'y': ('sample', y), 'x': ('sample', x),
+                              'unused': ('sample', np.arange(x.size))})
+        dataset.to_netcdf(path, engine='h5netcdf')
+        original = xr.Dataset.isel
+
+        def read_current(dataset, *args, **kwargs):
+            if 'sample' in kwargs:
+                reads.append(kwargs['sample'])
+            return original(dataset, *args, **kwargs)
+
+        monkeypatch.setattr(xr.Dataset, 'isel', read_current)
+
+    meta = SimpleNamespace(topdir=str(tmp_path), old_chain='', run_nwalkers=4,
+                           verbose=False)
+    pos, nwalkers = fitters.start_from_oldchain_emcee(
+        SimpleNamespace(white=True), meta, RecordingLog(), 2, ['y', 'x'],
+        None, None, None, None)
+
+    expected = np.arange(3697, 3701)
+    expected_positions = np.column_stack((2 * expected, expected))
+    np.testing.assert_array_equal(pos, expected_positions)
+    assert nwalkers == 4
+    assert pos.flags.owndata
+    assert reads[0] == slice(4996, 5000)
+    assert all(0 < read.stop - read.start <= 1024 for read in reads)
 
 
 def test_update_uncertainty_applies_scatter_mult_per_channel():

@@ -1,6 +1,6 @@
 import numpy as np
 
-from ...lib.split_channels import get_trim, split
+from ...lib.split_channels import split
 from .Model import Model
 
 
@@ -29,24 +29,18 @@ class StepModel(Model):
 
     @time.setter
     def time(self, time_array):
-        """A setter for the time."""
-        if time_array is None:
-            self._time = None
-            self.time_local = None
-            return
+        """Set the evaluation time axis and mask nonfinite times.
 
-        self._time = np.ma.masked_invalid(time_array)
-        # Convert to local time
-        if self.multwhite:
-            self.time_local = np.ma.zeros(self._time.shape)
-            for chan in self.fitted_channels:
-                # Split the arrays that have lengths
-                # of the original time axis
-                trim1, trim2 = get_trim(self.nints, chan)
-                piece = self._time[trim1:trim2]
-                self.time_local[trim1:trim2] = piece - piece.data[0]
-        else:
-            self.time_local = self._time - self._time.data[0]
+        Parameters
+        ----------
+        time_array : array_like or None
+            Stage 5 fit times after applying ``time_offset``. Their origin
+            is preserved, and ``time_local`` aliases the resulting axis.
+            None clears both axes.
+        """
+        self._time = (None if time_array is None else
+                      np.ma.masked_invalid(time_array))
+        self.time_local = self._time
 
     def _index_set_for_chan(self, chan):
         """Discover usable step indices for a given channel.
@@ -138,19 +132,25 @@ class StepModel(Model):
         return pairs
 
     def eval(self, channel=None, **kwargs):
-        """Evaluate the step model.
+        """Apply cumulative flux steps on the Stage 5 fit time axis.
+
+        Each step changes the normalized flux at and after its ``steptime#``.
+        Step times use the fit's time units and origin, including in
+        multi-visit white-light fits.
 
         Parameters
         ----------
-        channel : int; optional
-            If not None, only consider one channel. Defaults to None.
-        **kwargs : dict
-            Must pass in the time array here if not already set.
+        channel : int or None, optional
+            Channel ID to evaluate. None evaluates all fitted channels.
+        **kwargs
+            ``time`` supplies the fit time array when ``self.time`` is unset.
 
         Returns
         -------
-        lcfinal : np.ma.MaskedArray
-            The model values at self.time.
+        flux : numpy.ma.MaskedArray
+            Model values with a baseline of one and the mask of the input
+            times. Results for multiple channels are concatenated in fitted
+            channel order.
         """
         nchan, channels = self._channels(channel)
 
@@ -160,7 +160,7 @@ class StepModel(Model):
 
         pieces = []
         for chan in channels:
-            t = self.time_local
+            t = self.time
             if self.multwhite:
                 # Split the arrays that have lengths of the original time axis
                 t = split([t], self.nints, chan)[0]

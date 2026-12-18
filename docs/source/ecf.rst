@@ -56,6 +56,28 @@ minimum_sigclip_groups
 ''''''''''''''''''''''
 The minimum number of groups to switch the jump detection to use sigma clipping. The default is 100.
 
+The following optional jump-step settings default to ``None``, which leaves the installed JWST pipeline's coded default unchanged. Stage 1 does not apply CRDS parameter reference files; it still uses CRDS calibration reference files. See the `JWST jump-step arguments <https://jwst-pipeline.readthedocs.io/en/latest/jwst/jump/arguments.html>`__ for further details.
+
+expand_large_events
+'''''''''''''''''''
+Boolean. Enable expanded flagging of large cosmic-ray events (snowballs) in near-infrared detectors. This requires the jump step to run.
+
+expand_factor
+'''''''''''''
+Floating-point factor used to expand the flagged area around a snowball.
+
+min_jump_to_flag_neighbors
+''''''''''''''''''''''''''
+Minimum jump significance, in sigma, for flagging neighboring pixels. This also affects ordinary jump detection, not just snowballs.
+
+sat_required_snowball
+'''''''''''''''''''''
+Boolean. Require a saturated core when identifying a snowball, except near the detector edge as controlled by ``edge_size``.
+
+edge_size
+'''''''''
+Distance in pixels from the detector edge within which a saturated core is not required for snowball detection.
+
 skip_*
 ''''''
 If True, skip the named step.
@@ -127,6 +149,10 @@ Integer. When ``bias_correction = smooth``, this value is used as the window len
 custom_bias
 '''''''''''
 Boolean, allows user to supply a custom superbias file and overwrite the default file.
+
+mask_groups
+'''''''''''
+List of zero-based group indices to mark as ``DO_NOT_USE`` before ramp fitting. For example, ``[0, 1]`` masks the first and second groups. Default is ``False`` (no groups are manually masked).
 
 superbias_file
 ''''''''''''''
@@ -206,11 +232,11 @@ Set True to perform row-by-row background subtraction (only useful for NIRCam).
 
 bg_x1
 '''''
-The pixel number for the end of the left background region for row-by-row background subtraction. The background region goes from the left of the subarray to this pixel.
+The pixel number for the left edge of the region excluded from row-by-row background subtraction (i.e., the first column that is *not* used as background). Columns to the left of this pixel are used as background. Pixel numbers are for the full, untrimmed detector frame (not relative to ``xwindow``).
 
 bg_x2
 '''''
-The pixel number for the start of the right background region for row-by-row background subtraction. The background region goes from this pixel to the right of the subarray.
+The pixel number for the right edge of the region excluded from row-by-row background subtraction (i.e., the last column that is *not* used as background). Columns to the right of this pixel are used as background. All columns between ``bg_x1`` and ``bg_x2`` are excluded from the background fit, so these should enclose the spectrum. Pixel numbers are for the full, untrimmed detector frame (not relative to ``xwindow``).
 
 masktrace
 '''''''''
@@ -257,6 +283,44 @@ testing_S1
 ''''''''''
 If True, only a single file will be used, outputs won't be saved, and plots won't be made. Useful for making sure most of the code can run.
 
+combine_segments
+''''''''''''''''
+Optional, defaults to ``False``. Long JWST exposures are split by the archive
+into several segment files (e.g., ``*-seg001_nrs1_uncal.fits``,
+``*-seg002_nrs1_uncal.fits``, ...). If ``True``, the segments of each exposure
+(and detector) in the ``inputdir`` are combined into a single exposure before
+Stage 1 processing, so the whole exposure is processed at once. This ensures
+that detector-level steps behave consistently for every segment; for example,
+the ``jump`` step changes its algorithm depending on the number of integrations
+available (see ``minimum_sigclip_groups``), which can otherwise lead to flux
+offsets in shorter segments.
+
+Segments are grouped using their exposure metadata, must be consecutive, and
+must have matching instrument, subarray, observation, and exposure settings. A
+contiguous subset of an exposure's segments can be combined (a warning is
+printed), as can superstripe/multistripe data (e.g., NIRISS SOSS
+``SUB*STRIPE_SOSS`` subarrays) as long as the combined data contain complete
+sets of stripes. The combined exposure has the metadata of an unsegmented
+exposure (``INTSTART``, ``INTEND``, ``EXSEGNUM``, ``EXSEGTOT``, and
+``FILENAME`` are updated) and the output files are named without the
+``-seg###`` tag (e.g., ``jw01366004001_04101_00001_nrs1_rateints.fits``).
+
+Note that this requires holding an entire exposure's group-level data in
+memory at once (as float32), which can be many GB for long exposures.
+Combining is skipped if ``testing_S1`` or ``firstSegOnly_S1`` is ``True``.
+
+The same functionality is available outside of Stage 1 using
+:func:`combine_segments.save_combined_segments<eureka.S1_detector_processing.combine_segments.save_combined_segments>`,
+which writes combined ``_uncal.fits`` files that can be used with any JWST
+reduction software.
+
+save_combined_uncal
+'''''''''''''''''''
+Optional, defaults to ``False``. Only used if ``combine_segments`` is
+``True``. If ``True``, the combined ``_uncal.fits`` file for each exposure is
+also saved in the Stage 1 output directory (and then processed from disk). If
+``False``, the combined exposure is only kept in memory.
+
 
 
 default_ramp_fit_weighting
@@ -301,7 +365,7 @@ scaling_MAED_white
 Scaling factor applied to the white light curve MAED value in the fitness function. Higher values prioritize band-integrated quality.
 
 params_to_optimize_s1
-''''''''''''''''''''''
+'''''''''''''''''''''
 List of parameters to optimize in Stage 1. Commenting out this line uses the
 instrument-specific default parameters. Single parameter options:
 ``jump_rejection_threshold``, ``expand_mask``, ``bg_deg``, ``bg_method``,
@@ -332,7 +396,7 @@ Example:
 
 params_to_optimize_s3
 '''''''''''''''''''''
-List of parameters to optimize in Stage 3. Commenting out this line will use all single parameters. Single parameter options: dqmask, bg_deg, bg_thresh, bg_hw, bg_method, p3thresh, spec_hw, median_thresh, window_len, p7thresh. Double parameter options: any combination of the above, joined by two underscores (e.g., bg_hw__p3thresh). Special cases: spec_hw__bg_hw (requires spec_hw < bg_hw). Recommended parameters:
+List of parameters to optimize in Stage 3. Set to ``None`` or ``[]`` to skip optimizing Stage 3. Commenting out this line will use all single parameters. Single parameter options: dqmask, bg_deg, bg_thresh, bg_hw, bg_method, p3thresh, spec_hw, median_thresh, window_len, p7thresh. Double parameter options: any combination of the above, joined by two underscores (e.g., bg_hw__p3thresh). Special cases: spec_hw__bg_hw (requires spec_hw < bg_hw). Recommended parameters:
 
 .. code-block:: python
 
@@ -340,7 +404,7 @@ List of parameters to optimize in Stage 3. Commenting out this line will use all
 
 params_to_optimize_s4
 '''''''''''''''''''''
-List of parameters to optimize in Stage 4. Single parameter options: maed_sigma, maed_box_width, sigma, box_width. Double parameter options: maed_sigma__maed_box_width, sigma__box_width. Recommended parameters:
+List of parameters to optimize in Stage 4. Set to ``None`` or ``[]`` to skip optimizing Stage 4. Single parameter options: maed_sigma, maed_box_width, sigma, box_width. Double parameter options: maed_sigma__maed_box_width, sigma__box_width. Recommended parameters:
 
 .. code-block:: python
 
@@ -534,7 +598,9 @@ Only used for HST analyses. The fully qualified path to the folder containing HS
 
 horizonsfile
 ''''''''''''
-Only used for HST analyses. The path with respect to hst_cal to the horizons file you've downloaded from https://ssd.jpl.nasa.gov/horizons/app.html#/. To get a new horizons file on that website, 1. Select "Vector Table", 2. Select "HST", 3. Select "@ssb" (Solar System Barycenter), 4. Select a date range that spans the days relevant to your observations. Then click Generate Ephemeris and click Download Results.
+For HST/WFC3, set ``horizonsfile`` to ``'auto'`` to download an HST ephemeris from JPL Horizons. Eureka! caches the table in the ``horizons`` subdirectory of ``hst_cal``. If ``hst_cal`` is omitted in this mode, it defaults to ``<topdir>/cal``.
+
+For a local vector table, specify its path relative to ``hst_cal`` or an absolute path. To prepare one in the `JPL Horizons web interface <https://ssd.jpl.nasa.gov/horizons/app.html#/>`__, select Vector Table, HST, the Solar System Barycenter (``@ssb``), the ICRF equatorial reference frame, UTC dates, and KM-S units. Choose a date range that covers the entire observation. Stage 3 raises an error if the table ends too early or starts too late. The default ``None`` skips this correction.
 
 leapdir
 '''''''
@@ -569,9 +635,23 @@ orders
 ''''''
 Only used for NIRISS. List of spectral orders to be reduced.
 
+pwcpos_offset
+'''''''''''''
+Only used for NIRISS. An additional pupil-wheel position adjustment, in degrees, applied to the FITS ``PWCPOS`` header value when calculating the spectral trace. The default is ``0``, which uses the header value without adjustment.
+
+trace_xoffset
+'''''''''''''
+Only used for NIRISS. An additional shift of the nominal trace along the dispersion direction, in pixels, before the pupil-wheel rotation. Positive values shift the nominal trace toward increasing detector X; negative values shift it toward decreasing detector X. The ECF value is added to the FITS header's ``XOFFSET`` after conversion from arcseconds using the X pixel scale of 0.0653 arcsec/pixel. A missing ``XOFFSET`` is treated as zero. The default ECF value of ``0`` uses the header-derived shift without adjustment.
+
 trace_yoffset
 '''''''''''''
-Only used for NIRISS. PASTASOSS v1.2 doesn't correctly compute the trace position for SUBSTRIP96 mode; therefore, we have to apply a manual offset in the cross-dispersion direction.  The default is -12 pixels for SUBSTRIP96 and should be good to within a pixel or two.  If you see in Fig. 3304 that the spectrum is not quite centered, you should adjust the ``trace_yoffset`` accordingly.
+Only used for NIRISS. An additional shift in the cross-dispersion direction, in pixels. The ECF value is added to the FITS header's ``YOFFSET`` after conversion from arcseconds using the Y pixel scale of 0.0658 arcsec/pixel. A missing ``YOFFSET`` is treated as zero. The default ECF value of ``0`` uses the header-derived shift without adjustment. The X and Y settings are independent, so either axis can have an additional explicit adjustment.
+
+The legacy name ``trace_offset`` is still accepted when ``trace_yoffset`` is omitted. If both are supplied, ``trace_yoffset`` takes precedence, including an explicit ``0``. Replace ``trace_offset`` with ``trace_yoffset`` in existing ECFs.
+
+Eureka! uses the PASTASOSS implementation in ``jwst`` with a reference file retrieved from CRDS, which already accounts for SUBSTRIP96 if needed. Existing SUBSTRIP96 configurations that specified -12 pixels to compensate for the stand-alone PASTASOSS implementation should remove that setting or retune it as an additional correction to the JWST trace.
+
+Use Fig. 3304 to tune NIRISS trace alignment. If the trace is not centered, adjust ``trace_yoffset`` for a cross-dispersion shift or ``pwcpos_offset`` for a pupil-wheel-position/rotation mismatch. Adjust one parameter at a time. You will rarely need to adjust ``trace_xoffset`` for a dispersion-direction shift unless an offset was intentionally applied in APT.
 
 src_ypos
 ''''''''
@@ -588,6 +668,14 @@ Option to record the cross-dispersion trace position and width (if Gaussian fit)
 dqmask
 ''''''
 Masks odd data quality (DQ) entries which indicate "Do not use" pixels following the jwst package documentation: https://jwst-pipeline.readthedocs.io/en/latest/jwst/references_general/references_general.html#data-quality-flags
+
+manmask
+'''''''
+Optional list of rectangular regions to mask manually. Each region is specified as ``[col_start, col_end, row_start, row_end]``, with the end coordinates included. To mask multiple regions, provide one four-element list for each region, e.g. ``[[10, 20, 5, 15], [40, 50, 30, 35]]``. Default is ``None``.
+
+minskyfrac
+''''''''''
+Minimum fraction of the ideal background region that must remain unmasked for aperture-photometry background subtraction. Default is ``0.1``.
 
 expand
 ''''''
@@ -651,6 +739,26 @@ Double-iteration X-sigma threshold for outlier rejection along time axis.
 The flux of every full-frame or background pixel will be considered over time for the current data segment.
 e.g: ``bg_thresh = [5,5]``: Two iterations of 5-sigma clipping will be performed in time for every full-frame or background pixel. Outliers will be masked and not considered in the flux calculation.
 
+skip_bg
+'''''''
+If True, skip background subtraction. Default is ``False``.
+
+use_estsig
+''''''''''
+If True, use the estimated per-pixel uncertainties during extraction. Default is ``False``.
+
+betahw
+''''''
+Half-width, in pixels, of the target-centered box used to calculate the noise-pixel parameter for aperture photometry. If ``None``, noise-pixel aperture scaling is skipped and the configured ``photap`` is used. Default is ``None``.
+
+cutoff
+''''''
+Flux cutoff, in MJy, used when masking pixels during NIRSpec calibrated-spectra processing. Default is ``1e-4`` MJy.
+
+wave_pixel_offset
+'''''''''''''''''
+Optional pixel offset applied to the polynomial NIRCam wavelength solution. Default is ``None``, which does not apply an offset.
+
 bg_deg
 ''''''
 Sets the degree of the column-by-column background subtraction. If bg_deg is negative, use the median background of entire frame. Set to None for no background subtraction.
@@ -681,11 +789,11 @@ Set True to perform row-by-row background subtraction (only useful for NIRCam).
 
 bg_x1
 '''''
-The pixel number for the end of the left background region for row-by-row background subtraction. The background region goes from the left of the subarray to this pixel.
+The pixel number for the left edge of the region excluded from row-by-row background subtraction (i.e., the first column that is *not* used as background). Columns to the left of this pixel are used as background. Pixel numbers are for the full, untrimmed detector frame (not relative to ``xwindow``).
 
 bg_x2
 '''''
-The pixel number for the start of the right background region for row-by-row background subtraction. The background region goes from this pixel to the right of the subarray.
+The pixel number for the right edge of the region excluded from row-by-row background subtraction (i.e., the last column that is *not* used as background). Columns to the right of this pixel are used as background. All columns between ``bg_x1`` and ``bg_x2`` are excluded from the background fit, so these should enclose the spectrum. Pixel numbers are for the full, untrimmed detector frame (not relative to ``xwindow``).
 
 p3thresh
 ''''''''
@@ -703,6 +811,22 @@ fittype
 '''''''
 Used during Optimal Extraction. fittype defines how to construct the normalized spatial profile for optimal spectral extraction. Options are: 'smooth', 'meddata', 'wavelet', 'wavelet2D', 'gauss', or 'poly'. Using the median frame (meddata) should work well with JWST. Otherwise, using a smoothing function (smooth) is the most robust and versatile option. Default is meddata. For more information, see the source code of :func:`optspex.optimize<eureka.S3_data_reduction.optspex.optimize>`.
 
+For HST/WFC3, ``meddata`` uses a separate median for each read position and scan
+direction, after background subtraction and 2D drift correction. With
+``indep_batches=False``, the first batch with usable data for a given read
+position and scan direction supplies a fixed template for subsequent batches.
+Templates with no usable source aperture, wholly unobserved aperture rows,
+or no positive source flux are retried when later batches provide usable
+data. Missing template pixels are interpolated along the dispersion direction,
+including when ``window_len=1`` disables smoothing. With
+``indep_batches=True``, templates are rebuilt independently for each batch.
+Include multiple exposures per scan direction in the template-building batch
+for a more robust median; if only one usable exposure is available at a read
+position and scan direction, that exposure supplies its template. Templates
+are reset for each aperture/background combination.
+The saved overall median image remains a diagnostic rather than the extraction
+template for individual reads.
+
 window_len
 ''''''''''
 Used during Optimal Extraction. window_len is only used when fittype = 'smooth' or 'meddata' (when computing median frame). It sets the length scale over which the data are smoothed. You can set this to 1 for no smoothing when computing median frame for fittype=meddata.
@@ -711,6 +835,14 @@ For more information, see the source code of :func:`optspex.optimize<eureka.S3_d
 median_thresh
 '''''''''''''
 Used during Optimal Extraction. Sigma threshold when flagging outliers in median frame, when fittype=meddata and window_len > 1. Default is 5.
+
+sigma_clip_cenfunc
+''''''''''''''''''
+Used during optimal spectral extraction when cleaning the median frame. This selects the ``cenfunc`` passed to ``astropy.stats.sigma_clip``. Options are ``'ma_median'`` (default), ``'nanmedian'``, or ``'median'``.
+
+sigma_clip_stdfunc
+''''''''''''''''''
+Used during optimal spectral extraction when cleaning the median frame. This selects the ``stdfunc`` passed to ``astropy.stats.sigma_clip``. Options are ``'ma_std'`` (default), ``'nanstd'``, or ``'std'``.
 
 prof_deg
 ''''''''
@@ -723,6 +855,10 @@ Only used for HST analyses. The file indices to use as reference frames for 2D d
 curvature
 '''''''''
 Current options: 'None', 'correct'. Using 'None' will not use any curvature correction and is strongly recommended against for instruments with strong curvature like NIRSpec/G395. Using 'correct' will bring the center of mass of each column to the center of the detector and perform the extraction on this straightened trace. If using 'correct', you should also be using fittype = 'meddata'.
+
+trace_y_file
+''''''''''''
+Optional path to a Stage 3 ``_SpecData.h5`` file containing a previously computed one-dimensional ``trace_y`` variable. When supplied with ``curvature = 'correct'``, this trace is used for every batch of the current reduction. With ``indep_batches = True``, the trace from the first batch is saved in the combined output. This option is not available for NIRISS, which uses separate traces for its spectral orders. This option can be useful when computing calibrated spectra.
 
 interp_method
 '''''''''''''
@@ -867,6 +1003,18 @@ nspecchan
 '''''''''
 Number of spectroscopic channels spread evenly over given wavelength range. Set to None to leave the spectrum unbinned.
 
+data_format
+'''''''''''
+Format of the Stage 4 input data. The default ``'eureka'`` reads Eureka! ``SpecData.h5`` files; other values select non-Eureka input handling.
+
+npixelbins
+''''''''''
+Number of detector pixels in each wavelength bin, used when ``nspecchan`` is not specified.
+
+npixelshift
+'''''''''''
+Number of detector pixels by which the wavelength-binning grid is shifted after locating the requested wavelength range. This changes which pixels are grouped into each bin and is useful for exploring pixel-phase and other detector systematics in MIRI LRS data. Positive values shift the binning grid toward later detector pixels. Default is ``0``.
+
 
 compute_white
 '''''''''''''
@@ -877,8 +1025,12 @@ wave_min & wave_max
 '''''''''''''''''''
 Start and End of the wavelength range being considered. Set to None to use the shortest/longest extracted wavelength from Stage 3.
 
+wave_low & wave_hi
+''''''''''''''''''
+Lower and upper wavelength edges to use for each spectral bin. If specified, these must be lists or arrays.
+
 wave_input
-'''''''''''''''''''
+''''''''''
 Path to a user supplied txt file with pre-defined wavelength bins. Two columns (separated by whitespace): first column is the lower edge of the wavelength bins and the second column is the upper edge of the wavelength bins.
 
 
@@ -886,6 +1038,10 @@ allapers
 ''''''''
 If True, run S4 on all of the apertures considered in S3. Otherwise the code will use the only or newest S3 outputs found in the inputdir. To specify a particular S3 save file, ensure that "inputdir" points to the procedurally generated folder containing that save file (e.g. set inputdir to /Data/JWST-Sim/NIRCam/Stage3/S3_2021-11-08_nircam_wfss_ap10_bg10_run1/).
 When ``allapers`` is ``True``, ``inputdir`` can include glob-style patterns to restrict which previous-stage aperture/background folders are processed. For example, setting ``inputdir`` to ``Stage3/S3_*_run*/ap5_bg*`` and ``allapers`` to ``True`` runs Stage 4 for aperture 5 over all matching background settings.
+
+s4_order
+''''''''
+The NIRISS spectral order to retain when generating light curves. Set to ``None`` to retain all available orders (default).
 
 
 mask_columns
@@ -985,6 +1141,10 @@ compute_ld
 ''''''''''
 Whether or not to compute limb-darkening coefficients using exotic-ld.
 
+spam_file
+'''''''''
+Path to the SPAM limb-darkening coefficient file, required when ``compute_ld='spam'``. It has no default when that mode is selected.
+
 metallicity
 '''''''''''
 Used by exotic-ld if compute_ld=True. The metallicity of the star.
@@ -1025,6 +1185,10 @@ If True and when exotic_ld_grid = phoenix, Eureka! rescales the PHOENIX mu/inten
 custom_si_grid
 ''''''''''''''
 If exotic_ld_grid = custom, supply the fully qualified path to your stellar intensity grid file here.
+
+minmu
+'''''
+Minimum stellar-disk ``mu`` value used when calculating limb-darkening coefficients with exotic-ld. Default is ``0.1``.
 
 isplots_S4
 ''''''''''
@@ -1074,7 +1238,7 @@ Stage 4cal
 
 t0
 ''
-Transit or eclipse midpoint (in days).
+Transit or eclipse midpoint (in days), or a list of midpoints. A single midpoint selects one event. For an observation with multiple events, supply their midpoints so all of them are excluded from each baseline using ``t14``. Midpoints within the observation window are used as provided. Midpoints outside the window are shifted by whole orbital periods to the equivalent event nearest the mean observation time.
 
 
 time_offset
@@ -1109,13 +1273,23 @@ Optional. Total transit duration, from t1 to t4 (see image below).  The data poi
 
 t23
 '''
-Optional.  Full transit duration, from t2 to t3 (see image below).  The data points between t2 and t3 are used to determine the in-transit flux.  When not given, t23 is computed using the orbital parameters above.  When given, the orbital parameters are ignored.
+Optional. Full transit duration, from t2 to t3 (see image below). The data points between t2 and t3 are used to determine the in-occultation flux. If unset, Stage 4cal computes ``t23`` from the orbital parameters above. If those parameters describe a grazing occultation, Stage 4cal warns, saves the baseline spectrum, and writes NaN for the in-occultation flux and uncertainties.
 
 .. image:: ../media/transit_shape2.png
 
 base_dur
 ''''''''
-Baseline duration used before t1 and after t4 (in days).  Flux for the baseline region combines data points from (t1 - base_dur) to t1 and from t4 to (t4 + base_dur).
+Baseline duration used before t1 and after t4 (in days). If unset, all out-of-occultation samples are eligible for the baseline. If set, samples must also be within ``base_dur`` of t1 or t4 on the baseline side. Stage 4cal raises an error if an event has no usable baseline samples.
+
+
+exclude_time_ranges
+'''''''''''''''''''
+Optional. Time interval or list of intervals to exclude from both the baseline
+and in-occultation spectra, for example ``[0.0, 0.02]`` or
+``[[0.0, 0.02], [0.3, 0.31]]``. Each interval includes both endpoints and uses
+the same units and offset-relative time convention as ``t0``: ``time_offset``
+is added to the specified times. Excluded samples are also omitted from
+time-axis outlier detection. Defaults to None.
 
 
 apcorr
@@ -1174,6 +1348,14 @@ allapers
 ''''''''
 Boolean to determine whether Stage 5 is run on all the apertures considered in Stage 4. If False, will just use the most recent output in the input directory.
 When ``allapers`` is ``True``, ``inputdir`` can include glob-style patterns to restrict which previous-stage aperture/background folders are processed. For example, setting ``inputdir`` to ``Stage4/S4_*_run*/ap5_bg*`` and ``allapers`` to ``True`` runs Stage 5 for aperture 5 over all matching background settings.
+
+skip_channels
+'''''''''''''
+List of wavelength-channel indices to omit from the Stage 5 fit.
+
+wl_groups
+'''''''''
+Optional integer group labels for wavelength channels. Channels with the same label share fitted parameters where supported.
 
 multwhite
 '''''''''
@@ -1318,9 +1500,9 @@ lsq_method
 ^^^^^^^^^^
 Least-squares fitting method: one of any of the scipy.optimize.minimize least-squares methods.  We recommend using Powell.
 
-lsq_tolerance
-^^^^^^^^^^^^^
-Float to determine the tolerance of the scipy.optimize.minimize method.
+lsq_tol
+^^^^^^^
+Float specifying the tolerance of the scipy.optimize.minimize method. Default is ``1e-7``.
 
 lsq_maxiter
 ^^^^^^^^^^^
@@ -1334,6 +1516,10 @@ The following set the parameters for running emcee.
 old_chain
 ^^^^^^^^^
 Output folder containing previous emcee chains to resume previous runs. To start from scratch, set to None.
+
+old_fitparams
+^^^^^^^^^^^^^
+Path, relative to ``topdir``, to a previous Stage 5 fit-parameter output used to initialize a new fit.
 
 lsq_first
 ^^^^^^^^^
@@ -1350,6 +1536,12 @@ Integer. The number of walkers to use.
 run_nburn
 ^^^^^^^^^
 Integer. The number of burn-in steps to run.
+
+stretch_scale
+^^^^^^^^^^^^^
+Float controlling the scale of emcee's stretch-move proposals. Defaults to
+``2.0``. Larger values propose broader moves, while smaller values propose
+narrower moves. This value must be greater than ``1``.
 
 
 Dynesty Fitting Parameters
@@ -1585,7 +1777,8 @@ Available fitting parameters are:
       - ``lor_t0`` - The midpoint of the Lorentzian.
       - ``lor_power`` - The exponent, ``p``, in a modified Lorentzian with functional form, ``1/(1+x^p)``.  The default is 2, representing a standard Lorentzian.
 
-         The Lorentzian model is defined as: ``lorentzian = 1 + lor_amp/(1 + x**lor_power)``, such that ``x = 2*(time-lor_t0)/lor_hwhm``.
+         The symmetric Lorentzian model uses ``lorentzian = 1 + lor_amp/(1 + x**lor_power)``, where ``x = abs(time-lor_t0)/lor_hwhm``.
+         For fits made before v1.5, halve the symmetric ``lor_hwhm`` starting value and prior parameters to retain the same width in time. For a log-uniform prior, subtract ``ln(2)`` from the log bounds.
    - Stellar Variability Parameters, Quasi-Periodic Pulsations
       - ``osc_amp`` - The initial amplitude of the sinusoidal function.
       - ``osc_amp_decay`` - The rate of amplitude damping.
@@ -1631,6 +1824,7 @@ Available fitting parameters are:
       - ``step0`` and ``steptime0`` - The step size and time for the first step function (useful for removing mirror segment tilt events).
 
          For additional steps, simply increment the integer at the end (e.g. ``step1`` and ``steptime1``).  The change in flux is relative to the flux from the previous step.
+         Specify each ``steptime#`` on the Stage 5 light curve time axis after subtracting ``time_offset``. To migrate values from before v1.5, add the first integration's time on that axis to each old step time and the location of its prior. For multi-visit white-light fits, use each visit's own first integration time and specify visit-specific parameters if needed.
       - ``xpos`` - Coefficient for linear decorrelation against drift/jitter in the x direction (spectral direction for spectroscopy data).
       - ``xwidth`` - Coefficient for linear decorrelation against changes in the PSF width in the x direction (cross-correlation width in the spectral direction for spectroscopy data).
       - ``ypos`` - Coefficient for linear decorrelation against drift/jitter in the y direction (spatial direction for spectroscopy data).
@@ -1706,17 +1900,17 @@ also be a list unless you want the same value applied to all y_params.
 y_label_units
 '''''''''''''
 The formatted string for the units you want on the label of the y-axis. For example '(ppm)', '(seconds)',
-or '(days$^{-1})$'. Set to None to automatically add any implied units from y_scalars
-(e.g. ppm if y_scalars=1e6), or set to '' to force no units. If y_params is a list, then y_label_units
+or '(days$^{-1})$'. Set to None to automatically add any implied units from y_scalar
+(e.g. ppm if y_scalar=1e6), or set to '' to force no units. If y_params is a list, then y_label_units
 must also be a list unless you want the same value applied to all y_params.
 
-y_scalars
-'''''''''
+y_scalar
+''''''''
 This parameter can be used to rescale the y-axis. If set to 100, the y-axis will be in units of
 percent. If set to 1e6, the y-axis will be in units of ppm. If set to any other value other than
 1, 100, 1e6, then the y-axis will simply be multiplied by that value and the scalar will be noted
-in the y-axis label. If y_params is a list, then y_scalars must also be a list unless you want the
-same value applied to all y_params.
+in the y-axis label. If y_params is a list, then y_scalar must also be a list unless you want the
+same value applied to all y_params. Default is ``1``.
 
 x_unit
 ''''''
@@ -1741,8 +1935,8 @@ Harmonica strings angle (in degrees) to include in morning/evening limb calculat
 
 .. image:: ../media/HarmonicaStringAngle_60.png
 
-ncol
-''''
+ncols
+'''''
 The number of columns you want in your LaTeX formatted tables. Defaults to 4.
 
 star_Rad
@@ -1826,3 +2020,11 @@ The zorder of the model on the plot (0 for beneath the data, 1 for above the dat
 model_delimiter
 '''''''''''''''
 Delimiter between columns. Typical options: None (for whitespace), ',' for comma.
+
+wave_units
+''''''''''
+Units used when writing wavelength values in the Stage 6 outputs. Default is ``'microns'``.
+
+time_units
+''''''''''
+Time units or time scale used when writing time values in the Stage 6 outputs. The default is ``BMJD_TDB``.

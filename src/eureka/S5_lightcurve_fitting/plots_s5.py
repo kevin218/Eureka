@@ -1,5 +1,5 @@
 import os
-import sys
+import warnings
 from copy import deepcopy
 
 import matplotlib.pyplot as plt
@@ -9,7 +9,7 @@ from matplotlib import rcParams
 try:
     from mc3.stats import time_avg
 except ModuleNotFoundError:
-    print("Could not import MC3. No RMS time-averaging plots will be made.")
+    time_avg = None
 import astropy.units as unit
 import corner
 import fleck
@@ -20,7 +20,6 @@ try:
 except ModuleNotFoundError:
     # Harmonica hasn't been installed
     pass
-import warnings
 
 warnings.filterwarnings("ignore", message='Ignoring specified arguments in '
                                           'this call because figure with num')
@@ -327,12 +326,14 @@ def plot_rms(lc, model, meta, fitter):
         raise ValueError(f'Expected type str for fitter, instead received a '
                          f'{type(fitter)}')
 
+    if time_avg is None:
+        warnings.warn("Could not import MC3. No RMS time-averaging plots will "
+                      "be made.")
+        return
+
     model_eval = model.eval(incl_GP=True)
 
     for channel in lc.fitted_channels:
-        if 'mc3.stats' not in sys.modules:
-            # If MC3 failed to load, exit for loop
-            break
         flux = deepcopy(lc.flux)
         model_lc = deepcopy(model_eval)
 
@@ -561,7 +562,7 @@ def plot_chain(samples, lc, meta, freenames, fitter='emcee', burnin=False,
 
 @plots.apply_style
 def plot_res_distr(lc, model, meta, fitter):
-    """Plot the normalized distribution of residuals + a Gaussian. (Fig 5302)
+    """Plot the normalized distribution of residuals + a Gaussian. (Fig 5502)
 
     Parameters
     ----------
@@ -581,7 +582,7 @@ def plot_res_distr(lc, model, meta, fitter):
     model_eval = model.eval(incl_GP=True)
 
     for channel in lc.fitted_channels:
-        fig = plt.figure(5302)
+        fig = plt.figure(5502)
         fig.set_size_inches(8, 6, forward=True)
         fig.clf()
 
@@ -610,7 +611,7 @@ def plot_res_distr(lc, model, meta, fitter):
         else:
             ch_number = str(channel).zfill(len(str(lc.nchannel)))
             fname_tag = f'ch{ch_number}'
-        fname = (f'figs{os.sep}fig5302_{fname_tag}_res_distri_{fitter}'
+        fname = (f'figs{os.sep}fig5502_{fname_tag}_res_distri_{fitter}'
                  + plots.get_filetype())
         plt.savefig(meta.outputdir+fname, bbox_inches='tight', dpi=300)
         if not meta.hide_plots:

@@ -2,6 +2,7 @@
 import astraeus.xarrayIO as xrio
 import numpy as np
 from astropy.io import fits
+from stdatamodels.jwst import datamodels
 
 from ..lib import meanerr as me
 from ..lib.util import read_time, supersample
@@ -36,20 +37,27 @@ def read(filename, data, meta, log):
     log : logedit.Logedit
         The current log.
     '''
-    hdulist = fits.open(filename)
+    # Returned arrays must remain usable without locking the source FITS file.
+    with fits.open(filename, memmap=False) as hdulist:
+        # Load master and science headers
+        data.attrs['filename'] = filename
+        data.attrs['mhdr'] = hdulist[0].header
+        data.attrs['shdr'] = hdulist['SCI', 1].header
 
-    # Load master and science headers
-    data.attrs['filename'] = filename
-    data.attrs['mhdr'] = hdulist[0].header
-    data.attrs['shdr'] = hdulist['SCI', 1].header
+        data.attrs['intstart'] = data.attrs['mhdr']['INTSTART']-1
+        data.attrs['intend'] = data.attrs['mhdr']['INTEND']
 
-    data.attrs['intstart'] = data.attrs['mhdr']['INTSTART']-1
-    data.attrs['intend'] = data.attrs['mhdr']['INTEND']
-
-    sci = hdulist['SCI', 1].data
-    err = hdulist['ERR', 1].data
-    dq = hdulist['DQ', 1].data
-    v0 = hdulist['VAR_RNOISE', 1].data
+        sci = hdulist['SCI', 1].data
+        err = hdulist['ERR', 1].data
+        dq = hdulist['DQ', 1].data
+        v0 = hdulist['VAR_RNOISE', 1].data
+        if 'WAVELENGTH' in hdulist:
+            wave_2d_file = hdulist['WAVELENGTH', 1].data
+        if 'INT_TIMES' in hdulist:
+            int_times = hdulist['INT_TIMES', 1].data
+        else:
+            with datamodels.open(filename) as model:
+                int_times = np.array(model.int_times, copy=True)
 
     try:
         data.attrs['intstart'] = data.attrs['mhdr']['INTSTART']-1
@@ -61,17 +69,14 @@ def read(filename, data, meta, log):
         data.attrs['intstart'] = 0
         data.attrs['intend'] = sci.shape[0]
 
-    meta.filter = data.attrs['mhdr']['FILTER']
+    if getattr(meta, 'filter', None) is None:
+        meta.filter = data.attrs['mhdr']['FILTER']
 
-    if hdulist[0].header['CHANNEL'] == 'LONG':
-        # Spectroscopy will have "LONG" as CHANNEL
-        meta.photometry = False
-        if not meta.poly_wavelength:
-            # Use the FITS data
-            wave_2d = hdulist['WAVELENGTH', 1].data
-        elif meta.filter == 'F322W2':
+    if not meta.photometry:
+        wave_2d = wave_2d_file
+        if meta.poly_wavelength and meta.filter == 'F322W2':
             # The new way, using the polynomial model Everett Schlawin computed
-            X = np.arange(hdulist['WAVELENGTH', 1].data.shape[1], dtype=float)
+            X = np.arange(wave_2d_file.shape[1], dtype=float)
             if meta.wave_pixel_offset is not None:
                 if meta.firstFile:
                     log.writelog('\n  Offsetting polynomial wavelength '
@@ -85,10 +90,10 @@ def read(filename, data, meta, log):
                        - 0.002874123523765872*Xprime**3)
             # Convert 1D array to 2D
             wave_2d = np.repeat(wave_2d[np.newaxis],
-                                hdulist['WAVELENGTH', 1].data.shape[0], axis=0)
-        elif meta.filter == 'F444W':
+                                wave_2d_file.shape[0], axis=0)
+        elif meta.poly_wavelength and meta.filter == 'F444W':
             # The new way, using the polynomial model Everett Schlawin computed
-            X = np.arange(hdulist['WAVELENGTH', 1].data.shape[1], dtype=float)
+            X = np.arange(wave_2d_file.shape[1], dtype=float)
             if meta.wave_pixel_offset is not None:
                 if meta.firstFile:
                     log.writelog('\n  Offsetting polynomial wavelength '
@@ -100,7 +105,7 @@ def read(filename, data, meta, log):
                        + 0.979649332832983*Xprime)
             # Convert 1D array to 2D
             wave_2d = np.repeat(wave_2d[np.newaxis],
-                                hdulist['WAVELENGTH', 1].data.shape[0], axis=0)
+                                wave_2d_file.shape[0], axis=0)
         # Increase pixel resolution along cross-dispersion direction
         if meta.expand > 1:
             log.writelog(f'    Super-sampling y axis from {sci.shape[1]} ' +
@@ -112,9 +117,7 @@ def read(filename, data, meta, log):
             v0 = supersample(v0, meta.expand, 'flux', axis=1)
             wave_2d = supersample(wave_2d, meta.expand, 'wave', axis=0)
 
-    elif hdulist[0].header['CHANNEL'] == 'SHORT':
-        # Photometry will have "SHORT" as CHANNEL
-        meta.photometry = True
+    else:
         # The DISPAXIS argument does not exist in the header of the photometry
         # data. Added it here so that code in other sections doesn't have to
         # be changed
@@ -134,7 +137,6 @@ def read(filename, data, meta, log):
             meta.phot_wave = 2.121
 
     # Record integration mid-times in BMJD_TDB
-    int_times = hdulist['INT_TIMES', 1].data
     if meta.time_file is not None:
         time = read_time(meta, data, log)
     elif len(int_times['int_mid_BJD_TDB']) == 0:
@@ -345,8 +347,9 @@ def fit_bg(dataim, datamask, n, meta, isplots=0):
         The current integration number.
     """
     if meta.bg_dir == 'RxR':
+        # The ECF specifies the last excluded column.
         bg, mask = background.fitbg(dataim, meta, datamask, meta.bg_x1,
-                                    meta.bg_x2, deg=meta.bg_deg,
+                                    meta.bg_x2 + 1, deg=meta.bg_deg,
                                     threshold=meta.p3thresh, isrotate=0,
                                     isplots=isplots)
     else:
@@ -642,7 +645,7 @@ def calibrated_spectra(data, meta, log):
     return data
 
 
-def straighten_trace(data, meta, log, m):
+def straighten_trace(data, meta, log, m, trace_y=None):
     """Instrument-specific wrapper for straighten.straighten_trace
 
     Parameters
@@ -663,7 +666,7 @@ def straighten_trace(data, meta, log, m):
     meta : eureka.lib.readECF.MetaClass
         The updated metadata object.
     """
-    return straighten.straighten_trace(data, meta, log, m)
+    return straighten.straighten_trace(data, meta, log, m, trace_y=trace_y)
 
 
 def residualBackground(data, meta, m, vmin=None, vmax=None):

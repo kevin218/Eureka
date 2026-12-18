@@ -2,10 +2,14 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import xarray as xr
 from astropy.convolution import Box1DKernel, convolve
 from tests.unit.helpers import RecordingLog
 
-from eureka.S4_generate_lightcurves import drift, outliers, s4_genLC
+from eureka.lib.readECF import MetaClass
+from eureka.S4_generate_lightcurves import (drift, outliers, plots_s4,
+                                            s4_genLC, wfc3)
+from eureka.S4cal_StellarSpectra import s4cal_StellarSpec as s4cal
 
 
 class _Values:
@@ -14,6 +18,127 @@ class _Values:
 
     def __getitem__(self, key):
         return self.values[key]
+
+
+@pytest.mark.parametrize('time_axis', ['x', 'y'])
+@pytest.mark.parametrize('wave_low, wave_hi, expected_edges', [
+    pytest.param([1., 1.6], [1.3, 2.], [1., 1.3, 1.6, 2.], id='gapped'),
+    pytest.param([1., 1.5], [1.5, 2.], [1., 1.5, 2.], id='contiguous'),
+])
+def test_drift_plot_marks_all_unique_bin_edges(
+        monkeypatch, time_axis, wave_low, wave_hi, expected_edges):
+    """Show both ends of gapped bins without duplicating shared boundaries."""
+    monkeypatch.setattr(plots_s4.plt, 'savefig', lambda *args, **kwargs: None)
+    monkeypatch.setattr(plots_s4.plt, 'pause', lambda *args, **kwargs: None)
+    wave = np.linspace(1., 2., 12)
+    spectrum = xr.DataArray(np.ones((4, 12)), dims=('time', 'x'))
+    meta = SimpleNamespace(
+        inst='nircam', wave_min=1., wave_max=2., n_int=4,
+        time_axis=time_axis, vmin=.95, vmax=1.05,
+        wave=(np.array(wave_low) + np.array(wave_hi))/2,
+        wave_low=np.array(wave_low), wave_hi=np.array(wave_hi),
+        nspecchan=2, maed_s4=1., outputdir='', hide_plots=False,
+    )
+    try:
+        plots_s4.lc_driftcorr(meta, wave, spectrum,
+                              optmask=xr.zeros_like(spectrum, dtype=bool))
+
+        axis = plots_s4.plt.figure(4101).axes[0]
+        secondary = axis.child_axes[0]
+        ticks = (secondary.get_xticks() if time_axis == 'y' else
+                 secondary.get_yticks())
+        np.testing.assert_allclose(ticks, expected_edges)
+        segments = np.array(axis.collections[-1].get_segments())
+        wave_axis = 0 if time_axis == 'y' else 1
+        np.testing.assert_allclose(segments[:, 0, wave_axis], expected_edges)
+    finally:
+        plots_s4.plt.close(4101)
+
+
+def test_sum_reads_propagates_rescaled_flux_errors_and_variances():
+    """Missing reads reduce information even when flux is rescaled."""
+    flux = np.array([[10., 10., 30., 70.],
+                     [20., 20., 999., 90.],
+                     [40., 40., 40., 40.],
+                     [50., 50., 50., 50.]])
+    err = np.repeat([[1.], [2.], [3.], [4.]], 4, axis=1)
+    mask = np.array([[False, True, False, True],
+                     [False, False, True, True],
+                     [False, True, False, False],
+                     [False, False, False, False]])
+    spec = xr.Dataset(
+        {'optspec': (['time', 'x'], flux),
+         'opterr': (['time', 'x'], err),
+         'optmask': (['time', 'x'], mask),
+         'stdspec': (['time', 'x'], 2*flux),
+         'stdvar': (['time', 'x'], 4*err**2)},
+        coords={'time': np.arange(4, dtype=float), 'x': np.arange(4)},
+    )
+    for key in ('centroid_x', 'centroid_y', 'guess', 'scandir'):
+        spec[key] = (['time'], np.zeros(4))
+    lc = xr.Dataset(
+        {'data': (['time'], np.ones(4)),
+         'centroid_x': spec.centroid_x,
+         'centroid_y': spec.centroid_y,
+         'scandir': spec.scandir},
+        coords={'time': spec.time},
+    )
+    meta = SimpleNamespace(nreads=2, correctDrift=False)
+
+    spec, lc, meta = wfc3.sum_reads(spec, lc, meta)
+
+    expected_flux = [[30., 40., 60., np.nan], [90., 100., 90., 90.]]
+    expected_err = [[np.sqrt(5), 4., 2., np.nan], [5., 8., 5., 5.]]
+    expected_stdvar = [[20., 64., 16., np.nan], [100., 256., 100., 100.]]
+    np.testing.assert_allclose(spec.optspec.values, expected_flux)
+    np.testing.assert_allclose(spec.opterr.values, expected_err)
+    np.testing.assert_allclose(spec.stdspec.values, 2*np.array(expected_flux))
+    np.testing.assert_allclose(spec.stdvar.values, expected_stdvar)
+    np.testing.assert_array_equal(spec.optmask.values,
+                                  [[False, False, False, True],
+                                   [False, False, False, False]])
+    np.testing.assert_allclose(spec.time.values, [0.5, 2.5])
+    np.testing.assert_allclose(lc.time.values, [0.5, 2.5])
+    assert spec.sizes['time'] == lc.sizes['time'] == 2
+    assert meta.nreads == 1
+    assert meta.n_int == 2
+
+
+def test_sum_reads_averages_covariates_from_unmasked_reads():
+    """A padded read must not leave NaN centroids on recovered exposures."""
+    mask = np.array([[True, True], [False, False],
+                     [False, False], [False, False]])
+    covariates = {
+        'centroid_x': [np.nan, 5.0, 10.0, 12.0],
+        'centroid_y': [np.nan, 20.0, 30.0, 32.0],
+        'centroid_sx': [np.nan, 2.0, 4.0, 6.0],
+        'centroid_sy': [np.nan, 3.0, 5.0, 7.0],
+    }
+    spec = xr.Dataset(
+        {'optspec': (['time', 'x'], np.ones((4, 2))),
+         'opterr': (['time', 'x'], np.ones((4, 2))),
+         'optmask': (['time', 'x'], mask),
+         'stdspec': (['time', 'x'], np.ones((4, 2))),
+         'stdvar': (['time', 'x'], np.ones((4, 2)))},
+        coords={'time': [0.0, 2.0, 10.0, 14.0], 'x': [0, 1]},
+    )
+    lc = xr.Dataset(
+        {'data': (['time'], np.ones(4))},
+        coords={'time': spec.time},
+    )
+    for name, values in covariates.items():
+        spec[name] = (['time'], values)
+        lc[name] = (['time'], values)
+
+    spec, lc, _ = wfc3.sum_reads(
+        spec, lc, SimpleNamespace(nreads=2, correctDrift=False)
+    )
+
+    for dataset in (spec, lc):
+        np.testing.assert_allclose(dataset.centroid_x.values, [5.0, 11.0])
+        np.testing.assert_allclose(dataset.centroid_y.values, [20.0, 31.0])
+        np.testing.assert_allclose(dataset.centroid_sx.values, [2.0, 5.0])
+        np.testing.assert_allclose(dataset.centroid_sy.values, [3.0, 6.0])
 
 
 def test_highpassfilt_matches_boxcar_convolution_with_extend_boundary():
@@ -85,6 +210,7 @@ def test_get_outliers_flags_noisy_spectral_column_and_returns_plot_payload():
 
     np.testing.assert_array_equal(flagged, [noisy_col])
     assert pp['maed'][noisy_col] > 1e5
+    assert pp['x'][-1] == nwave - 1
     assert pp['x_maed_outliers'].tolist() == [noisy_col]
     assert set(pp) == {
         'x', 'x_mask', 'x_maed_outliers', 'x_dev_outliers', 'maed', 'dev',
@@ -155,6 +281,25 @@ def test_compute_wavelength_bins_discards_partial_final_pixel_bin(wave_max):
     np.testing.assert_allclose(result.wave_low, [2.5, 5.5])
     np.testing.assert_allclose(result.wave_hi, [5.5, 8.5])
     np.testing.assert_allclose(result.wave, [4.0, 7.0])
+    assert result.nspecchan == 2
+
+
+def test_compute_wavelength_bins_uses_midpoints_on_nonuniform_grid():
+    """Pixel-bin boundaries fall between adjacent detector pixels."""
+    wave = np.array([1.0, 1.2, 1.5, 1.9, 2.4, 3.0,
+                     3.7, 4.5, 5.4, 6.4, 7.5, 8.7])
+    meta = SimpleNamespace(wave_input=None, nspecchan=None, npixelbins=3,
+                           npixelshift=0, wave_min=1.5, wave_max=4.5,
+                           wave_low=None, wave_hi=None)
+
+    result = s4_genLC.compute_wavelength_bins(meta, wave, RecordingLog())
+
+    np.testing.assert_allclose(result.wave_low, [1.35, 2.7])
+    np.testing.assert_allclose(result.wave_hi, [2.7, 4.95])
+    np.testing.assert_allclose(result.wave, [2.025, 3.825])
+    for wave_low, wave_hi in zip(result.wave_low, result.wave_hi):
+        pixels = wave[(wave >= wave_low) & (wave < wave_hi)]
+        assert pixels.size == meta.npixelbins
     assert result.nspecchan == 2
 
 
@@ -255,7 +400,7 @@ def test_compute_wavelength_bins_raises_when_pixel_range_is_missing():
 
 
 def test_compute_spectral_lightcurve_averages_masked_columns_and_errors():
-    """S4 spectral binning should average flux and propagate uncertainties."""
+    """S4 binning accounts for missing columns in flux and uncertainty."""
     optspec = np.array([[10.0, 12.0, 14.0],
                         [20.0, 22.0, 24.0]])
     opterr = np.array([[1.0, 2.0, 3.0],
@@ -267,8 +412,8 @@ def test_compute_spectral_lightcurve_averages_masked_columns_and_errors():
         optspec, opterr, optmask, np.array([0, 1, 2]), return_mask=True
     )
 
-    np.testing.assert_allclose(lc_data, [12.0, 22.0])
-    np.testing.assert_allclose(lc_err, [np.sqrt(10)/2, np.sqrt(56)/3])
+    np.testing.assert_allclose(lc_data, [24*56/102, 22.0])
+    np.testing.assert_allclose(lc_err, [np.sqrt(10)*56/102, np.sqrt(56)/3])
     np.testing.assert_array_equal(lc_mask, [False, False])
 
 
@@ -287,3 +432,243 @@ def test_compute_spectral_lightcurve_masks_fully_masked_integrations():
     assert lc_data[1] == pytest.approx(20.0)
     assert lc_err[1] == pytest.approx(2.0)
     np.testing.assert_array_equal(lc_mask, [True, False])
+
+
+@pytest.mark.parametrize('t0', [61287.1873, 61287.3, 61287.2173 + 5.3588,
+                                61287.1873 - 68*5.3588])
+def test_s4cal_shift_t0_to_window_keeps_or_moves_t0_into_window(t0):
+    """t0 should end up within half a period of the mean observation time."""
+    time = np.linspace(61287.0473, 61287.3870, 100)
+    period = 5.3588
+
+    shifted = s4cal.shift_t0_to_window(t0, period, time)
+
+    assert abs(shifted - np.mean(time)) <= period/2
+    assert (shifted - t0)/period == pytest.approx(
+        round((shifted - t0)/period))
+
+
+def test_s4cal_shift_t0_to_window_does_not_move_t0_already_in_window():
+    """Regression test: t0 earlier than the mean time was shifted an orbit."""
+    time = np.linspace(61287.0473, 61287.3870, 100)
+
+    shifted = s4cal.shift_t0_to_window(61287.1873, 5.3588, time)
+
+    assert shifted == pytest.approx(61287.1873)
+
+
+@pytest.fixture
+def run_s4cal_photometry(tmp_path, monkeypatch):
+    time = np.arange(31, dtype=float)
+
+    def run(t0, base_dur=None, rejected=None, inc=90, t23=2,
+            exclude_time_ranges=None, time_offset=0, spectroscopy=False,
+            seen_masks=None, spectral_mask=None):
+        flux = 100.0 + time
+        for center, level in zip(np.atleast_1d(t0), [90, 80, 70]):
+            flux[center-2:center+3] = [level + 8, level - 1, level,
+                                       level + 1, level + 8]
+        if spectroscopy:
+            wavelengths = np.arange(5, dtype=float) + 1
+            spectra = flux[:, None] * (1 + wavelengths[None, :] / 10)
+            optmask = np.zeros(spectra.shape, dtype=bool)
+            optmask[8, 0] = True
+            if spectral_mask is not None:
+                optmask |= spectral_mask
+            spec = xr.Dataset(
+                {'optspec': (('time', 'wavelength'), spectra),
+                 'optmask': (('time', 'wavelength'), optmask),
+                 'wave_1d': ('wavelength', wavelengths)},
+                coords={'time': time + time_offset})
+            spec.optspec.attrs.update(flux_units='electron', time_units='days',
+                                      wave_units='micron')
+        else:
+            spec = xr.Dataset(
+                {'aplev': ('time', flux), 'wave_1d': ('wavelength', [2.0])},
+                coords={'time': time + time_offset})
+            spec.aplev.attrs.update(flux_units='electron', time_units='days')
+        spec.wave_1d.attrs['wave_units'] = 'micron'
+
+        (tmp_path / 'S4cal_test.ecf').write_text(
+            f'topdir {str(tmp_path)!r}\ninputdir Stage3\noutputdir Stage4cal\n'
+            f't0 {t0!r}\nperiod 10\nbase_dur {base_dur!r}\n'
+            f'time_offset {time_offset}\n'
+            f'exclude_time_ranges {exclude_time_ranges!r}\n'
+            f'rprs 0.1\nars 5\ninc {inc}\nt14 4\nt23 {t23}\n'
+            'isplots_S4cal 2\nverbose False\n')
+        s3_meta = MetaClass(topdir=tmp_path, outputdir='Stage3', s3_logname='',
+                            filename_S3_SpecData='input.h5',
+                            photometry=not spectroscopy)
+        monkeypatch.setattr(s4cal.xrio, 'readXR', lambda *args: spec)
+        if rejected is None:
+            rejected = np.zeros(time.size, dtype=bool)
+
+        def reject(data, *args, mask=None, **kwargs):
+            if mask is not None:
+                if seen_masks is not None:
+                    seen_masks.append(np.copy(mask))
+                return mask | (rejected[:, None] if data.ndim == 2
+                               else rejected)
+            return np.zeros(data.shape, dtype=bool)
+
+        monkeypatch.setattr(s4cal, 'sigrej', reject)
+        selections = []
+
+        def record_plot(optspec, times, meta, *args, **kwargs):
+            selections.append((np.flatnonzero(meta.baseline_mask),
+                               np.flatnonzero(meta.occultation_mask)))
+            return None, None
+
+        monkeypatch.setattr(s4cal, 'plot_whitelc', record_plot)
+        monkeypatch.setattr(s4cal, 'plot_stellarSpec', lambda *args: None)
+        _, _, result = s4cal.medianCalSpec(
+            'test', ecf_path=tmp_path, s3_meta=s3_meta)
+        return result, selections, flux
+
+    return run
+
+
+def test_s4cal_multiple_events_keep_times_and_exclude_all_from_baselines(
+        run_s4cal_photometry):
+    result, selections, flux = run_s4cal_photometry([5, 15, 25])
+    expected_baseline = np.r_[0:3, 8:13, 18:23, 28:31]
+    np.testing.assert_array_equal(result.time.values, [5, 15, 25])
+    np.testing.assert_allclose(result.ecl_flux.values.ravel(), [90, 80, 70])
+    np.testing.assert_allclose(result.base_flux.values.ravel(),
+                               np.median(flux[expected_baseline]))
+    for center, (baseline, occultation) in zip([5, 15, 25], selections,
+                                               strict=True):
+        np.testing.assert_array_equal(baseline, expected_baseline)
+        np.testing.assert_array_equal(occultation,
+                                      [center-1, center, center+1])
+
+
+@pytest.mark.parametrize('base_dur, expected_baseline', [
+    (None, np.r_[0:13, 18:31]),
+    (3, np.r_[10:13, 18:21]),
+])
+def test_s4cal_scalar_t0_includes_baseline_boundaries(
+        run_s4cal_photometry, base_dur, expected_baseline):
+    result, selections, flux = run_s4cal_photometry(15, base_dur)
+    [(baseline, occultation)] = selections
+    np.testing.assert_array_equal(result.time.values, [15])
+    np.testing.assert_array_equal(baseline, expected_baseline)
+    np.testing.assert_array_equal(occultation, [14, 15, 16])
+    assert result.base_flux.item() == np.median(flux[expected_baseline])
+    assert result.base_ferr.item() == pytest.approx(
+        np.std(flux[expected_baseline]) / np.sqrt(expected_baseline.size))
+    assert result.ecl_flux.item() == 90
+
+
+@pytest.mark.parametrize('base_dur, rejected', [
+    (0, None),  # No samples in the baseline window.
+    (None, np.abs(np.arange(31) - 15) > 2),  # All baseline samples flagged.
+])
+def test_s4cal_reports_empty_baseline(
+        run_s4cal_photometry, base_dur, rejected):
+    with pytest.raises(ValueError, match=r'No usable baseline data.*t0=15'):
+        run_s4cal_photometry(15, base_dur, rejected)
+
+
+def test_s4cal_grazing_occultation_saves_baseline_and_warns(
+        run_s4cal_photometry):
+    # This inclination gives an impact parameter between 1 - rprs and 1 + rprs.
+    with pytest.warns(UserWarning, match='Grazing occultation') as warnings:
+        result, selections, flux = run_s4cal_photometry(15, inc=78.5, t23=None)
+
+    assert len(warnings) == 1
+    [(baseline, occultation)] = selections
+    np.testing.assert_array_equal(baseline, np.r_[0:13, 18:31])
+    assert occultation.size == 0
+    assert result.base_flux.item() == np.median(flux[baseline])
+    assert np.isfinite(result.base_ferr.item())
+    for name in ('ecl_flux', 'ecl_fstd', 'ecl_ferr'):
+        assert np.isnan(result[name].item())
+
+
+@pytest.mark.parametrize('spectroscopy', [False, True])
+def test_s4cal_excludes_time_ranges_from_clipping_and_spectra(
+        run_s4cal_photometry, spectroscopy):
+    seen_masks = []
+    result, selections, flux = run_s4cal_photometry(
+        15, exclude_time_ranges=[[0, 2], [15, 15], [17, 18]],
+        time_offset=60000, spectroscopy=spectroscopy, seen_masks=seen_masks)
+    [(baseline, occultation)] = selections
+    expected_baseline = np.r_[3:13, 19:31]
+    np.testing.assert_array_equal(baseline, expected_baseline)
+    np.testing.assert_array_equal(occultation, [14, 16])
+    expected_excluded = np.isin(np.arange(31), [0, 1, 2, 15, 17, 18])
+    if spectroscopy:
+        np.testing.assert_array_equal(seen_masks[0][:, 1], expected_excluded)
+        assert seen_masks[0][8, 0]  # Stage 3's spectral mask is retained.
+        np.testing.assert_allclose(result.ecl_flux.values[:, 0],
+                                   90 * (1 + np.arange(1, 6) / 10))
+    else:
+        np.testing.assert_array_equal(seen_masks[0], expected_excluded)
+        assert result.base_flux.item() == np.median(flux[expected_baseline])
+        assert result.ecl_flux.item() == 90
+        assert result.ecl_ferr.item() == pytest.approx(1 / np.sqrt(2))
+
+
+def test_s4cal_single_exclusion_and_empty_selections(run_s4cal_photometry):
+    result, selections, flux = run_s4cal_photometry(
+        15, exclude_time_ranges=[0, 2])
+    np.testing.assert_array_equal(selections[0][0], np.r_[3:13, 18:31])
+    assert result.base_flux.item() == np.median(flux[selections[0][0]])
+    with pytest.raises(ValueError, match='No usable in-occultation data'):
+        run_s4cal_photometry(15, exclude_time_ranges=[14, 16])
+    with pytest.raises(ValueError, match='No usable baseline data'):
+        run_s4cal_photometry(15, exclude_time_ranges=[0, 30])
+
+
+def test_s4cal_exclusions_apply_to_each_local_baseline(run_s4cal_photometry):
+    result, selections, flux = run_s4cal_photometry(
+        [5, 15, 25], base_dur=3, exclude_time_ranges=[[0, 1], [19, 20]])
+    expected = [np.array([2, 8, 9, 10]), np.array([10, 11, 12, 18]),
+                np.array([21, 22, 28, 29, 30])]
+    for i, (baseline, _) in enumerate(selections):
+        np.testing.assert_array_equal(baseline, expected[i])
+        assert result.base_flux.values[0, i] == np.median(flux[expected[i]])
+
+
+@pytest.mark.parametrize('ranges', [[2, 1], [[1, 2, 3]], [1],
+                                    [[1, float('nan')]], 'bad'])
+def test_s4cal_rejects_invalid_exclusion_ranges(ranges):
+    with pytest.raises(ValueError, match='exclude_time_ranges'):
+        s4cal.excluded_time_mask(np.arange(4), ranges)
+
+
+def test_s4cal_spectral_stderr_counts_usable_samples_per_wavelength(
+        run_s4cal_photometry):
+    spectral_mask = np.zeros((31, 5), dtype=bool)
+    spectral_mask[14, 1] = True
+    spectral_mask[14:17, 2] = True
+    spectral_mask[:13, 3] = True
+    spectral_mask[18:, 3] = True
+    result, _, _ = run_s4cal_photometry(
+        15, exclude_time_ranges=[0, 2], spectroscopy=True,
+        spectral_mask=spectral_mask)
+
+    # Stage 3 also masks time 8 at the first wavelength. Empty channels
+    # have no standard error, represented by NaN.
+    base_count = np.array([22, 23, 23, np.nan, 23])
+    ecl_count = np.array([3, 2, np.nan, 3, 3])
+    np.testing.assert_allclose(
+        result.base_ferr.values[:, 0],
+        result.base_fstd.values[:, 0] / np.sqrt(base_count))
+    np.testing.assert_allclose(
+        result.ecl_ferr.values[:, 0],
+        result.ecl_fstd.values[:, 0] / np.sqrt(ecl_count))
+    assert np.isnan(result.base_ferr.values[3, 0])
+    assert np.isnan(result.ecl_ferr.values[2, 0])
+
+
+def test_s4cal_photometric_stderr_excludes_clipped_samples(
+        run_s4cal_photometry):
+    rejected = np.isin(np.arange(31), [8, 14])
+    result, _, _ = run_s4cal_photometry(
+        15, exclude_time_ranges=[0, 2], rejected=rejected)
+    assert result.base_ferr.item() == pytest.approx(
+        result.base_fstd.item() / np.sqrt(22))
+    assert result.ecl_ferr.item() == pytest.approx(
+        result.ecl_fstd.item() / np.sqrt(2))
