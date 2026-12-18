@@ -722,15 +722,23 @@ def median_frame(data, meta, m, medflux, order=None):
             plt.plot(x, trace_plot, fmt[trace_order-1], color='k', lw=1,
                      label=f"Trace Order {trace_order}")
     else:  # NIRSpec, NIRCam, MIRI
-        # identify empirical smoothed center-of-mass trace
-        smooth_coms, new_center = find_column_median_shifts(data.medflux, meta,
-                                                            m, plot_3308=True)
-
-        # overplot empirical trace
-        plt.plot(data.x.values, smooth_coms+meta.ywindow[0], c="white", lw=2)
-        plt.plot(data.x.values, smooth_coms+meta.ywindow[0], "--k", lw=1,
-                 label="Spectral Trace")
-    plt.legend()
+        try:
+            # identify empirical smoothed center-of-mass trace
+            smooth_coms, new_center = find_column_median_shifts(
+                data.medflux, meta, m, plot_3308=True)
+        except ValueError as e:
+            # Don't let a failed trace fit stop the reduction just because of
+            # this diagnostic overplot
+            warnings.warn(f'Could not overplot the spectral trace on Fig '
+                          f'3308: {e}')
+        else:
+            # overplot empirical trace
+            plt.plot(data.x.values, smooth_coms+meta.ywindow[0], c="white",
+                     lw=2)
+            plt.plot(data.x.values, smooth_coms+meta.ywindow[0], "--k", lw=1,
+                     label="Spectral Trace")
+    if plt.gca().get_legend_handles_labels()[0]:
+        plt.legend()
     plt.xlim(xmin, xmax)
     plt.ylim(ymin, ymax)
 
