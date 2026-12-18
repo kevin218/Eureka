@@ -1595,7 +1595,7 @@ def save_fit(meta, lc, model, fitter, results_table, freenames, samples=[]):
     astropytable.savetable_S5(meta.tab_filename_s5, meta, lc.time,
                               wavelengths[lc.fitted_channels],
                               wave_errs[lc.fitted_channels],
-                              lc.flux, lcdata_cal, lc.unc_fit, individual_models, model_lc,
-                              residuals)
+                              lc.flux, lcdata_cal, lc.unc_fit,
+                              individual_models, model_lc, residuals)
 
     return
