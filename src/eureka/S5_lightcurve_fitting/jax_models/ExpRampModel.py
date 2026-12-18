@@ -1,6 +1,7 @@
 from typing import Any, Optional
 
 import jax.numpy as jnp
+import numpy as np
 from jax.typing import ArrayLike
 
 from ...lib.split_channels import split
@@ -93,6 +94,17 @@ class ExpRampModel(JaxModel):
             raise ValueError('No exponential ramp parameters were provided.')
         self.nramp = 4 if max(terms) >= 2 else 2
 
+        self.time_origins = None
+        if self.time is not None:
+            # The underlying timestamp is still known for a clipped sample.
+            times = np.ma.getdata(kwargs['time'])
+            self.time_origins = {}
+            for chan in self.fitted_channels:
+                piece = (split([times], self.nints, chan)[0]
+                         if self.multwhite else times)
+                finite = piece[np.isfinite(piece)]
+                self.time_origins[chan] = finite[0] if finite.size else 0.
+
     def build_ramp_index_matrix(
         self, param_index_map: dict[str, int]
     ) -> ArrayLike:
@@ -158,7 +170,11 @@ class ExpRampModel(JaxModel):
         for chan in channels:
             piece = split([data], nints_global, chan)[
                 0] if self.multwhite else data
-            pieces.append(piece - jnp.nanmin(piece))
+            if self.time_origins is None:
+                origin = jnp.nanmin(piece)
+            else:
+                origin = self.time_origins[chan]
+            pieces.append(piece - origin)
         data_local = jnp.concatenate(pieces) if self.multwhite else pieces[0]
         nints = [len(piece) for piece in pieces]
 

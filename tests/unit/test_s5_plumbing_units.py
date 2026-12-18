@@ -168,6 +168,28 @@ def test_emcee_stretch_scale_rejects_invalid_values(stretch_scale):
         _emcee_meta(stretch_scale=stretch_scale)
 
 
+@pytest.mark.parametrize('fit_method, run_myfuncs', [
+    ('[lsq_jax,nuts]', '[starry,poet_pc]'),
+    ("['lsq_jax', 'nuts']", "['starry', 'poet_pc']"),
+    (['lsq_jax', 'nuts'], ['starry', 'poet_pc']),
+])
+def test_s5_meta_parses_unquoted_name_lists(fit_method, run_myfuncs):
+    """Check that ECF name lists are split into complete names.
+
+    Parameters
+    ----------
+    fit_method : str or list of str
+        The fit_method value read from the ECF.
+    run_myfuncs : str or list of str
+        The run_myfuncs value read from the ECF.
+    """
+    meta = _emcee_meta(fit_method=fit_method, run_myfuncs=run_myfuncs)
+
+    assert meta.fit_method == ['lsq_jax', 'nuts']
+    assert meta.run_myfuncs == ['starry', 'poet_pc']
+    assert 'lsq' not in meta.fit_method
+
+
 @pytest.mark.parametrize('legacy', [False, True])
 def test_emcee_restart_reads_recent_unique_positions_in_bounded_chunks(
         tmp_path, monkeypatch, legacy):

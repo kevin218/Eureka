@@ -217,9 +217,14 @@ def test_hmc_excludes_missing_systematics_covariates(tmp_path, gp, covariate):
         shifted_info.param_info.potential_energy)
 
 
+@pytest.mark.parametrize('name,values', [
+    ('HSTRampModel', dict(h0=0.02, h1=10., h4=0.07, h5=0.001)),
+    ('ExpRampModel', dict(r0=0.02, r1=20.)),
+])
 @pytest.mark.parametrize('multwhite', [False, True])
-def test_hst_ramp_keeps_original_origin_for_clipped_exposures(multwhite):
-    """Check that clipping the first exposure preserves the HST ramp phase.
+def test_ramps_keep_original_origin_for_clipped_exposures(multwhite, name,
+                                                          values):
+    """Check that clipping the first exposure preserves the ramp origin.
 
     Compare the ramp at the retained times with the original model and
     check the compiled NumPyro likelihood against its analytic value.
@@ -229,6 +234,10 @@ def test_hst_ramp_keeps_original_origin_for_clipped_exposures(multwhite):
     multwhite : bool
         Whether to test concatenated white-light channels with separate
         time origins or a single time series.
+    name : str
+        Name of the JAX ramp model.
+    values : dict
+        Fixed ramp parameters.
     """
     time = np.linspace(100., 100.1, 11)
     nints = [len(time)]
@@ -238,13 +247,14 @@ def test_hst_ramp_keeps_original_origin_for_clipped_exposures(multwhite):
     mask = np.zeros(len(time), dtype=bool)
     mask[np.cumsum([0] + nints[:-1])] = True
     masked_time = np.ma.array(time, mask=mask)
-    pars = parameters(h0=0.02, h1=10., h4=0.07, h5=0.001)
+    pars = parameters(**values)
     cfg = config(pars, multwhite=multwhite, nints=nints,
                  nchannel_fitted=len(nints),
                  fitted_channels=list(range(len(nints))))
-    flux = jm.HSTRampModel(**dict(cfg, time=time)).eval()
+    Ramp = getattr(jm, name)
+    flux = Ramp(**dict(cfg, time=time)).eval()
     unc = np.full(len(time), 0.001)
-    ramp = jm.HSTRampModel(**dict(cfg, time=masked_time))
+    ramp = Ramp(**dict(cfg, time=masked_time))
     model = jm.CompositeJaxModel([ramp], **dict(cfg, time=masked_time))
     np.testing.assert_allclose(model.eval()[~mask], flux[~mask])
 

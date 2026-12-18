@@ -78,11 +78,12 @@ consideration before using gradient-based inference. Mixed models with
 NumPy-only components remain supported by the ordinary fitters and are
 explicitly rejected by HMC tests.
 
-The symmetric Lorentzian currently uses the documented signed-distance
-expression `1/(1+x**lor_power)`. When observations span both sides of the
-peak, its exponent must remain fixed at an even integer: arbitrary real
-powers of negative distances are undefined. Its amplitude, width, and center
-are covered by the derivative-accuracy checks.
+The symmetric Lorentzian uses the absolute distance from its peak,
+`1/(1+|x|**lor_power)`, so any positive power is defined on both sides of
+the peak. Powers of one or less make the profile non-differentiable at the
+peak itself. The derivative-accuracy checks cover its amplitude, width, and
+center with `lor_power` fixed; derivatives with respect to `lor_power` are
+not tested.
 
 ## Local Hygiene Checks with pre-commit
 

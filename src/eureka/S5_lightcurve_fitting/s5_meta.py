@@ -6,6 +6,32 @@ JAX_OPTIMIZERS = ('lsq_jax', 'optimistix')
 JAX_FITTERS = (*JAX_OPTIMIZERS, 'nuts', 'jaxns')
 
 
+def _parse_name_list(value):
+    """Return an ECF list of names as a list of complete strings.
+
+    MetaClass.read leaves unquoted lists such as ``[lsq_jax,nuts]`` as a
+    single string, which would otherwise make membership checks match
+    substrings or characters.
+
+    Parameters
+    ----------
+    value : str or iterable of str
+        The value read from the ECF.
+
+    Returns
+    -------
+    list of str
+        The individual names.
+    """
+    if isinstance(value, str):
+        value = value.strip()
+        if value.startswith('[') and value.endswith(']'):
+            value = value[1:-1]
+        value = value.split(',')
+    names = [str(name).strip().strip('\'"') for name in value]
+    return [name for name in names if name]
+
+
 class S5MetaClass(MetaClass):
     '''A class to hold Eureka! S5 metadata.
 
@@ -91,8 +117,8 @@ class S5MetaClass(MetaClass):
 
         # Fitted model details - must be passed in through the ECF
         self.fit_par = getattr(self, 'fit_par')
-        self.fit_method = getattr(self, 'fit_method')
-        self.run_myfuncs = getattr(self, 'run_myfuncs')
+        self.fit_method = _parse_name_list(getattr(self, 'fit_method'))
+        self.run_myfuncs = _parse_name_list(getattr(self, 'run_myfuncs'))
 
         # Fitted model details - can use some safe defaults
         self.num_planets = getattr(self, 'num_planets', 1)

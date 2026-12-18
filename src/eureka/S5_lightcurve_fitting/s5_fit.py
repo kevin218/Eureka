@@ -17,6 +17,10 @@ from . import models as m
 from .jax_models.JaxModel import valid_systematics_covariates
 from .s5_meta import JAX_FITTERS, JAX_OPTIMIZERS, S5MetaClass
 
+# Astrophysical models that are only implemented with NumPy.
+NUMPY_ONLY_ASTRO_MODELS = {'batman_tr', 'batman_ecl', 'catwoman_tr',
+                           'poet_tr', 'poet_ecl', 'poet_pc'}
+
 
 def fitlc(eventlabel, ecf_path=None, s4_meta=None, input_meta=None):
     '''Fits 1D spectra with various models and fitters.
@@ -545,14 +549,12 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
         log.writelog("=========================")
         return meta, params
 
+    numpy_only = sorted(set(meta.run_myfuncs) & NUMPY_ONLY_ASTRO_MODELS)
     if any(f in meta.fit_method for f in JAX_FITTERS):
-        incompatible = set(meta.run_myfuncs) & {
-            'batman_tr', 'batman_ecl', 'catwoman_tr', 'poet_tr',
-            'poet_ecl', 'poet_pc'}
-        if incompatible:
+        if numpy_only:
             raise ValueError(
                 f'JAX fitters require JAX-compatible models, but found '
-                f'{sorted(incompatible)}. '
+                f'{numpy_only}. '
                 'Use jaxoplanet/starry or a NumPy-compatible fitter for '
                 'these components.')
         LightCurve = jax_lightcurve.LightCurve
@@ -574,6 +576,13 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
         StepModel = jm.StepModel
         CompositeModel = jm.CompositeJaxModel
     else:
+        if 'starry' in meta.run_myfuncs and numpy_only:
+            # The NumPy AstroModel would treat starry as a stellar
+            # component and add these models separately.
+            raise ValueError(
+                f'The starry model cannot be combined with {numpy_only}. '
+                'Use JAX-compatible astrophysical models such as '
+                'sinusoid_pc or quasilambert_pc with starry.')
         LightCurve = jax_lightcurve.LightCurve
         AstroModel = m.AstroModel
         BatmanEclipseModel = m.BatmanEclipseModel
@@ -930,7 +939,8 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
         modellist.append(t_step)
     if 'expramp' in meta.run_myfuncs:
         t_expramp = ExpRampModel(parameters=params, fmt='r--',
-                                 log=log, time=time, time_units=time_units,
+                                 log=log, time=observed_time,
+                                 time_units=time_units,
                                  freenames=freenames,
                                  longparamlist=lc_model.longparamlist,
                                  nchannel=chanrng,
@@ -1075,9 +1085,12 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
                             num_planets=meta.num_planets)
     modellist.append(astroModel)
 
-    # Combine all models into a composite model
+    # Combine all models into a composite model. Keep the time mask here: the
+    # NumPy CompositeModel uses it to build interpolation grids and passes it
+    # to its components, while JAX models replace masked times with NaN.
     model = CompositeModel(modellist, parameters=params,
-                           log=log, time=time, time_units=time_units,
+                           log=log, time=observed_time,
+                           time_units=time_units,
                            freenames=freenames,
                            longparamlist=lc_model.longparamlist,
                            nchannel=chanrng,

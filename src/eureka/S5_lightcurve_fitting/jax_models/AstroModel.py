@@ -12,6 +12,9 @@ from ..limb_darkening_fit import ld_profile
 from ..models.AstroModel import get_ecl_midpt, true_anomaly  # NOQA: F401, E501
 from .JaxModel import JaxModel
 
+# Offset applied to esinw only when ecosw = esinw = 0.
+CIRCULAR_ESINW_SHIFT = 1e-10
+
 
 def compute_astroparams(
     param_dict: Dict[str, Any],
@@ -174,8 +177,16 @@ def compute_astroparams(
     ):
         ecosw = astro["ecosw"]
         esinw = astro["esinw"]
+        # The norm and arctan2 have undefined derivatives at the circular
+        # point. There, shift esinw by a negligible amount so the downstream
+        # (ecc, w) parameterization stays differentiable. The shift is
+        # additive, so derivatives with respect to both vector components
+        # match the circular-limit values of the orbital model.
+        circular = (ecosw**2 + esinw**2) == 0.
+        esinw = esinw + jnp.where(circular, CIRCULAR_ESINW_SHIFT, 0.)
         astro["ecc"] = jnp.sqrt(ecosw**2 + esinw**2)
         astro["w"] = jnp.arctan2(esinw, ecosw) * 180. / jnp.pi
+        astro["circular"] = circular
     elif astro.get("ecc") is not None:
         if astro['w'] is None:
             astro['w'] = 90.
@@ -183,12 +194,14 @@ def compute_astroparams(
         w_rad = astro["w"] * jnp.pi / 180.
         astro["ecosw"] = ecc * jnp.cos(w_rad)
         astro["esinw"] = ecc * jnp.sin(w_rad)
+        astro["circular"] = ecc == 0.
     elif astro.get("ecc") is None:
         # Default to circular orbit
         astro["ecc"] = 0.
         astro["w"] = 90.
         astro["ecosw"] = 0.
         astro["esinw"] = 0.
+        astro["circular"] = True
 
     # Impact parameter / inclination conversion
     if (
@@ -294,9 +307,12 @@ def orbital_phase_jax(astro, time):
     eccentric_phase = jnp.arctan2(sin_f, cos_f) + omega + jnp.pi / 2.
     t_secondary = astro.get('t_secondary')
     if t_secondary is None:
-        t_secondary = astro['t0'] + astro['per'] / 2.
+        # For circular orbits this matches the linear phase modulo 2 pi and
+        # keeps eccentricity-vector derivatives at the circular point.
+        return eccentric_phase
     circular_phase = 2. * jnp.pi * (time - t_secondary) / astro['per']
-    return jnp.where(ecc == 0., circular_phase, eccentric_phase)
+    return jnp.where(astro.get('circular', ecc == 0.), circular_phase,
+                     eccentric_phase)
 
 
 def eclipse_midpoint_jax(astro, use_t_secondary=True):

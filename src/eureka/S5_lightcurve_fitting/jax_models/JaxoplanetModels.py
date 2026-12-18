@@ -75,6 +75,7 @@ def evaluate_jaxoplanet_model_jax(
         astro = compute_astroparams(param_dict, channel=chan, pid=0)
         star = Central(radius=astro['Rs'], mass=0.)
         system = System(star)
+        signs = []
 
         for pid in range(num_planets):
             astro = compute_astroparams(param_dict, channel=chan, pid=pid)
@@ -96,11 +97,14 @@ def evaluate_jaxoplanet_model_jax(
                 omega_peri=astro['w_rad'],
             )
             system = system.add_body(planet)
+            # Negative radii produce inverted transits, as in the other
+            # Eureka! transit models.
+            signs.append(jnp.sign(astro['rp']))
 
         # Use the limb-darkening coefficients from the last astro dict
         # (typically identical across planets; preserves legacy behavior).
-        lc = jnp.sum(limb_dark_light_curve(system, astro['u'])(time), axis=-1)
-        lcpiece = 1. + lc
+        lc = limb_dark_light_curve(system, astro['u'])(time)
+        lcpiece = 1. + jnp.sum(lc * jnp.stack(signs), axis=-1)
 
         lcfinal = lcfinal.at[offset:offset + len(lcpiece)].set(lcpiece)
         offset += len(lcpiece)

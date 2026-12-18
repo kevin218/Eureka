@@ -12,7 +12,7 @@ allapers        False  # Run S5 on all of the apertures considered in S4? Otherw
 manual_clip     None    # A list of lists specifying the start and end integration numbers for manual removal.
 
 fit_par         ./S5_fit_par_template.epf   # What fitting epf do you want to use?
-fit_method      [dynesty]                   #options are: lsq, emcee, dynesty, jaxopt, nuts (can list multiple types separated by commas). jaxopt and nuts require JAX-compatible models; see S5_jax_template.ecf
+fit_method      [dynesty]                   #options are: lsq, emcee, dynesty, lsq_jax, optimistix, nuts, jaxns (can list multiple types separated by commas). lsq_jax, optimistix, nuts, and jaxns require JAX-compatible models; see S5_jax_template.ecf
 run_myfuncs     [batman_tr,polynomial]      # options are: batman_tr, batman_ecl, catwoman_tr, jaxoplanet, harmonica_tr, sinusoid_pc, quasilambert_pc, poet_tr, poet_ecl, poet_pc, fleck_tr, starry, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth, lorentzian, damped_osc, common_mode, and GP (can list multiple types separated by commas)
 compute_ltt     False                       # options are: True (correct model for the light travel time effect), or False (ignore the light travel time effect)
 force_positivity False                      # Optional boolean for sinusoid_pc and poet_pc models.  Set True to force positive phase variations.
@@ -38,7 +38,7 @@ recenter_spotcon_prior    True  # Set to True if you want your Gaussian prior on
 # General fitter
 old_fitparams   None # filename relative to topdir that points to a fitparams csv to resume where you left off (set to None to start from scratch)
 
-# lsq and jaxopt fitters
+# lsq and lsq_jax fitters
 lsq_method      Powell  # The scipy.optimize.minimize optimization method to use
 lsq_tol         1e-7    # The tolerance for the scipy.optimize.minimize optimization method
 lsq_maxiter     None    # Maximum number of iterations to perform. Depending on the method each iteration may use several function evaluations. Set to None to use the default value
@@ -68,7 +68,7 @@ run_nlive_batch 'auto'  # Number of live points per batch for dynamic nested sam
 run_pfrac        0.5    # Fraction of samples from posterior vs prior during refinement; 0.5 is balanced, higher favors posterior precision, lower improves evidence precision.
 
 # NumPyro NUTS sampler (run_nburn sets the warmup iterations and run_nsteps the posterior draws per chain)
-jaxopt_first    False   # Initialize NUTS with a jaxopt optimization (can help if your initial guess is quite poor)
+nuts_init_fitter None   # Initialize NUTS with a MAP fit (lsq_jax, optimistix, or None); can help if your initial guess is quite poor
 chains          3       # Number of independent chains
 dense_mass      False   # False for a diagonal mass matrix, True for a full one, or a list of parameter-name tuples for dense blocks
 nuts_regularize_mass_matrix True  # Regularize the mass matrix estimated during warmup
@@ -77,7 +77,7 @@ nuts_regularize_mass_matrix True  # Regularize the mass matrix estimated during 
 kernel_inputs   ['time'] #options: time
 kernel_class    ['Matern32'] # SHO also works with celerite and tinygp
 # george/tinygp also support ExpSquared, Exp, and RationalQuadratic with ordinary fitters.
-# jaxopt and nuts require tinygp and a single Matern32 or SHO kernel.
+# lsq_jax, optimistix, nuts, and jaxns require tinygp and a single Matern32 or SHO kernel.
 GP_package      'celerite' #options: george, celerite, tinygp
 
 # Plotting controls

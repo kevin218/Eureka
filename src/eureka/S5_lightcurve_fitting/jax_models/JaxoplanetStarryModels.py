@@ -231,7 +231,8 @@ def build_planet_body(
     planet = SurfaceBody(
         surface=planet_surface,
         mass=Mp,
-        # Convert Rp/Rs to R_star units (allow negative rp via abs)
+        # Convert Rp/Rs to R_star units. The sign of a negative rp is applied
+        # to the stellar flux deficit in evaluate_starry_model_jax.
         radius=jnp.abs(astro['rp'] * astro['Rs']),
         # Convert a/Rs to R_star units
         semimajor=astro['a'] * astro['Rs'],
@@ -331,32 +332,30 @@ def evaluate_starry_model_jax(
             channel=chan,
         )
         star = Central(radius=astro_star['Rs'], mass=0.)
-        system = SurfaceSystem(star, star_surface)
+        # Unocculted stellar flux
+        fstar0 = light_curve(SurfaceSystem(star, star_surface))(time).T[0]
+        fstar = fstar0
 
-        # Add planets
-        eclipse_delays = []
+        # jaxoplanet does not model mutual occultations, so each planet can
+        # be evaluated in its own system. The stellar flux deficits add.
+        fplanets = []
         for pid in range(num_planets):
             astro = compute_astroparams(param_dict, channel=chan, pid=pid)
-            planet = build_planet_body(astro)
-            system = system.add_body(planet)
-            if astro.get('t_secondary') is None:
-                eclipse_delays.append(None)
-            else:
-                eclipse_delays.append(
-                    astro['t_secondary'] -
-                    eclipse_midpoint_jax(astro, use_t_secondary=False))
+            system = SurfaceSystem(star, star_surface).add_body(
+                build_planet_body(astro))
+            system_flux = light_curve(system)
+            fstar_occulted, fplanet = system_flux(time).T
+            # Negative radii produce inverted transits, as in the other
+            # Eureka! transit models. The planet's emission is unchanged.
+            fstar = fstar + jnp.sign(astro['rp']) * (fstar_occulted - fstar0)
 
-        # Compute the light curves: first row is star, rest are planets
-        system_flux = light_curve(system)
-        result = system_flux(time).T
-        fstar = result[0]
-        fplanets = [result[pid + 1] for pid in range(num_planets)]
-
-        # The orbit fixes the occultation geometry, so a fitted eclipse time
-        # shifts each planet's emission while the transit stays at t0.
-        for pid, delay in enumerate(eclipse_delays):
-            if delay is not None:
-                fplanets[pid] = system_flux(time - delay).T[pid + 1]
+            # The orbit fixes the occultation geometry, so a fitted eclipse
+            # time shifts the planet's emission while the transit stays at t0.
+            if astro.get('t_secondary') is not None:
+                delay = (astro['t_secondary'] -
+                         eclipse_midpoint_jax(astro, use_t_secondary=False))
+                fplanet = system_flux(time - delay).T[1]
+            fplanets.append(fplanet)
 
         if piecewise:
             components: List[jnp.ndarray] = [fstar, *fplanets]

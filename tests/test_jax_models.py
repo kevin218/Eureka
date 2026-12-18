@@ -431,6 +431,91 @@ def test_orbital_wrappers_jit_grad_and_astro_composition(name):
     )
 
 
+@pytest.mark.parametrize("name", ["JaxoplanetModel", "JaxoplanetStarryModel"])
+def test_negative_radius_inverts_stellar_deficit(name):
+    """Check that negative radii invert only the stellar flux deficit.
+
+    Parameters
+    ----------
+    name : str
+        Name of the jaxoplanet-based model to evaluate.
+    """
+    pars = orbit(spotrot=1e12, spotstari=90.0, spotrad=0.05, spotlat=20.0,
+                 spotlon=10.0, spotcon=0.5, Y1_0=0.2)
+    time = np.linspace(-0.05, 0.05, 41)
+    model = getattr(jm, name)(**config(pars, ydeg=2, time=time))
+
+    def evaluate(rp):
+        return np.asarray(model.eval({"rp": rp}))
+
+    assert not np.allclose(evaluate(-0.1), evaluate(0.1))
+    # The emission and unocculted star cancel, leaving no dependence on rp.
+    np.testing.assert_allclose(evaluate(0.1) + evaluate(-0.1),
+                               evaluate(0.05) + evaluate(-0.05), atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "JaxoplanetModel",
+        "JaxoplanetStarryModel",
+        "FleckTransitModel",
+        "HarmonicaTransitModel",
+        "SinusoidPhaseCurveModel",
+        "QuasiLambertianPhaseCurve",
+    ],
+)
+def test_circular_eccentricity_vector_gradients(name):
+    """Check eccentricity-vector derivatives at the circular point.
+
+    Parameters
+    ----------
+    name : str
+        Name of the JAX orbital model to evaluate.
+    """
+    pars = parameters(
+        rp=0.1,
+        per=1.0,
+        t0=0.0,
+        inc=87.0,
+        a=8.0,
+        ecosw=0.0,
+        esinw=0.0,
+        Rs=1.0,
+        limb_dark="quadratic",
+        u1=0.2,
+        u2=0.1,
+        fp=0.002,
+        spotrot=1e12,
+        spotstari=90.0,
+        spotrad=0.05,
+        spotlat=20.0,
+        spotlon=10.0,
+        spotcon=0.5,
+        AmpCos1=0.3,
+        AmpSin1=0.1,
+        quasi_gamma=2.0,
+        quasi_offset=10.0,
+    )
+    time = np.concatenate([np.linspace(-0.05, 0.05, 30),
+                           np.linspace(0.45, 0.55, 30)])
+    model = getattr(jm, name)(**config(pars, ydeg=2, time=time))
+
+    def evaluate(vector):
+        return jnp.sum(model.eval({"ecosw": vector[0], "esinw": vector[1]}))
+
+    gradient = np.asarray(jax.jit(jax.grad(evaluate))(jnp.zeros(2)))
+    assert np.all(np.isfinite(gradient))
+    # The model is smooth in (ecosw, esinw), so central differences across
+    # the circular point give the expected derivatives.
+    step = 1e-7
+    expected = [
+        (evaluate(step * axis) - evaluate(-step * axis)) / (2. * step)
+        for axis in jnp.eye(2)
+    ]
+    np.testing.assert_allclose(gradient, expected, rtol=1e-4, atol=5e-5)
+
+
 @pytest.mark.parametrize("nspots", [0, 1, 2])
 @pytest.mark.parametrize("ecc,w", [(0., 90.), (0.05, 135.)])
 def test_fleck_unit_contrast_matches_unspotted_transit(nspots, ecc, w):
@@ -674,6 +759,34 @@ def test_starry_rejects_spot_column_without_epf_parameter(tmp_path):
     with pytest.raises(ValueError, match='spotcon1.*missing from the EPF'):
         jm.JaxoplanetStarryModel(**config(pars, spotcon_file=path))
     assert pars.spotcon.value == 0.95
+
+
+def test_stage5_rejects_starry_with_numpy_phase_curve(tmp_path):
+    """Check that starry is not mixed with NumPy-only planet models.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary Stage 5 output directory.
+    """
+    from eureka.S5_lightcurve_fitting import s5_fit
+    from eureka.S5_lightcurve_fitting.s5_meta import S5MetaClass
+
+    pars = orbit(cos1_amp=0.1, cos1_off=0.)
+    time = np.linspace(-0.05, 0.05, 11)
+    log = SimpleNamespace(writelog=lambda *args, **kwargs: None)
+    meta = S5MetaClass(
+        spec_hw=1, bg_hw=2, fit_par='', fit_method='[lsq]',
+        eventlabel='synthetic', run_myfuncs='[starry,poet_pc]',
+        sharedp=False, whitep=False, nints=[len(time)], isplots_S5=0,
+        ydeg=2, topdir=str(tmp_path))
+    meta.set_defaults()
+    longnames, titles, names, pars = s5_fit.make_longparamlist(meta, pars, 1)
+    with pytest.raises(ValueError, match="starry.*'poet_pc'"):
+        s5_fit.fit_channel(
+            meta, np.ma.asarray(time), np.ma.ones(len(time)), 0,
+            np.ma.asarray(np.full(len(time), 0.001)), 'synthetic', pars, log,
+            longnames, 'BJD', titles, names, 1, None, None, None, None, None)
 
 
 @pytest.mark.parametrize('white,expected', [(False, 0.35), (True, 0.55)])
@@ -1486,8 +1599,10 @@ def test_stage5_fit_channel_dispatch_and_plot(tmp_path, fitter, transit):
         assert np.all(s6_meta.spectrum_err > 0)
 
 
+@pytest.mark.parametrize("fitter", ["lsq_jax", "lsq"])
 @pytest.mark.parametrize("nbin_plot", [None, 10])
-def test_phase_variation_plots_skip_masked_exposures(tmp_path, nbin_plot):
+def test_phase_variation_plots_skip_masked_exposures(tmp_path, nbin_plot,
+                                                     fitter):
     """Check that masked exposures do not break phase-variation figures.
 
     Parameters
@@ -1496,6 +1611,8 @@ def test_phase_variation_plots_skip_masked_exposures(tmp_path, nbin_plot):
         Temporary Stage 5 output directory.
     nbin_plot : int or None
         Number of bins used by the phase-variation figures.
+    fitter : str
+        Stage 5 fitter used for the JAX models.
     """
     from eureka.lib.logedit import Logedit
     from eureka.S5_lightcurve_fitting import s5_fit
@@ -1505,7 +1622,7 @@ def test_phase_variation_plots_skip_masked_exposures(tmp_path, nbin_plot):
     pars.c0 = 1.0, "free", 0.9, 1.1, "U"
     time = np.linspace(0.3, 0.7, 41)
     mask = np.zeros(len(time), dtype=bool)
-    mask[5] = True
+    mask[[0, 5]] = True
     flux = np.ma.array(np.ones_like(time), mask=mask)
     flux.data[mask] = np.nan
     unc = np.ma.array(np.full(len(time), 0.001), mask=mask)
@@ -1513,7 +1630,7 @@ def test_phase_variation_plots_skip_masked_exposures(tmp_path, nbin_plot):
         spec_hw=1,
         bg_hw=2,
         fit_par="",
-        fit_method=["lsq_jax"],
+        fit_method=[fitter],
         eventlabel="synthetic",
         run_myfuncs=["jaxoplanet", "sinusoid_pc", "polynomial"],
         topdir=str(tmp_path),

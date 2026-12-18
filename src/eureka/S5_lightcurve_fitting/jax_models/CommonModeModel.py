@@ -1,4 +1,3 @@
-"""Common-mode decorrelation with a pure JAX kernel and shared file loading."""
 import jax.numpy as jnp
 import numpy as np
 
@@ -60,6 +59,19 @@ class CommonModeModel(JaxModel):
     """Read a common-mode series once, then evaluate it with a pure kernel."""
 
     def __init__(self, meta, log, **kwargs):
+        """Initialize the common mode model.
+
+        Parameters
+        ----------
+        meta : eureka.lib.readECF.MetaClass
+            The current metadata object. Must have ``common_mode_file``
+            and ``common_mode_name`` attributes.
+        log : logedit.Logedit
+            The current log in which to output messages from this function.
+        **kwargs : dict
+            Additional parameters to pass to
+            :class:`eureka.S5_lightcurve_fitting.jax_models.JaxModel`.
+        """
         super().__init__(**kwargs)
         self.name = 'common_mode'
         self.modeltype = 'systematic'
