@@ -4,6 +4,13 @@ from numbers import Integral
 
 from ..lib.readECF import MetaClass
 
+# Pipeline steps whose intermediate outputs can be saved via meta.save_<step>
+SAVE_STEPS_COMMON = ['group_scale', 'dq_init', 'saturation', 'ipc', 'refpix',
+                     'linearity', 'dark_current', 'charge_migration', 'jump',
+                     'clean_flicker_noise', 'gain_scale']
+SAVE_STEPS_NIR = ['superbias', 'persistence']
+SAVE_STEPS_MIRI = ['emicorr', 'reset', 'lastframe', 'rscd']
+
 
 class S1MetaClass(MetaClass):
     '''A class to hold Eureka! S1 metadata.
@@ -72,6 +79,14 @@ class S1MetaClass(MetaClass):
         self.skip_gain_scale = getattr(self, 'skip_gain_scale', False)
         self.skip_clean_flicker_noise = getattr(
             self, 'skip_clean_flicker_noise', True)
+
+        # Optionally save the intermediate output of each pipeline step
+        for step in SAVE_STEPS_COMMON:
+            setattr(self, 'save_' + step,
+                    getattr(self, 'save_' + step, False))
+        # Save the ramp just before ramp fitting
+        self.save_calibrated_ramp = getattr(self, 'save_calibrated_ramp',
+                                            False)
 
         # CR sigma rejection threshold
         self.jump_rejection_threshold = getattr(self,
@@ -249,6 +264,9 @@ class S1MetaClass(MetaClass):
         self.skip_lastframe = getattr(self, 'skip_lastframe', True)
         self.skip_reset = getattr(self, 'skip_reset', False)
         self.skip_rscd = getattr(self, 'skip_rscd', True)
+        for step in SAVE_STEPS_MIRI:
+            setattr(self, 'save_' + step,
+                    getattr(self, 'save_' + step, False))
         # Keep None until the RSCD step resolves the effective group_skip,
         # so inheritance follows optimizer sweeps and CRDS reference values.
         self.rscd_group_skip1 = getattr(self, 'rscd_group_skip1', None)
@@ -296,6 +314,9 @@ class S1MetaClass(MetaClass):
         self.skip_superbias = getattr(self, 'skip_superbias', False)
         # Skipped by default for Near-IR TSO.
         self.skip_persistence = getattr(self, 'skip_persistence', True)
+        for step in SAVE_STEPS_NIR:
+            setattr(self, 'save_' + step,
+                    getattr(self, 'save_' + step, False))
 
         # Placeholder for Eureka_RampFitStep
         self.remove_390hz = getattr(self, 'remove_390hz', False)

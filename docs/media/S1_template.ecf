@@ -20,6 +20,9 @@ skip_jump           False
 skip_ramp_fitting   False
 skip_gain_scale     False
 
+# Optionally save intermediate FITS files after any jwst step by setting save_<step> to True (e.g., save_dq_init)
+save_calibrated_ramp False  # Save the ramp just before ramp fitting
+
 #Pipeline stages parameters
 jump_rejection_threshold  4.0 #float, default is 4.0, CR sigma rejection threshold. Usually recommend a larger value for TSO data.
 expand_large_events       None # Set True to flag near-IR snowballs

@@ -90,6 +90,24 @@ previously performed by the now-deprecated ``firstframe`` step. Legacy ECFs
 that run ``firstframe`` but skip the old RSCD step are mapped to one-group
 flagging in every integration.
 
+save_*
+''''''
+Optional, defaults to ``False`` for every step. If ``True``, the output of the
+named ``jwst`` pipeline step is saved as an intermediate FITS file in the Stage
+1 output directory, with the step name as the file suffix (e.g.,
+``save_dq_init`` saves ``*_dq_init.fits``). Steps that are skipped are not
+saved. See the `calwebb_detector1 docs <https://jwst-pipeline.readthedocs.io/en/latest/jwst/pipeline/calwebb_detector1.html>`__
+for the list of steps run for each instrument/mode. Note that these files can
+be large, especially for group-level products.
+
+save_calibrated_ramp
+''''''''''''''''''''
+Optional, defaults to ``False``. If ``True``, the calibrated ramp data are
+saved as a ``*_ramp.fits`` file immediately before ramp fitting. Eureka!'s
+custom group-level corrections (e.g., ``remove_390hz``, ``masktrace``, or
+``grouplevel_bg``) are applied within the ramp fitting step and so are not
+included. This is only saved if ``save_results`` is ``True``.
+
 rscd_group_skip1
 ''''''''''''''''
 For MIRI data, the number of initial groups that the RSCD step should flag in
