@@ -99,14 +99,14 @@ def plot_fit(lc, model, meta, fitter, isTitle=True):
             binned_time = time
             binned_flux = flux
             binned_unc = unc
-            binned_normflux = flux/model_sys - gp
+            binned_normflux = (flux - gp)/model_sys
             binned_res = residuals
         else:
             nbin_plot = meta.nbin_plot
             binned_time = util.binData_time(time, time, nbin=nbin_plot)
             binned_flux = util.binData_time(flux, time, nbin=nbin_plot)
             binned_unc = util.binData_time(unc, time, nbin=nbin_plot, err=True)
-            binned_normflux = util.binData_time(flux/model_sys - gp, time,
+            binned_normflux = util.binData_time((flux - gp)/model_sys, time,
                                                 nbin=nbin_plot)
             binned_res = util.binData_time(residuals, time, nbin=nbin_plot)
 
@@ -180,7 +180,7 @@ def plot_phase_variations(lc, model, meta, fitter, isTitle=True):
 
     flux_full = deepcopy(lc.flux)
     unc_full = deepcopy(lc.unc_fit)
-    flux_full = flux_full/model_sys-model_gp
+    flux_full = (flux_full-model_gp)/model_sys
 
     # Normalize to zero flux at eclipse
     flux_full -= 1

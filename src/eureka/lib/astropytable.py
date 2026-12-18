@@ -57,7 +57,7 @@ def savetable_S5(filename, meta, time, wavelength, bin_width, lcdata,
     individual_models : ndarray (2D)
         An array containing pairs of model names and evaluated models.
     model : ndarray (1D)
-        The predicted values from the fitted model.
+        The predicted values from the fitted model (including any GP).
     residuals : ndarray (1D)
         The residuals from lcdata - model.
 

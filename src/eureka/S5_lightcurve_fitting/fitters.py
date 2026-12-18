@@ -1588,9 +1588,10 @@ def save_fit(meta, lc, model, fitter, results_table, freenames, samples=[]):
 
     model_sys = model.syseval()
 
-    lcdata_cleaned = lc.flux/model_sys - gp
+    # The GP is added to (phys*sys), so it must be removed before dividing
+    lcdata_cleaned = (lc.flux - gp)/model_sys
 
-    model_lc = model.eval()
+    model_lc = model_noGP + gp
     residuals = lc.flux-model_lc
     astropytable.savetable_S5(meta.tab_filename_s5, meta, lc.time,
                               wavelengths[lc.fitted_channels],
