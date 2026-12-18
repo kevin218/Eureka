@@ -12,8 +12,8 @@ Stage 1 Outputs
 ---------------
 
 Stage 1 only makes plots for the optional steps that ``Eureka!`` adds to the ``jwst`` pipeline, and these are controlled with the ``isplots_S1`` parameter. Unlike in later stages, only a few levels of ``isplots_S1`` change the outputs, so values of 1 and 2 behave identically (no plots), and values of 4 and above behave identically. The resulting plots are cumulative:
-   - If ``isplots_S1`` = 3: ``Eureka!`` will plot the 390 Hz noise fit and the noise power spectrum before and after cleaning (MIRI only, when ``remove_390hz`` = True, for the first file and up to ``nplots`` integrations), and the background-subtracted frames and subtracted backgrounds for the last good group when performing group-level background subtraction (``grouplevel_bg`` = True).
-   - If ``isplots_S1`` >= 4: ``Eureka!`` will plot the background-subtracted frames and subtracted backgrounds for every group when performing group-level background subtraction, rather than only the last good group. This can produce a very large number of figures.
+   - If ``isplots_S1`` = 3: ``Eureka!`` will plot the 390 Hz noise fit and the noise power spectrum before and after cleaning (MIRI only, when ``remove_390hz`` = True, for the first file and up to ``nplots`` integrations), and the background-subtracted frames and subtracted backgrounds (Fig 1303) for the last good group when performing group-level background subtraction (``grouplevel_bg`` = True).
+   - If ``isplots_S1`` >= 4: ``Eureka!`` will plot the background-subtracted frames and subtracted backgrounds (Fig 1303) for every group when performing group-level background subtraction, rather than only the last good group. This can produce a very large number of figures.
 
 
 .. _s2-out:
