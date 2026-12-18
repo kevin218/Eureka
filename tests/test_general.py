@@ -10,7 +10,7 @@ sys.path.insert(0, '..'+os.sep+'src'+os.sep)
 import astraeus.xarrayIO as xrio
 from astropy.io import fits
 
-from eureka.lib import readECF, util
+from eureka.lib import plots, readECF, util
 from eureka.lib.medstddev import medstddev
 from eureka.lib.readECF import MetaClass
 from eureka.optimizer import S1opt_optimizer, objective_funcs
@@ -456,3 +456,21 @@ def test_remove_output_directory_rmdirs_after_final_wait(monkeypatch):
 
     assert removed
     assert calls == {'rmtree': 1, 'rmdir': 2}
+
+
+def test_set_rc_all_ticks():
+    """Test that set_rc only forces extra ticks when all_ticks is True."""
+    import matplotlib as mpl
+    keys = ['xtick.minor.visible', 'ytick.minor.visible', 'xtick.top',
+            'ytick.right']
+    saved_style = dict(plots._current_style)
+    try:
+        with mpl.rc_context():
+            plots.set_rc(style='default', usetex=None)
+            assert not any(mpl.rcParams[key] for key in keys)
+            plots.set_rc(style='default', usetex=None, all_ticks=True)
+            assert all(mpl.rcParams[key] for key in keys)
+            with pytest.raises(ValueError):
+                plots.set_rc(all_ticks='yes')
+    finally:
+        plots._current_style.update(saved_style)

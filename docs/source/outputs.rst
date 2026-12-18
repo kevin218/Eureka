@@ -3,7 +3,17 @@
 Eureka! Outputs
 ===============
 
-Stage 2 through Stage 6 of ``Eureka!`` can be configured to output plots of the pipeline's interim results as well as the data required to run further stages.
+Stage 1 through Stage 6 of ``Eureka!`` can be configured to output plots of the pipeline's interim results as well as the data required to run further stages.
+
+
+.. _s1-out:
+
+Stage 1 Outputs
+---------------
+
+Stage 1 only makes plots for the optional steps that ``Eureka!`` adds to the ``jwst`` pipeline, and these are controlled with the ``isplots_S1`` parameter. Unlike in later stages, only a few levels of ``isplots_S1`` change the outputs, so values of 1 and 2 behave identically (no plots), and values of 4 and above behave identically. The resulting plots are cumulative:
+   - If ``isplots_S1`` = 3: ``Eureka!`` will plot the 390 Hz noise fit and the noise power spectrum before and after cleaning (MIRI only, when ``remove_390hz`` = True, for the first file and up to ``nplots`` integrations), and the background-subtracted frames and subtracted backgrounds (Fig 1303) for the last good group when performing group-level background subtraction (``grouplevel_bg`` = True).
+   - If ``isplots_S1`` >= 4: ``Eureka!`` will plot the background-subtracted frames and subtracted backgrounds (Fig 1303) for every group when performing group-level background subtraction, rather than only the last good group. This can produce a very large number of figures.
 
 
 .. _s2-out:
@@ -109,7 +119,7 @@ Stage 4 Outputs
 ---------------
 
 In Stage 4:
-   - If ``isplots_S4`` = 1: ``Eureka!`` will plot the spectral drift per exposure, the drift-corrected 2-dimensional lightcurve with extracted bins overlaid, and the 1D light curves.
+   - If ``isplots_S4`` = 1: ``Eureka!`` will plot the 2-dimensional lightcurve with extracted bins overlaid (drift-corrected only if ``correctDrift`` = True), the 1D light curves, the background flux, and the MAED outliers. If ``recordDrift`` or ``correctDrift`` is True, ``Eureka!`` will also plot the spectral drift and drift width per exposure (Figs 4103 and 4104). Since both of these parameters default to False, Figs 4103 and 4104 are not made unless one of them is set to True in the Stage 4 ECF.
 
    .. figure:: ../media/S4_out/fig4101_2D_LC.png
       :alt: Stage 4 2-dimensional spectrum
@@ -136,7 +146,7 @@ In Stage 4:
 
       Fig 4106: MAED Outliers Plot
 
-   - If ``isplots_S4`` = 3: ``Eureka!`` will plot the cross-correlated reference spectrum with the current spectrum for each integration, and the cross-correlation strength for each integration.
+   - If ``isplots_S4`` = 5: ``Eureka!`` will plot the cross-correlated reference spectrum with the current spectrum for each integration, and the cross-correlation strength for each integration. These figures are only made while computing the drift, so they also require ``recordDrift`` or ``correctDrift`` to be True, and are limited to the first ``nplots`` integrations.
 
    .. figure:: ../media/S4_out/fig4301_int00_CC_Spec.png
       :alt: Stage 4 cross correlated reference spectrum

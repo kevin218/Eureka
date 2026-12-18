@@ -104,7 +104,7 @@ def lc_nodriftcorr(meta, wave_1d, optspec, optmask=None, scandir=None,
         ax1.set_ylabel('Integration Number')
         ax2.set_ylabel('Integration Number')
         ax1.set_xlabel(f'Wavelength ({wave_units})')
-        ax2.set_xlabel('Detector Pixel Position')
+        ax2.set_xlabel('Absolute Detector Pixel Position')
     else:
         im1 = ax1.pcolormesh(np.arange(meta.n_int), wave_1d,
                              normspec.swapaxes(0, 1), vmin=meta.vmin,
@@ -117,7 +117,7 @@ def lc_nodriftcorr(meta, wave_1d, optspec, optmask=None, scandir=None,
         ax1.set_xlim(0, meta.n_int)
         ax2.set_xlim(0, meta.n_int)
         ax1.set_ylabel(f'Wavelength ({wave_units})')
-        ax2.set_ylabel('Detector Pixel Position')
+        ax2.set_ylabel('Absolute Detector Pixel Position')
         ax1.set_xlabel('Integration Number')
         ax2.set_xlabel('Integration Number')
 
@@ -143,7 +143,7 @@ def lc_nodriftcorr(meta, wave_1d, optspec, optmask=None, scandir=None,
 
 @plots.apply_style
 def image_and_background(data, meta, log, m, order=None, group=None):
-    '''Make image+background plot. (Figs 3301)
+    '''Make image+background plot. (Figs 3301, or 1303 in Stage 1)
 
     Parameters
     ----------
@@ -188,11 +188,14 @@ def image_and_background(data, meta, log, m, order=None, group=None):
     # Set bad pixels to plot as black
     cmap = plt.cm.plasma.copy()
     cmap.set_bad('k', 1.)
+    # Group-level background subtraction (group is not None) happens in
+    # Stage 1, so use the Stage 1 figure numbering
+    fig_num = 3301 if group is None else 1303
     iterfn = range(meta.int_start, meta.int_end)
     if meta.verbose:
         iterfn = tqdm(iterfn)
     for n in iterfn:
-        fig = plt.figure(3301)
+        fig = plt.figure(fig_num)
         fig.set_size_inches(8, 8, forward=True)
         fig.clf()
         plt.suptitle(f'Integration {intstart + n}')
@@ -202,7 +205,7 @@ def image_and_background(data, meta, log, m, order=None, group=None):
                    vmin=vmin, vmax=vmax, interpolation='nearest',
                    extent=[xmin, xmax, ymin, ymax])
         plt.colorbar()
-        plt.ylabel('Detector Pixel Position')
+        plt.ylabel('Absolute Detector Pixel Position')
         plt.subplot(212)
         plt.title('Subtracted Background')
         plt.imshow(subbg[n], origin='lower', aspect='auto', cmap=cmap,
@@ -210,8 +213,8 @@ def image_and_background(data, meta, log, m, order=None, group=None):
                    interpolation='nearest',
                    extent=[xmin, xmax, ymin, ymax])
         plt.colorbar()
-        plt.ylabel('Detector Pixel Position')
-        plt.xlabel('Detector Pixel Position')
+        plt.ylabel('Absolute Detector Pixel Position')
+        plt.xlabel('Absolute Detector Pixel Position')
 
         file_number = str(m).zfill(int(np.floor(np.log10(meta.num_data_files))
                                        + 1))
@@ -225,9 +228,9 @@ def image_and_background(data, meta, log, m, order=None, group=None):
             groupkey = ''
         else:
             groupkey = f'_group{group}'
-        fname = (f'figs{os.sep}fig3301_file{file_number}_int{int_number}' +
-                 f'{orderkey}' + f'{groupkey}' + '_' + meta.bg_dir +
-                 '_ImageAndBackground' + plots.get_filetype())
+        fname = (f'figs{os.sep}fig{fig_num}_file{file_number}_int{int_number}'
+                 f'{orderkey}{groupkey}_{meta.bg_dir}_ImageAndBackground' +
+                 plots.get_filetype())
         plt.savefig(meta.outputdir+fname, dpi=300)
         if not meta.hide_plots:
             plt.pause(0.2)
@@ -318,7 +321,7 @@ def optimal_spectrum(data, meta, n, m):
     plt.xlim(xmin, xmax)
     plt.ylim(np.nanmin(optspec[n])/2, np.nanmax(optspec[n])*2)
     plt.ylabel('Flux')
-    plt.xlabel('Detector Pixel Position')
+    plt.xlabel('Absolute Detector Pixel Position')
     plt.legend(loc='best')
 
     file_number = str(m).zfill(int(np.floor(np.log10(meta.num_data_files))+1))
@@ -606,8 +609,8 @@ def residualBackground(data, meta, m, vmin=None, vmax=None,
     a0.hlines([ymin+bg_y[0], ymin+bg_y[1]], xmin, xmax, color='orange')
     a0.hlines([ymin+ap_y[0], ymin+ap_y[1]], xmin,
               xmax, color='mediumseagreen', linestyle='dashed')
-    a0.axes.set_ylabel("Detector Pixel Position")
-    a0.axes.set_xlabel("Detector Pixel Position")
+    a0.axes.set_ylabel("Absolute Detector Pixel Position")
+    a0.axes.set_xlabel("Absolute Detector Pixel Position")
     a1.scatter(flux_hr, ny_hr, 5, flux_hr, cmap=cmap,
                norm=plt.Normalize(vmin, vmax))
     a1.vlines([0], ymin, ymax, color='0.5', linestyle='dotted')
@@ -660,15 +663,17 @@ def curvature(meta, column_coms, smooth_coms, int_coms, m):
     fig = plt.figure(3107)
     fig.clf()
     plt.title("Trace Curvature")
-    plt.plot(column_coms+meta.ywindow[0], '.', label='Measured',
+    # Convert the window-relative column indices to absolute detector columns
+    x = np.arange(len(column_coms))+meta.xwindow[0]
+    plt.plot(x, column_coms+meta.ywindow[0], '.', label='Measured',
              color=cmap(0.25))
-    plt.plot(smooth_coms+meta.ywindow[0], '-', label='Smoothed',
+    plt.plot(x, smooth_coms+meta.ywindow[0], '-', label='Smoothed',
              color=cmap(0.98))
-    plt.plot(int_coms+meta.ywindow[0], 's', label='Integer',
+    plt.plot(x, int_coms+meta.ywindow[0], 's', label='Integer',
              color=cmap(0.7), ms=2)
     plt.legend()
-    plt.ylabel('Detector Pixel Position')
-    plt.xlabel('Detector Pixel Position')
+    plt.ylabel('Absolute Detector Pixel Position')
+    plt.xlabel('Absolute Detector Pixel Position')
 
     file_number = str(m).zfill(int(np.floor(np.log10(meta.num_data_files))+1))
     fname = (f'figs{os.sep}fig3107_file{file_number}_Curvature' +
@@ -725,8 +730,8 @@ def median_frame(data, meta, m, medflux, order=None):
     plt.xlim(xmin, xmax)
     plt.ylim(ymin, ymax)
 
-    plt.ylabel('Detector Pixel Position')
-    plt.xlabel('Detector Pixel Position')
+    plt.ylabel('Absolute Detector Pixel Position')
+    plt.xlabel('Absolute Detector Pixel Position')
 
     file_number = str(m).zfill(int(np.floor(np.log10(meta.num_data_files))+1))
     if order is None:

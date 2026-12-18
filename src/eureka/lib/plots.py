@@ -13,12 +13,14 @@ _current_style = {
     "backend": None,
     "filetype": ".png",
     "from_scratch": False,
+    "all_ticks": False,
     "kwargs": {},
 }
 
 
 def set_rc(style='preserve', usetex=False, layout='constrained',
-           backend=None, filetype='.png', from_scratch=False, **kwargs):
+           backend=None, filetype='.png', from_scratch=False,
+           all_ticks=False, **kwargs):
     """Function to adjust matplotlib rcParams for plotting procedures.
 
     Parameters
@@ -48,21 +50,27 @@ def set_rc(style='preserve', usetex=False, layout='constrained',
         (e.g. .png, .pdf).
     from_scratch : bool; optional
         Should the rcParams first be set to rcdefaults? By default False.
+    all_ticks : bool; optional
+        Should minor ticks be shown on all axes, and should ticks also be
+        drawn on the top and right edges of every figure (regardless of the
+        chosen style or your matplotlibrc)? By default False, which leaves
+        the tick settings of the chosen style untouched.
     **kwargs : dict
         Any additional parameters to be passed to rcParams.update.
 
     Raises
     ------
     ValueError
-        Ensures that usetex and from_scratch arguments are boolean
+        Ensures that usetex, from_scratch, and all_ticks arguments are
+        boolean
     ValueError
         Ensures that input style is one of: "custom", "eureka",
         "preserve", or "default"
     """
     if not (isinstance(usetex, (bool, type(None))) and
-            isinstance(from_scratch, bool)):
-        raise ValueError('"usetex" and "from_scratch" arguments must be '
-                         'boolean or None.')
+            isinstance(from_scratch, bool) and isinstance(all_ticks, bool)):
+        raise ValueError('"usetex" must be boolean or None, and '
+                         '"from_scratch" and "all_ticks" must be boolean.')
 
     _current_style.update({
         "style": style,
@@ -71,6 +79,7 @@ def set_rc(style='preserve', usetex=False, layout='constrained',
         "backend": backend,
         "filetype": filetype,
         "from_scratch": from_scratch,
+        "all_ticks": all_ticks,
         "kwargs": kwargs
     })
 
@@ -84,6 +93,7 @@ def _set_style():
     layout = _current_style["layout"]
     backend = _current_style["backend"]
     from_scratch = _current_style["from_scratch"]
+    all_ticks = _current_style["all_ticks"]
     kwargs = _current_style["kwargs"]
 
     if backend is not None:
@@ -129,6 +139,12 @@ def _set_style():
 
     if usetex is not None:
         rcParams.update({'text.usetex': usetex})
+
+    if all_ticks:
+        rcParams.update({'xtick.minor.visible': True,
+                         'ytick.minor.visible': True,
+                         'xtick.top': True,
+                         'ytick.right': True})
 
     if layout == 'constrained':
         rcParams.update({'figure.constrained_layout.use': True})

@@ -356,30 +356,43 @@ def maed_outliers(meta, pp):
     smoothed_dev = pp["smoothed_dev"]
     residual_dev = pp["residual_dev"]
 
+    # Use the same colors for both panels, and reserve red for outliers
+    c_maed = 'b'
+    c_dev = 'gold'
+    c_out = 'C3'
+    # Unsmoothed values at the locations used for smoothing
+    good = np.isfinite(maed)
+    mask_maed = np.ma.getmaskarray(masked_maed)
+    mask_dev = np.ma.getmaskarray(masked_dev)
+
     # Plot spectroscopic MAED values
     alpha = 0.5
     fig = plt.figure(4106)
     fig.set_size_inches(8, 8, forward=True)
     fig.clf()
     plt.subplot(211)
-    plt.plot(x, maed, '.', color='b', zorder=1,
+    plt.plot(x, maed, '.', color=c_maed, zorder=1,
              label="Unbinned LC MAED", alpha=alpha)
-    plt.plot(x, dev, '.', color='gold', zorder=2,
+    plt.plot(x, dev, '.', color=c_dev, zorder=2,
              label="Deviation from white LC (Scaled)", alpha=alpha)
-    plt.plot(x_mask, smoothed_maed, '-', color='r', lw=2, zorder=5,
+    plt.plot(x_mask, smoothed_maed, '-', color='navy', lw=2, zorder=5,
              label="Unbinned LC MAED (Smoothed)")
-    plt.plot(x_mask, smoothed_dev, '--', color='0.3', lw=2, zorder=6,
+    plt.plot(x_mask, smoothed_dev, '--', color='darkgoldenrod', lw=2, zorder=6,
              label="Deviation from white LC (Smoothed)")
+    plt.plot(x_maed_outliers, maed[good][mask_maed], '.', color=c_out,
+             zorder=7)
+    plt.plot(x_dev_outliers, dev[good][mask_dev], '.', color=c_out,
+             zorder=7, label=rf"{meta.maed_sigma}$\sigma$ Outliers")
     plt.ylabel('MAED Value (ppm)')
     plt.legend(loc='best')
     plt.subplot(212)
-    plt.plot(x_mask, residual_maed, '.', color='b', zorder=1,
+    plt.plot(x_mask, residual_maed, '.', color=c_maed, zorder=1,
              label="Unbinned LC MAED", alpha=alpha)
-    plt.plot(x_mask, residual_dev, '.', color='gold', zorder=2,
+    plt.plot(x_mask, residual_dev, '.', color=c_dev, zorder=2,
              label="Deviation from white LC", alpha=alpha)
-    plt.plot(x_maed_outliers, residual_maed[masked_maed.mask], '.', color='C3',
+    plt.plot(x_maed_outliers, residual_maed[mask_maed], '.', color=c_out,
              zorder=5)
-    plt.plot(x_dev_outliers, residual_dev[masked_dev.mask], '.', color='C3',
+    plt.plot(x_dev_outliers, residual_dev[mask_dev], '.', color=c_out,
              zorder=5, label=rf"{meta.maed_sigma}$\sigma$ Outliers")
     plt.legend(loc='best')
     plt.ylabel('Residuals (ppm)')
