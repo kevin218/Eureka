@@ -1,9 +1,10 @@
-import numpy as np
-from tqdm import tqdm
 import multiprocessing as mp
-import matplotlib.pyplot as plt
 import os
 from copy import deepcopy
+
+import matplotlib.pyplot as plt
+import numpy as np
+from tqdm import tqdm
 
 from ..lib import plots
 from . import plots_s3
@@ -176,7 +177,9 @@ def fitbg(dataim, meta, mask, x1, x2, deg=1, threshold=5, isrotate=0,
     mask : ndarray
         A boolean mask array, where True values are masked.
     x1 : ndarray
+        Exclusive end of the lower/left background region.
     x2 : ndarray
+        Exclusive boundary; the upper/right background starts at this index.
     deg : int; optional
         Polynomial order for column-by-column background subtraction
         Default is 1.
@@ -207,10 +210,10 @@ def fitbg(dataim, meta, mask, x1, x2, deg=1, threshold=5, isrotate=0,
     if deg < 0:
         # Calculate median background of entire frame
         # Assumes all x1 and x2 values are the same
-        submask = np.concatenate((mask[:, :x1[0]].T, mask[:, x2[0]+1:].T)).T
+        submask = np.concatenate((mask[:, :x1[0]].T, mask[:, x2[0]:].T)).T
         subdata = np.concatenate((dataim[:, :x1[0]].T,
-                                  dataim[:, x2[0]+1:].T)).T
-        bg = np.zeros((ny, nx)) + np.median(subdata[submask])
+                                  dataim[:, x2[0]:].T)).T
+        bg = np.zeros((ny, nx)) + np.median(subdata[~submask])
     elif deg is None:
         # No background subtraction
         bg = np.zeros((ny, nx))
@@ -223,10 +226,10 @@ def fitbg(dataim, meta, mask, x1, x2, deg=1, threshold=5, isrotate=0,
             nobadpixels = False
             # Create x indices for background sections of frame
             xvals = np.concatenate((range(x1[j]),
-                                    range(x2[j]+1, nx))).astype(int)
+                                    range(x2[j], nx))).astype(int)
             # If too few good pixels then average
             too_few_pix = (np.sum(~mask[j, :x1[j]]) < deg
-                           or np.sum(~mask[j, x2[j]+1:]) < deg)
+                           or np.sum(~mask[j, x2[j]:]) < deg)
             if too_few_pix:
                 degs[j] = 0
             while not nobadpixels:
@@ -246,7 +249,8 @@ def fitbg(dataim, meta, mask, x1, x2, deg=1, threshold=5, isrotate=0,
                     residuals = dataslice - model
                     # Choose method for finding bad pixels
                     if meta.bg_method == 'median':
-                        # Median Absolute Deviation (slower but more robust)
+                        # Median Absolute Element Difference
+                        # (slower but more robust)
                         stdres = np.median(np.abs(np.ediff1d(residuals)))
                     elif meta.bg_method == 'mean':
                         # Mean Absolute Deviation (good compromise)

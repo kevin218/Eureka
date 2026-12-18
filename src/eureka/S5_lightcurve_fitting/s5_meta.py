@@ -47,6 +47,21 @@ class S5MetaClass(MetaClass):
         # Joint fit of multiple white lightcurves?
         self.multwhite = getattr(self, 'multwhite', False)
 
+        # Allow manual skipping of some channels during fitting
+        # Must be provided as a list of zero-indexed integers
+        self.skip_channels = getattr(self, 'skip_channels', [])
+        if not np.all([isinstance(ch, int) for ch in self.skip_channels]):
+            raise TypeError('meta.skip_channels must be a list of integers.')
+
+        # Used to allow sharing of some parameters only between channels that
+        # share the same wavelength. Can be helpful for multwhite fits of data
+        # from many different channels where some parameters are shared across
+        # all channels (e.g. orbital parameters), while others are only shared
+        # between channels with the same wavelength (e.g. planetary radius).
+        self.wl_groups = getattr(self, 'wl_groups', None)
+        if self.wl_groups is not None:
+            print('Using wl_groups:', self.wl_groups)
+
         # Repeat Stage 5 for each of the aperture sizes run from Stage 3?
         self.allapers = getattr(self, 'allapers', False)
 
@@ -133,18 +148,35 @@ class S5MetaClass(MetaClass):
             self.run_nsteps = getattr(self, 'run_nsteps')
             self.run_nwalkers = getattr(self, 'run_nwalkers')
             self.run_nburn = getattr(self, 'run_nburn')
+            self.stretch_scale = getattr(self, 'stretch_scale', 2.0)
+            if not self.stretch_scale > 1:
+                raise ValueError('stretch_scale must be greater than 1.')
 
         # dynesty inputs
         self.run_nlive = getattr(self, 'run_nlive', 'min')
         self.run_bound = getattr(self, 'run_bound', 'multi')
         self.run_sample = getattr(self, 'run_sample', 'auto')
         self.run_tol = getattr(self, 'run_tol', 0.1)
+        self.dynesty_checkpoint = getattr(self, 'dynesty_checkpoint', False)
+        self.dynesty_resume = getattr(self, 'dynesty_resume', False)
+        if not isinstance(self.dynesty_checkpoint, bool):
+            raise TypeError(
+                'dynesty_checkpoint must be a boolean.')
+        if not isinstance(self.dynesty_resume, bool):
+            raise TypeError(
+                'dynesty_resume must be a boolean.')
+        self.dynesty_checkpoint_every = getattr(
+            self, 'dynesty_checkpoint_every', 600)
+        self.old_dynesty_checkpoint = getattr(
+            self, 'old_dynesty_checkpoint', None)
+        self.dynesty_maxiter = getattr(self, 'dynesty_maxiter', None)
+        self.dynesty_maxcall = getattr(self, 'dynesty_maxcall', None)
 
         # dynamic dynesty inputs
         self.run_dynamic = getattr(self, 'run_dynamic', False)
         if not isinstance(self.run_dynamic, bool):
             raise TypeError(
-                'run_dynamic must be a boolean, not a string or other type.')
+                'run_dynamic must be a boolean.')
         if self.run_dynamic:
             self.run_nlive_batch = getattr(self, 'run_nlive_batch', 'auto')
             self.run_pfrac = getattr(self, 'run_pfrac', 0.5)

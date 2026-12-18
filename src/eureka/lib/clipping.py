@@ -1,9 +1,9 @@
 import numpy as np
-from scipy.special import erf
-from astropy.modeling.models import Gaussian1D, custom_model
-from astropy.modeling.fitting import LevMarLSQFitter
 from astropy.convolution import Box1DKernel, convolve
+from astropy.modeling.fitting import LevMarLSQFitter
+from astropy.modeling.models import Gaussian1D, custom_model
 from astropy.stats import sigma_clip
+from scipy.special import erf
 
 __all__ = ['clip_outliers', 'gauss_removal']
 
@@ -64,6 +64,7 @@ def clip_outliers(data, log, wavelength, wavelength_units='microns', mask=None,
     '''
     data = np.ma.masked_invalid(np.ma.copy(data))
     data = np.ma.masked_where(mask, data)
+    input_mask = np.ma.getmaskarray(data).copy()
 
     kernel = Box1DKernel(box_width)
 
@@ -102,8 +103,18 @@ def clip_outliers(data, log, wavelength, wavelength_units='microns', mask=None,
     if fill_value == 'mask':
         data = np.ma.masked_where(outliers, data)
     elif fill_value == 'boxcar':
-        data = replace_moving_mean(data, outliers, kernel)
-        outliers[:] = False
+        # Replace only newly clipped points. Preserve values that were
+        # already invalid or masked by the caller.
+        clipped = outliers & ~input_mask
+        nclipped = np.sum(clipped)
+        data = replace_moving_mean(data, clipped, kernel)
+
+        # A boxcar replacement can be NaN when there are no valid neighbours.
+        # Keep those points masked rather than returning unmasked NaNs.
+        result_mask = input_mask | (clipped & ~np.isfinite(data.data))
+        data = np.ma.array(data.data, mask=result_mask, copy=False)
+        outliers = result_mask
+        return data, outliers, nclipped
     else:
         data[outliers] = fill_value
 

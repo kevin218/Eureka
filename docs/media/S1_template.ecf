@@ -6,6 +6,10 @@ suffix              uncal
 
 maximum_cores       'half'  #Options are 'none', quarter', 'half', 'all'
 
+# Segmented exposures
+combine_segments    False   # Combine each exposure's segments before processing (uses more memory)
+save_combined_uncal False   # If combining, also save the combined uncal file(s) to the output directory
+
 # Pipeline stages
 skip_saturation     False
 skip_superbias      False
@@ -18,6 +22,11 @@ skip_gain_scale     False
 
 #Pipeline stages parameters
 jump_rejection_threshold  4.0 #float, default is 4.0, CR sigma rejection threshold. Usually recommend a larger value for TSO data.
+expand_large_events       None # Set True to flag near-IR snowballs
+expand_factor             None # Expansion factor for snowball flagging
+min_jump_to_flag_neighbors None # Minimum jump significance for flagging neighbors
+sat_required_snowball     None # Require a saturated snowball core
+edge_size                 None # Detector-edge distance in pixels
 
 # Custom linearity reference file
 custom_linearity    False
@@ -47,7 +56,7 @@ ncpu                6
 bg_y1               6
 bg_y2               26
 bg_deg              0
-bg_method           median  # Options: std (Standard Deviation), median (Median Absolute Deviation), mean (Mean Absolute Deviation)
+bg_method           median  # Options: std (Standard Deviation), median (Median Absolute Element Difference), mean (Mean Absolute Deviation)
 p3thresh            5
 bg_row_by_row       False   # Row-by-row BG subtraction (only useful for NIRCam)
 bg_x1               None    # Left edge of exclusion region for row-by-row BG subtraction

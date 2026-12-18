@@ -1,47 +1,66 @@
 
 # WFC3 specific rountines go here
-import os
-import numpy as np
 import multiprocessing as mp
-from astropy.io import fits
+import os
+
+import astraeus.xarrayIO as xrio
+import numpy as np
 import scipy.interpolate as spi
 import scipy.ndimage as spni
-import astraeus.xarrayIO as xrio
+from astropy.io import fits
 from tqdm import tqdm
 
-from . import sigrej, source_pos, background, plots_s3, nircam
-from . import hst_scan as hst
-from . import bright2flux as b2f
 from ..lib import suntimecorr, utc_tt, util
+from . import background, nircam, optspex, plots_s3, sigrej, source_pos
+from . import bright2flux as b2f
+from . import hst_scan as hst
 
 
 def preparation_step(meta, log):
-    """Perform preperatory steps which require many frames.
+    """Prepare the files and reference frames for WFC3 extraction.
 
-    Separate imaging and spectroscopy, separate observations into different
-    scan directions, and calculate centroid for each frame.
+    Separate images from spectra, identify scan directions, and determine
+    the expected number of reads. When ``horizonsfile`` is ``'auto'``, use
+    the spectroscopic FITS exposure headers to select a date range. Reuse or
+    download the Horizons table before reading the reference frames.
 
     Parameters
     ----------
     meta : eureka.lib.readECF.MetaClass
-        The current metadata object.
-    log : logedit.Logedit
-        The current log.
+        Stage 3 metadata with the WFC3 settings and input FITS file list.
+    log : eureka.lib.logedit.Logedit
+        Open reduction log.
 
     Returns
     -------
     meta : eureka.lib.readECF.MetaClass
-        The updated metadata object.
-    log : logedit.Logedit
-        The updated log.
+        Updated metadata with the scan groups, direct-image centroids, and
+        reference frames. Automatic Horizons mode also sets ``horizons_path``.
+    log : eureka.lib.logedit.Logedit
+        The same log with the preparation messages appended.
+
+    Raises
+    ------
+    RuntimeError
+        Automatic Horizons mode could not obtain a valid table from JPL.
     """
     meta.gain = 1
 
     meta, log = separate_direct(meta, log)
     meta, log = separate_scan_direction(meta, log)
 
+    if getattr(meta, 'horizonsfile', None) == 'auto':
+        headers = [fits.getheader(fname) for fname in meta.segment_list]
+        start_jd = 2400000.5 + min(header['EXPSTART'] for header in headers)
+        stop_jd = 2400000.5 + max(header['EXPEND'] for header in headers)
+        cache_dir = os.path.join(meta.hst_cal, 'horizons')
+        meta.horizons_path = str(suntimecorr.download_hst_vectors(
+            start_jd, stop_jd, cache_dir))
+        log.writelog(f'  Using HST Horizons table {meta.horizons_path}')
+
     if meta.segment_list[0].endswith('flt.fits'):
         # FLT files subtract first from last, 2 reads
+        meta.nreads_full = 1
         meta.nreads = 1
     else:
         meta.nreads_full = 0
@@ -126,7 +145,9 @@ def get_reference_frames(meta, log):
                 meta.iref[i] -= 1
 
     # Make sure that the scan directions are in the right order
-    if len(meta.iref) > 1 and meta.iref[0] % 2 != 0:
+    if len(meta.iref) > 1 and meta.iref[0] % 2 != 0 and meta.scandir[0] == 0:
+        meta.iref = meta.iref[::-1]
+    elif len(meta.iref) > 1 and meta.iref[0] % 2 == 0 and meta.scandir[0] != 0:
         meta.iref = meta.iref[::-1]
 
     # Save the reference frame for each scan direction
@@ -135,18 +156,7 @@ def get_reference_frames(meta, log):
         data = xrio.makeDataset()
         data, meta, log = read(meta.segment_list[i], data, meta, log)
         meta.n_int, meta.ny, meta.nx = data.flux.shape
-        data, meta = util.trim(data, meta)
-        # Create bad pixel mask (1 = good, 0 = bad)
-        data['mask'] = (['time', 'y', 'x'],
-                        np.zeros(data.flux.shape, dtype=bool))
-        data['mask'] = util.check_nans(data['flux'], data['mask'],
-                                       log, name='FLUX')
-        data['mask'] = util.check_nans(data['err'], data['mask'],
-                                       log, name='ERR')
-        data['mask'] = util.check_nans(data['v0'], data['mask'],
-                                       log, name='V0')
-        if meta.manmask is not None:
-            util.manmask(data, meta, log)
+        data, meta = _prepare_reference_frame(data, meta, log)
         # Need to add guess after trimming and before cut_aperture
         meta.guess.append(data.guess)
         data, meta, log = source_pos.source_pos_wrapper(data, meta, log, i)
@@ -165,6 +175,42 @@ def get_reference_frames(meta, log):
     meta.isplots_S3 = isplots_S3
 
     return meta, log
+
+
+def _prepare_reference_frame(data, meta, log):
+    """Apply detector-coordinate masks before trimming a reference frame.
+
+    Parameters
+    ----------
+    data : Xarray Dataset
+        The Dataset object containing the reference frame.
+    meta : eureka.lib.readECF.MetaClass
+        The current metadata object.
+    log : logedit.Logedit
+        The current log.
+
+    Returns
+    -------
+    data : Xarray Dataset
+        The updated Dataset object with applied masks.
+    meta : eureka.lib.readECF.MetaClass
+        The updated metadata object.
+    log : logedit.Logedit
+        The updated log.
+    """
+    data['mask'] = (['time', 'y', 'x'],
+                    np.zeros(data.flux.shape, dtype=bool))
+    if meta.manmask is not None:
+        data = util.manmask(data, meta, log)
+
+    data, meta = util.trim(data, meta)
+    data['mask'] = util.check_nans(data['flux'], data['mask'],
+                                   log, name='FLUX')
+    data['mask'] = util.check_nans(data['err'], data['mask'],
+                                   log, name='ERR')
+    data['mask'] = util.check_nans(data['v0'], data['mask'],
+                                   log, name='V0')
+    return data, meta
 
 
 def conclusion_step(data, meta, log):
@@ -388,31 +434,78 @@ def separate_scan_direction(meta, log):
     return meta, log
 
 
+def _fill_missing_read_times(jd, exptime):
+    """Fill missing read times without changing the finite timestamps.
+
+    Interpolate internal gaps. For padded reads at either end, use distinct
+    times separated by one tenth of the nominal read cadence. ``jd`` is in
+    days and ``exptime`` is in seconds; the latter supplies the cadence when
+    only one finite timestamp is available.
+    """
+    time = np.array(jd, dtype=float, copy=True)
+    finite_inds = np.flatnonzero(np.isfinite(time))
+    missing_inds = np.flatnonzero(~np.isfinite(time))
+    if missing_inds.size == 0:
+        return time
+    if finite_inds.size == 0:
+        raise ValueError('Cannot fill WFC3 read times without a finite '
+                         'timestamp.')
+
+    if finite_inds.size > 1:
+        cadence = np.median(np.diff(time[finite_inds]) / np.diff(finite_inds))
+    else:
+        cadence = exptime / 86400.
+    if not np.isfinite(cadence) or cadence <= 0:
+        raise ValueError('Missing WFC3 read times require a positive cadence.')
+
+    time[missing_inds] = np.interp(missing_inds, finite_inds,
+                                   time[finite_inds])
+    first, last = finite_inds[[0, -1]]
+    step = cadence / 10
+    time[:first] = time[first] - step*np.arange(first, 0, -1)
+    time[last+1:] = time[last] + step*np.arange(1, len(time)-last)
+    return time
+
+
 def read(filename, data, meta, log):
-    '''Reads single FITS file from HST's WFC3 instrument.
+    '''Read and prepare one WFC3 spectroscopic FITS exposure.
+
+    When a Horizons table is available, apply its light-travel-time correction
+    to the read midpoints and convert them to BJD_TDB. Otherwise, use the
+    uncorrected read times with the existing ``HJD_UTC`` label.
 
     Parameters
     ----------
     filename : str
-        Single filename to read
-    data : Xarray Dataset
-        The Dataset object in which the fits data will stored
+        Path to an IMA or FLT exposure file.
+    data : xarray.Dataset
+        Dataset to populate with the prepared exposure and FITS headers.
     meta : eureka.lib.readECF.MetaClass
-        The metadata object
-    log : logedit.Logedit
-        The current log.
+        WFC3 metadata from ``preparation_step``, including scan information,
+        calibration settings, and the resolved Horizons path in automatic
+        mode.
+    log : eureka.lib.logedit.Logedit
+        Open reduction log.
 
     Returns
     -------
-    data : Xarray Dataset
-        The updated Dataset object with the fits data stored inside
+    data : xarray.Dataset
+        Prepared science, uncertainty, and DQ arrays, with exposure metadata
+        and the time coordinates used by extraction.
     meta : eureka.lib.readECF.MetaClass
-        The metadata object
-    log : logedit.Logedit
-        The current log.
+        Updated metadata for this file.
+    log : eureka.lib.logedit.Logedit
+        The same log with exposure processing messages appended.
+
+    Raises
+    ------
+    ValueError
+        The selected Horizons table is invalid or does not span the read
+        timestamps.
     '''
     # Determine image size and filter/grism
-    with fits.open(filename) as hdulist:
+    # Returned arrays must remain usable without locking the source FITS file.
+    with fits.open(filename, memmap=False) as hdulist:
         data.attrs['filename'] = filename
         data.attrs['mhdr'] = hdulist[0].header
         data.attrs['shdr'] = hdulist[1].header
@@ -464,15 +557,13 @@ def read(filename, data, meta, log):
     frametime = (2400000.5+0.5*(data.attrs['mhdr']['EXPSTART']
                                 + data.attrs['mhdr']['EXPEND']))
 
-    # Make sure there aren't any NaN times so that concat works later
-    # Increment by something smaller than t_exp for safety
-    t_exp = np.nanmedian(np.diff(jd))
-    nan_inds = np.flatnonzero(np.isnan(jd))
-    jd[nan_inds] = jd[nan_inds - 1] + t_exp / 10
+    # Padded reads need distinct finite coordinates for xarray alignment.
+    jd = _fill_missing_read_times(jd, data.attrs['exptime'])
 
-    if meta.horizonsfile is not None:
-        horizon_path = os.path.join(meta.hst_cal,
-                                    *meta.horizonsfile.split(os.sep))
+    if meta.horizonsfile == 'auto':
+        horizon_path = meta.horizons_path
+    elif meta.horizonsfile is not None:
+        horizon_path = os.path.join(meta.hst_cal, meta.horizonsfile)
     if meta.horizonsfile is not None and os.path.isfile(horizon_path):
         # Apply light-time correction, convert to BJD_TDB
         # Horizons file created for HST around time of observations
@@ -546,7 +637,10 @@ def read(filename, data, meta, log):
 
     # Assign dq to diffdata
     # This is a bit of a hack, but dq is not currently being used
-    diffdata['dq'] = data.dq[:-1]
+    if meta.nreads_full > 1:
+        diffdata['dq'] = data.dq[:-1]
+    else:
+        diffdata['dq'] = data.dq
 
     # Assign wavelength to diffdata
     diffdata['wave'] = (['x'], wave)
@@ -555,8 +649,8 @@ def read(filename, data, meta, log):
     diffdata['wave_2d'].attrs['wave_units'] = wave_units
 
     # Figure out which read this file starts and ends with
-    diffdata.attrs['intstart'] = image_number*(meta.nreads-1)
-    diffdata.attrs['intend'] = (image_number+1)*(meta.nreads-1)
+    diffdata.attrs['intstart'] = image_number*meta.nreads
+    diffdata.attrs['intend'] = (image_number+1)*meta.nreads
 
     # Copy science and master headers
     diffdata.attrs['shdr'] = data.attrs['shdr']
@@ -820,7 +914,7 @@ def fit_bg(dataim, datamask, datav0, datavariance, guess, n, meta, isplots=0):
     n : int
         The current integration number.
     """
-    y2 = guess + meta.bg_hw
+    y2 = guess + meta.bg_hw + 1
     y1 = guess - meta.bg_hw
 
     bg, mask = background.fitbg(dataim, meta, datamask, y1, y2,
@@ -1002,7 +1096,102 @@ def correct_drift2D(data, meta, log, m):
     return data, meta, log
 
 
-def cut_aperture(data, meta, log):
+def _aperture_bounds(guess, spec_hw, ny):
+    """Return the extraction rows, keeping the aperture inside the image."""
+    ap_y1 = int(guess-spec_hw)
+    ap_y2 = int(guess+spec_hw+1)
+    if ap_y1 < 0:
+        ap_y1 = 0
+        ap_y2 = 2*spec_hw + 1
+    if ap_y2 > ny:
+        ap_y2 = ny
+        ap_y1 = ny - (2*spec_hw + 1)
+    return ap_y1, ap_y2
+
+
+def _interpolate_profile_gaps(medflux):
+    """Fill masked template pixels along dispersion without smoothing."""
+    clean = medflux.filled(np.nan)
+    xx = np.arange(clean.shape[1])
+    for row, missing in enumerate(np.ma.getmaskarray(medflux)):
+        if not np.any(missing):
+            continue
+        good = ~missing
+        if np.count_nonzero(good) == 1:
+            clean[row, missing] = clean[row, good][0]
+        elif np.count_nonzero(good) > 1:
+            interp = spi.interp1d(xx[good], clean[row, good], 'linear',
+                                  fill_value='extrapolate')
+            clean[row, missing] = interp(xx[missing])
+    return clean
+
+
+def _read_median_profiles(data, meta, log, profile_cache=None):
+    """Clean a median profile for each read position and scan direction.
+
+    Called on the current batch after background subtraction and 2D drift
+    correction, so the templates share the extraction frames' coordinates.
+    When batches are linked, cache the first usable template for each read
+    position and scan direction.
+    """
+    log.writelog('  Preparing median profiles per read and scan direction...',
+                 mute=(not meta.verbose))
+    if getattr(meta, 'indep_batches', False):
+        profile_cache = None
+    flux = data.flux.values
+    err = data.err.values
+    mask = (data.mask.values | ~np.isfinite(flux) | ~np.isfinite(err))
+    if 'flatmask' in data:
+        # Missing IMA reads retain an entirely masked flatmask even if drift
+        # correction has filled their science arrays with finite zeros.
+        missing_reads = np.all(data.flatmask.values, axis=(1, 2))
+        mask[missing_reads] = True
+
+    read_position = np.arange(meta.n_int) % meta.nreads
+    profiles = dict(profile_cache) if profile_cache is not None else {}
+    for scandir in np.unique(data.scandir.values):
+        for read in range(meta.nreads):
+            key = (scandir, read)
+            if key in profiles:
+                continue
+            indices = ((data.scandir.values == scandir) &
+                       (read_position == read))
+            if not np.any(indices):
+                continue
+            medflux = np.ma.median(np.ma.masked_array(
+                flux[indices], mask=mask[indices]), axis=0)
+            mederr = np.ma.median(np.ma.masked_array(
+                err[indices], mask=mask[indices]), axis=0)
+            ap_y1, ap_y2 = _aperture_bounds(
+                meta.guess[int(scandir)].values[read], meta.spec_hw,
+                flux.shape[1])
+            usable_rows = np.any(
+                ~np.ma.getmaskarray(medflux)[ap_y1:ap_y2], axis=1)
+            if not np.any(usable_rows):
+                # Do not cache an empty template: a later batch may provide the
+                # first usable source aperture at this position/direction.
+                profiles[key] = np.zeros(flux.shape[1:])
+                continue
+
+            medflux = np.ma.array(medflux.filled(np.nan),
+                                  mask=np.ma.getmaskarray(medflux))
+            if meta.window_len > 1:
+                clean = optspex.get_clean(data, meta, log, medflux, mederr)
+            else:
+                # Missing pixels must be repaired even without smoothing:
+                # later batches can have valid data at these same pixels.
+                clean = _interpolate_profile_gaps(medflux)
+            profiles[key] = np.ma.masked_invalid(clean).filled(0.)
+            # Entirely unobserved rows cannot be interpolated along dispersion.
+            # Retry these or nonpositive source apertures in a later batch.
+            if (profile_cache is not None and np.all(usable_rows) and
+                    np.all(np.isfinite(clean[ap_y1:ap_y2])) and
+                    np.any(profiles[key][ap_y1:ap_y2] > 0)):
+                profile_cache[key] = profiles[key]
+    return profiles
+
+
+def cut_aperture(data, meta, log, profile_cache=None):
     """Select the aperture region out of each trimmed image.
 
     Parameters
@@ -1013,6 +1202,10 @@ def cut_aperture(data, meta, log):
         The metadata object.
     log : logedit.Logedit
         The current log.
+    profile_cache : dict; optional
+        WFC3 median profiles keyed by scan direction and read position.
+        Reused and extended unless ``meta.indep_batches`` is True. The caller
+        resets this cache for each aperture/background combination.
 
     Returns
     -------
@@ -1027,7 +1220,7 @@ def cut_aperture(data, meta, log):
     apv0 : ndarray
         The v0 values over the aperture region.
     apmedflux : ndarray
-        The median flux over the aperture region. Currently None.
+        The median flux over the aperture region.
     """
     log.writelog('  Extracting aperture region...',
                  mute=(not meta.verbose))
@@ -1037,11 +1230,18 @@ def cut_aperture(data, meta, log):
     apmask = np.ones((meta.n_int, meta.spec_hw*2+1, meta.subnx), dtype=bool)
     apbg = np.zeros((meta.n_int, meta.spec_hw*2+1, meta.subnx))
     apv0 = np.zeros((meta.n_int, meta.spec_hw*2+1, meta.subnx))
+    apmedflux = None
+    read_profiles = None
+    if hasattr(data, 'medflux'):
+        apmedflux = np.zeros_like(apdata)
+        if getattr(meta, 'fittype', None) == 'meddata':
+            read_profiles = _read_median_profiles(
+                data, meta, log, profile_cache=profile_cache)
 
     for f in range(int(meta.n_int/meta.nreads)):
         # Get index of reference frame
         # (0 = forward scan, 1 = reverse scan)
-        p = data.scandir[f*meta.nreads].values
+        p = int(data.scandir.values[f*meta.nreads])
         for r in range(meta.nreads):
             # Figure out the index currently being cut out
             n = f*meta.nreads + r
@@ -1049,16 +1249,8 @@ def cut_aperture(data, meta, log):
             # Use the centroid from the relevant reference frame
             guess = meta.guess[p].values[r]
 
-            ap_y1 = (guess-meta.spec_hw).astype(int)
-            ap_y2 = (guess+meta.spec_hw+1).astype(int)
-
-            if ap_y1 < 0:
-                ap_y1 = 0
-                ap_y2 = 2*meta.spec_hw + 1
-
-            if ap_y2 > len(data.flux.values[n]):
-                ap_y2 = len(data.flux.values[n])
-                ap_y1 = len(data.flux.values[n]) - (2*meta.spec_hw + 1)
+            ap_y1, ap_y2 = _aperture_bounds(
+                guess, meta.spec_hw, data.sizes['y'])
 
             # Cut out this particular read
             apdata[n] = data.flux.values[n, ap_y1:ap_y2]
@@ -1066,8 +1258,13 @@ def cut_aperture(data, meta, log):
             apmask[n] = data.mask.values[n, ap_y1:ap_y2]
             apbg[n] = data.bg.values[n, ap_y1:ap_y2]
             apv0[n] = data.v0.values[n, ap_y1:ap_y2]
+            if apmedflux is not None:
+                if read_profiles is None:
+                    apmedflux[n] = data.medflux.values[ap_y1:ap_y2]
+                else:
+                    apmedflux[n] = read_profiles[p, r][ap_y1:ap_y2]
 
-    return apdata, aperr, apmask, apbg, apv0, None
+    return apdata, aperr, apmask, apbg, apv0, apmedflux
 
 
 def standard_spectrum(data, meta, apdata, apmask, aperr):
@@ -1153,6 +1350,6 @@ def lc_nodriftcorr(spec, meta):
         The metadata object.
     '''
     scandir = getattr(spec, 'scandir', None)
-    mad = meta.mad_s3[0]
+    maed = meta.maed_s3[0]
     plots_s3.lc_nodriftcorr(meta, spec.wave_1d, spec.optspec,
-                            optmask=spec.optmask, scandir=scandir, mad=mad)
+                            optmask=spec.optmask, scandir=scandir, maed=maed)

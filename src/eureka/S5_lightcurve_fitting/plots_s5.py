@@ -1,23 +1,26 @@
 import os
-import sys
-import numpy as np
+import warnings
 from copy import deepcopy
+
 import matplotlib.pyplot as plt
+import numpy as np
 from matplotlib import rcParams
+
 try:
     from mc3.stats import time_avg
 except ModuleNotFoundError:
-    print("Could not import MC3. No RMS time-averaging plots will be made.")
-import corner
-from scipy import stats
-import fleck
+    time_avg = None
 import astropy.units as unit
+import corner
+import fleck
+from scipy import stats
+
 try:
     from harmonica import HarmonicaTransit
 except ModuleNotFoundError:
     # Harmonica hasn't been installed
     pass
-import warnings
+
 warnings.filterwarnings("ignore", message='Ignoring specified arguments in '
                                           'this call because figure with num')
 
@@ -323,12 +326,14 @@ def plot_rms(lc, model, meta, fitter):
         raise ValueError(f'Expected type str for fitter, instead received a '
                          f'{type(fitter)}')
 
+    if time_avg is None:
+        warnings.warn("Could not import MC3. No RMS time-averaging plots will "
+                      "be made.")
+        return
+
     model_eval = model.eval(incl_GP=True)
 
     for channel in lc.fitted_channels:
-        if 'mc3.stats' not in sys.modules:
-            # If MC3 failed to load, exit for loop
-            break
         flux = deepcopy(lc.flux)
         model_lc = deepcopy(model_eval)
 
@@ -557,7 +562,7 @@ def plot_chain(samples, lc, meta, freenames, fitter='emcee', burnin=False,
 
 @plots.apply_style
 def plot_res_distr(lc, model, meta, fitter):
-    """Plot the normalized distribution of residuals + a Gaussian. (Fig 5302)
+    """Plot the normalized distribution of residuals + a Gaussian. (Fig 5502)
 
     Parameters
     ----------
@@ -577,7 +582,7 @@ def plot_res_distr(lc, model, meta, fitter):
     model_eval = model.eval(incl_GP=True)
 
     for channel in lc.fitted_channels:
-        fig = plt.figure(5302)
+        fig = plt.figure(5502)
         fig.set_size_inches(8, 6, forward=True)
         fig.clf()
 
@@ -606,7 +611,7 @@ def plot_res_distr(lc, model, meta, fitter):
         else:
             ch_number = str(channel).zfill(len(str(lc.nchannel)))
             fname_tag = f'ch{ch_number}'
-        fname = (f'figs{os.sep}fig5302_{fname_tag}_res_distri_{fitter}'
+        fname = (f'figs{os.sep}fig5502_{fname_tag}_res_distri_{fitter}'
                  + plots.get_filetype())
         plt.savefig(meta.outputdir+fname, bbox_inches='tight', dpi=300)
         if not meta.hide_plots:
@@ -818,13 +823,7 @@ def plot_fleck_star(lc, model, meta, fitter):
     fitter : str
         The name of the fitter (for plot filename).
     """
-    for c in range(lc.nchannel_fitted):
-        channel = lc.fitted_channels[c]
-        if lc.nchannel_fitted > 1:
-            chan = channel
-        else:
-            chan = 0
-
+    for chan in lc.fitted_channels:
         # Initialize PlanetParams object
         pl_params = PlanetParams(model, 0, chan)
 
@@ -866,7 +865,7 @@ def plot_fleck_star(lc, model, meta, fitter):
         if lc.white:
             fname_tag = 'white'
         else:
-            ch_number = str(channel).zfill(len(str(lc.nchannel)))
+            ch_number = str(chan).zfill(len(str(lc.nchannel)))
             fname_tag = f'ch{ch_number}'
         fname = (f'figs{os.sep}fig5307_{fname_tag}_fleck_star_{fitter}'
                  + plots.get_filetype())
@@ -892,13 +891,7 @@ def plot_harmonica_string(lc, model, meta, fitter, isTitle=True):
     isTitle : bool; optional
         Should figure have a title. Defaults to True.
     """
-    for c in range(lc.nchannel_fitted):
-        channel = lc.fitted_channels[c]
-        if lc.nchannel_fitted > 1:
-            chan = channel
-        else:
-            chan = 0
-
+    for chan in lc.fitted_channels:
         # Initialize PlanetParams object
         pl_params = PlanetParams(model, 0, chan)
 
@@ -916,7 +909,7 @@ def plot_harmonica_string(lc, model, meta, fitter, isTitle=True):
         ax = fig.gca()
         ax.set_aspect("equal", "datalim")
         if isTitle:
-            ax.set_title(f'{meta.eventlabel} - Channel {channel} - '
+            ax.set_title(f'{meta.eventlabel} - Channel {chan} - '
                          f'{fitter}')
         plt.plot(string*np.cos(theta), string*np.sin(theta),
                  c='C0', lw=2.5, label="Transmission string")
@@ -929,7 +922,7 @@ def plot_harmonica_string(lc, model, meta, fitter, isTitle=True):
         if lc.white:
             fname_tag = 'white'
         else:
-            ch_number = str(channel).zfill(len(str(lc.nchannel)))
+            ch_number = str(chan).zfill(len(str(lc.nchannel)))
             fname_tag = f'ch{ch_number}'
         fname = (f'figs{os.sep}fig5309_{fname_tag}_harmonica_string_{fitter}'
                  + plots.get_filetype())

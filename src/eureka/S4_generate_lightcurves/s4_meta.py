@@ -1,5 +1,7 @@
-import numpy as np
 from glob import glob
+
+import numpy as np
+
 from ..lib.readECF import MetaClass
 
 
@@ -66,6 +68,7 @@ class S4MetaClass(MetaClass):
         # Make sure the inst and filt attributes are at least initialized
         self.inst = getattr(self, 'inst', None)
         self.filter = getattr(self, 'filter', None)
+        self.nirspec_filter = getattr(self, 'nirspec_filter', None)
 
         # Make sure the S3 expand parameter is defined
         # (to allow resuming from old analyses)
@@ -118,7 +121,8 @@ class S4MetaClass(MetaClass):
         self.boundary = getattr(self, 'boundary', 'fill')
         self.fill_value = getattr(self, 'fill_value', 'mask')
         # Used in Fig 4106
-        self.mad_sigma = getattr(self, 'mad_sigma', 7)
+        self.maed_sigma = getattr(self, 'maed_sigma', 7)
+        self.maed_box_width = getattr(self, 'maed_box_width', 21)
 
         # HST/WFC3 temporal binning (sum together all reads from one scan)
         self.sum_reads = getattr(self, 'sum_reads', True)
@@ -131,6 +135,7 @@ class S4MetaClass(MetaClass):
         elif self.compute_ld in ['exotic-ld', True]:
             self.exotic_ld_file = getattr(self, 'exotic_ld_file', None)
             self.custom_si_grid = getattr(self, 'custom_si_grid', None)
+            self.rescale_phoenix = getattr(self, 'rescale_phoenix', False)
             if self.custom_si_grid is None:
                 # Require the following to be specified if relevant
                 self.exotic_ld_direc = getattr(self, 'exotic_ld_direc')
@@ -138,6 +143,7 @@ class S4MetaClass(MetaClass):
                 self.metallicity = getattr(self, 'metallicity')
                 self.teff = getattr(self, 'teff')
                 self.logg = getattr(self, 'logg')
+                self.minmu = getattr(self, 'minmu', 0.1)
 
         # Diagnostics
         self.isplots_S4 = getattr(self, 'isplots_S4', 3)

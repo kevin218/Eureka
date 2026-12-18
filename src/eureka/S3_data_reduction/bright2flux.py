@@ -1,10 +1,11 @@
+import crds
 import numpy as np
 import scipy.interpolate as spi
-from scipy.constants import arcsec
-from astropy.io import fits
-from ..lib.util import supersample
-import crds
 import xarray as xr
+from astropy.io import fits
+from scipy.constants import arcsec
+
+from ..lib.util import supersample
 
 
 def rate2count(data):
@@ -33,7 +34,7 @@ def rate2count(data):
 
     data['flux'] *= int_time
     data['err'] *= int_time
-    data['v0'] *= int_time
+    data['v0'] *= int_time**2
 
     return data
 
@@ -94,8 +95,11 @@ def dn2electrons(data, meta, log):
         xstart_gain = gain_header['SUBSTRT1']
         ystart_gain = gain_header['SUBSTRT2']
 
-        ystart_trim = ystart-ystart_gain + 1  # 1 indexed, NOT zero
-        xstart_trim = xstart-xstart_gain + 1
+        # FITS subarray origins are 1-indexed, whereas NumPy slices are
+        # 0-indexed.  Do not add one here: for a reference and science
+        # subarray with the same origin, the slice must start at zero.
+        ystart_trim = ystart - ystart_gain
+        xstart_trim = xstart - xstart_gain
 
         gain = fits.getdata(meta.gainfile)[ystart_trim:ystart_trim+ny,
                                            xstart_trim:xstart_trim+nx]
@@ -111,14 +115,18 @@ def dn2electrons(data, meta, log):
         # Apply same gain values to all super-sampled pixels
         gain = supersample(gain, meta.expand, 'cal', axis=0)
         # Get the gain subarray
-        gain = gain[meta.ywindow[0]:meta.ywindow[1],
-                    meta.xwindow[0]:meta.xwindow[1]]
+        y0 = max(0, int(meta.ywindow[0]))
+        y1 = min(gain.shape[0], int(meta.ywindow[1]))
+        x0 = max(0, int(meta.xwindow[0]))
+        x1 = min(gain.shape[1], int(meta.xwindow[1]))
+        gain = gain[y0:y1, x0:x1]
+        gain = xr.DataArray(gain, dims=("y", "x"))
 
     # Convert to electrons
-    gain = xr.DataArray(gain, dims=("y", "x"))
     data['flux'] *= gain
     data['err'] *= gain
-    data['v0'] *= (gain)**2  # FINDME: should this really be squared
+    # v0 is a variance-like quantity, so square the conversion
+    data['v0'] *= (gain)**2
 
     return data
 
@@ -213,7 +221,7 @@ def bright2dn(data, meta, log, mjy=False):
     # Convert to DN/sec
     data['flux'] /= scalar * response
     data['err'] /= scalar * response
-    # FINDME: should this really be squared
+    # v0 is a variance-like quantity, so square the conversion
     data['v0'] /= (scalar * response)**2
 
     return data
@@ -246,7 +254,8 @@ def bright2flux(data, pixel_area):
 
     data['flux'] *= srperas * 1e6 * pixel_area
     data['err'] *= srperas * 1e6 * pixel_area
-    data['v0'] *= srperas * 1e6 * pixel_area
+    # v0 is a variance-like quantity, so square the conversion
+    data['v0'] *= (srperas * 1e6 * pixel_area)**2
 
     return data
 

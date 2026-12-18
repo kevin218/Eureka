@@ -1,8 +1,8 @@
 import numpy as np
 
-from .Model import Model
-from .AstroModel import PlanetParams, get_ecl_midpt, true_anomaly
 from ...lib.split_channels import split
+from .AstroModel import PlanetParams, get_ecl_midpt, true_anomaly
+from .Model import Model
 
 
 class QuasiLambertianPhaseCurve(Model):
@@ -41,12 +41,7 @@ class QuasiLambertianPhaseCurve(Model):
         lcfinal : ndarray
             The value of the model at the times self.time.
         """
-        if channel is None:
-            nchan = self.nchannel_fitted
-            channels = self.fitted_channels
-        else:
-            nchan = 1
-            channels = [channel, ]
+        nchan, channels = self._channels(channel)
 
         if pid is None:
             pid_iter = range(self.num_planets)
@@ -59,12 +54,7 @@ class QuasiLambertianPhaseCurve(Model):
 
         # Set all parameters
         lcfinal = np.ma.array([])
-        for c in range(nchan):
-            if self.nchannel_fitted > 1:
-                chan = channels[c]
-            else:
-                chan = 0
-
+        for chan in channels:
             time = self.time
             if self.multwhite:
                 # Split the arrays that have lengths of the original time axis

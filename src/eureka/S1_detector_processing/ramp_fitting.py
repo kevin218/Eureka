@@ -1,43 +1,96 @@
-#! /usr/bin/env python
-
-# This is based on the RampFitStep from the JWST pipeline, accessed Oct 2021
-# adapted by Eva-Maria Ahrer & Aarynn Carter, Oct 2021
-
-import numpy as np
-from functools import partial
-import warnings
-
-from stcal.ramp_fitting import ramp_fit, utils
-import stcal.ramp_fitting.ols_fit
-from stcal.ramp_fitting.ramp_fit import suppress_one_good_group_ramps
-from stcal.ramp_fitting.ols_fit import discard_miri_groups, \
-    find_0th_one_good_group
-
-from stcal.ramp_fitting.likely_fit import LIKELY_MIN_NGROUPS
-
-from jwst.stpipe import Step
-from jwst import datamodels
-
-from jwst.datamodels import dqflags
-
-from jwst.ramp_fitting.ramp_fit_step import get_reference_file_subarrays, \
-    create_image_model, create_integration_model, set_groupdq
-
-from jwst.firstframe.firstframe_step import FirstFrameStep
-from jwst.lastframe.lastframe_step import LastFrameStep
-
-from . import update_saturation
-from . import group_level
-from . import remove390
+# This file incorporates code from the stcal project.
+# Source: stcal/ramp_fitting/ols_fit.py and stcal/ramp_fitting/ramp_fit.py
+# URL: https://github.com/spacetelescope/stcal
+# Copyright (c) Association of Universities for Research in Astronomy (AURA)
+# SPDX-License-Identifier: BSD-3-Clause
 
 import logging
+import warnings
+from functools import partial
+
+import numpy as np
+import stcal.ramp_fitting.ols_fit
+from jwst import datamodels
+from jwst.datamodels import dqflags
+from jwst.lib import stripe_utils
+from jwst.ramp_fitting.ramp_fit_step import (RampFitStep, create_image_model,
+                                             create_integration_model,
+                                             get_reference_file_subarrays,
+                                             set_groupdq)
+from stcal.ramp_fitting import ramp_fit, utils
+from stcal.ramp_fitting.likely_fit import LIKELY_MIN_NGROUPS
+from stcal.ramp_fitting.ols_fit import discard_miri_groups
+from stcal.ramp_fitting.ramp_fit import suppress_one_good_group_ramps
+
+from . import group_level, remove390, update_saturation
+
 log = logging.getLogger(__name__)
 log.setLevel(logging.DEBUG)
 
 __all__ = ["Eureka_RampFitStep"]
 
+# -----------------------------
+# Compatibility helper(s)
+# -----------------------------
+try:
+    # Older stcal versions had this; if present we'll keep using it.
+    from stcal.ramp_fitting.ols_fit import find_0th_one_good_group
+except Exception:
+    def find_0th_one_good_group(ramp_data):
+        """
+        Finds the location of ramps with the 0th group as the only good group.
 
-class Eureka_RampFitStep(Step):
+        Parameters
+        ----------
+        ramp_data : RampData
+            Input data necessary for computing ramp fitting.
+        """
+        nints, ngroups, nrows, ncols = ramp_data.groupdq.shape
+        # One good group list of pixels per integration
+        one_group = [None] * nints
+        for integ in range(nints):
+            # Current integration DQ array
+            cintegdq = ramp_data.groupdq[integ, :, :, :]
+
+            # Find pixels with good group 0
+            good_0 = np.zeros((nrows, ncols), dtype=int)
+            cintegdq_0 = cintegdq[0, :, :]
+            good_0[cintegdq_0 == 0] = 1  # Pixels with good 0 group
+
+            # Find pixels with only one good group
+            cinteg_sm = np.zeros((ngroups - 1, nrows, ncols), dtype=int)
+            # Current integration DQ array excluding 0th group
+            cintegdq_1 = cintegdq[1:, :, :]
+            # Mark flagged groups to use in sum
+            cinteg_sm[cintegdq_1 != 0] = 1
+            # Find the number of flagged groups excluding 0th group
+            gp_sum = cinteg_sm.sum(axis=0)
+            bad_1_ = np.zeros((nrows, ncols), dtype=int)
+            # Pixels with all groups flagged after the 0th group
+            bad_1_[gp_sum == ngroups - 1] = 1
+
+            # Get the locations of pixels that have good zeroeth group, with
+            # all other groups bad.
+            one_group_int = np.logical_and(good_0, bad_1_)
+            one_group[integ] = np.where(one_group_int)
+
+            del one_group_int
+            del good_0
+            del bad_1_
+
+        ramp_data.one_groups_locs = one_group
+
+        # Refer to JP-3242 for derivation.
+        # Updated: One Group Time =
+        #   [(TFrame * NFrames * (NFrames + 1)] / [2 * NFrames]
+        # There is an NFrames term in the numerator and denominator, so when
+        # cancelled we get:
+        # One Group Time = (NFrames + 1) * TFrame / 2
+        ramp_data.one_groups_time = ((ramp_data.nframes + 1)
+                                     * ramp_data.frame_time / 2)
+
+
+class Eureka_RampFitStep(RampFitStep):
     """This step is an alternative to the pipeline rampfitstep to determine
     the count rate for each pixel.
     """
@@ -79,21 +132,22 @@ class Eureka_RampFitStep(Step):
         int_model : CubeModel
             The output 3-D image model with the fit ramps for each integration.
         '''
-        with datamodels.RampModel(input) as input_model:
+        with self.prepare_output(input, open_as_ramp=True) as input_model:
+
+            # The JWST refpix step normally collates superstripes.  Eureka
+            # allows refpix to be skipped, so make sure the custom ramp-fit
+            # step never passes a SuperstripeRampModel to the standard ramp
+            # fitting/output-model machinery.
+            nstripe = getattr(input_model.meta.subarray,
+                              'num_superstripe', 0)
+            if nstripe is not None and nstripe > 0:
+                input_model = stripe_utils.collate_superstripes(input_model)
 
             if self.s1_meta.remove_390hz:
                 input_model = remove390.run(input_model, self.s1_log,
                                             self.s1_meta)
-
-                # Need to apply these steps afterward to remove 390 Hz
-                if not self.s1_meta.skip_firstframe:
-                    self.firstframe = FirstFrameStep()
-                    self.firstframe.skip = self.s1_meta.skip_firstframe
-                    input_model = self.firstframe(input_model)
-                if not self.s1_meta.skip_lastframe:
-                    self.lastframe = LastFrameStep()
-                    self.lastframe.skip = self.s1_meta.skip_lastframe
-                    input_model = self.lastframe(input_model)
+                input_model = self._apply_deferred_miri_group_flags(
+                    input_model)
 
             if self.s1_meta.mask_groups:
                 self.s1_log.writelog('Manually marking groups '
@@ -140,6 +194,13 @@ class Eureka_RampFitStep(Step):
                 )
                 self.algorithm = "OLS_C"
 
+            if (self.algorithm == 'OLS_C' and
+                    self.weighting not in ['default', 'optimal']):
+                log.warning(
+                    'Weighting %s is not supported by OLS_C; switching to '
+                    'the Python OLS implementation.', self.weighting)
+                self.algorithm = 'OLS'
+
             log.info('Using READNOISE reference file: %s', readnoise_filename)
             log.info('Using GAIN reference file: %s', gain_filename)
 
@@ -162,11 +223,8 @@ class Eureka_RampFitStep(Step):
             log.info(f"Using algorithm = {self.algorithm}")
             log.info(f"Using weighting = {self.weighting}")
 
-            buffsize = ramp_fit.BUFSIZE
-            if self.algorithm == "GLS":
-                buffsize //= 10
-
             int_times = input_model.int_times
+            int_times_stripe = getattr(input_model, 'int_times_stripe', None)
 
             # Set the DO_NOT_USE bit in the groupdq values for groups before
             # firstgroup and groups after lastgroup
@@ -196,7 +254,6 @@ class Eureka_RampFitStep(Step):
                                          '"default_fixed" weighting')
 
                     # Overwrite the exponent calculation function from ols_fit
-                    # Pipeline version 1.3.3
                     stcal.ramp_fitting.ols_fit.calc_power = \
                         partial(fixed_power,
                                 weighting_exponent=self.fixed_exponent)
@@ -204,20 +261,17 @@ class Eureka_RampFitStep(Step):
                     # Want to use an interpolated version of default weighting.
 
                     # Overwrite the exponent calculation function from ols_fit
-                    # Pipeline version 1.3.3
                     stcal.ramp_fitting.ols_fit.calc_power = interpolate_power
                 elif self.weighting == 'uniform':
                     # Want each frame and pixel weighted equally
 
                     # Overwrite the entire optimal calculation function
-                    # Pipeline version 1.13.4
                     stcal.ramp_fitting.ols_fit.calc_opt_sums = \
                         calc_opt_sums_uniform_weight
                 elif self.weighting == 'custom':
                     # Want to manually assign snr bounds for exponent changes
 
                     # Overwrite the exponent calculation function from ols_fit
-                    # Pipeline version 1.3.3
                     stcal.ramp_fitting.ols_fit.calc_power = \
                         partial(custom_power,
                                 snr_bounds=self.custom_snr_bounds,
@@ -231,15 +285,15 @@ class Eureka_RampFitStep(Step):
                 # it's underlying functionality.
                 self.weighting = 'optimal'
 
-                image_info, integ_info, _, _ = ramp_fit.ramp_fit(
-                    input_model, buffsize, self.save_opt, readnoise_2d,
+                image_info, integ_info, _ = ramp_fit.ramp_fit(
+                    input_model, self.save_opt, readnoise_2d,
                     gain_2d, self.algorithm, self.weighting, max_cores,
                     dqflags.pixel, self.suppress_one_group)
             elif self.algorithm.lower() == 'likely':
                 # Want to use the newer likelihood-based ramp fitting algorithm
                 self.algorithm = 'LIKELY'
-                image_info, integ_info, _, _ = ramp_fit.ramp_fit(
-                    input_model, buffsize, self.save_opt, readnoise_2d,
+                image_info, integ_info, _ = ramp_fit.ramp_fit(
+                    input_model, self.save_opt, readnoise_2d,
                     gain_2d, self.algorithm, self.weighting, max_cores,
                     dqflags.pixel, self.suppress_one_group)
             # FUTURE IMPROVEMENT, WFC3-like differenced frames.
@@ -248,7 +302,7 @@ class Eureka_RampFitStep(Step):
             # PRIMARILY FOR TESTING, MEAN OF RAMP
             elif self.algorithm == 'mean':
                 image_info, integ_info, _ = \
-                    mean_ramp_fit(input_model, buffsize, self.save_opt,
+                    mean_ramp_fit(input_model, self.save_opt,
                                   readnoise_2d, gain_2d, self.algorithm,
                                   self.weighting, max_cores, dqflags.pixel,
                                   suppress_one_group=self.suppress_one_group)
@@ -270,12 +324,49 @@ class Eureka_RampFitStep(Step):
                 out_model = datamodels.IFUImageModel(out_model)
 
             int_model = create_integration_model(input_model, integ_info,
-                                                 int_times)
+                                                 int_times,
+                                                 int_times_stripe)
             int_model.meta.bunit_data = "DN/s"
             int_model.meta.bunit_err = "DN/s"
             int_model.meta.cal_step.ramp_fit = "COMPLETE"
 
         return out_model, int_model
+
+    def _apply_deferred_miri_group_flags(self, input_model):
+        """Apply MIRI group flags deferred until after 390 Hz removal.
+
+        Parameters
+        ----------
+        input_model : stdatamodels.jwst.datamodels.RampModel
+            MIRI ramp model after Eureka!'s custom 390 Hz noise correction.
+
+        Returns
+        -------
+        input_model : stdatamodels.jwst.datamodels.RampModel
+            Ramp model after any requested lastframe and RSCD flags have been
+            applied.
+
+        Notes
+        -----
+        The correction order matches the normal MIRI Detector1 pipeline:
+        lastframe is applied before RSCD. Both steps honor their Stage 1 skip
+        settings, and RSCD receives Eureka!'s first- and later-integration
+        group-count overrides. The configured pipeline steps are reused to
+        preserve their context and reference overrides. Their deferred skip
+        flags are restored even if a correction fails.
+        """
+        for name in ['lastframe', 'rscd']:
+            if getattr(self.s1_meta, 'skip_' + name):
+                continue
+            step = getattr(self.parent, name)
+            deferred_skip = step.skip
+            try:
+                step.skip = False
+                input_model = step.run(input_model)
+            finally:
+                step.skip = deferred_skip
+
+        return input_model
 
 #######################################
 #         CUSTOM FUNCTIONS            #
@@ -530,7 +621,7 @@ def calc_opt_sums_uniform_weight(ramp_data, rn_sect, gain_sect, data_masked,
     return sumx, sumxx, sumxy, sumy, nreads_wtd, xvalues
 
 
-def mean_ramp_fit(model, buffsize, save_opt, readnoise_2d, gain_2d,
+def mean_ramp_fit(model, save_opt, readnoise_2d, gain_2d,
                   algorithm, weighting, max_cores, dqflags,
                   suppress_one_group):
     """Fit a ramp using average.
@@ -543,8 +634,6 @@ def mean_ramp_fit(model, buffsize, save_opt, readnoise_2d, gain_2d,
     ----------
     model : data model
         Input data model, assumed to be of type RampModel
-    buffsize : int
-        Unused. Size of data section (buffer) in bytes
     save_opt : bool
        Calculate optional fitting results
     readnoise_2d : ndarray

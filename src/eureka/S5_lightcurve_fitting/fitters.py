@@ -1,30 +1,104 @@
-import numpy as np
-import pandas as pd
 import copy
-from io import StringIO
 import os
 import sys
-import h5py
-import xarray as xr
-from astraeus import xarrayIO as xrio
 import time as time_pkg
-
-from scipy.optimize import minimize
-import lmfit
-import emcee
-
-from dynesty import NestedSampler, DynamicNestedSampler
-from dynesty.utils import resample_equal
-
-from .likelihood import (computeRedChiSq, lnprob, ln_like, ptform,
-                         update_uncertainty)
-from . import plots_s5 as plots
-from ..lib import astropytable, util
-from ..lib.split_channels import get_trim
-
+from functools import partial
+from io import StringIO
 from multiprocessing import Pool
 
+import emcee
+import h5py
+import lmfit
+import numpy as np
+import pandas as pd
+import tqdm as tqdm_module
+import xarray as xr
+from astraeus import xarrayIO as xrio
 from astropy import table
+from dynesty import DynamicNestedSampler, NestedSampler
+from dynesty.utils import print_fn as dynesty_print_fn
+from dynesty.utils import resample_equal
+from scipy.optimize import minimize
+
+from ..lib import astropytable, util
+from ..lib.split_channels import get_trim
+from . import plots_s5 as plots
+from .likelihood import (computeRedChiSq, ln_like, lnprob, ptform,
+                         update_uncertainty)
+
+
+def _get_dynesty_checkpoint_file(meta, lc, fittername):
+    """Get the dynesty checkpoint file path for the current fit.
+
+    Parameters
+    ----------
+    meta : eureka.lib.readECF.MetaClass
+        The metadata object.
+    lc : eureka.S5_lightcurve_fitting.lightcurve.LightCurve
+        The lightcurve data object.
+    fittername : str
+        Name of the dynesty fitter, used in Eureka's standardized checkpoint
+        filename.
+
+    Returns
+    -------
+    str
+        Full path to the checkpoint file in ``meta.outputdir``. The filename
+        has the form ``S5_<fittername>_checkpoint_<tag>.save``, where
+        ``<tag>`` is ``white``, ``shared``, or a zero-padded channel tag
+        such as ``ch01``.
+    """
+    if lc.white:
+        channel_tag = '_white'
+    elif lc.share:
+        channel_tag = '_shared'
+    else:
+        ch_number = str(lc.channel).zfill(len(str(lc.nchannel)))
+        channel_tag = f'_ch{ch_number}'
+
+    filename = f'S5_{fittername}_checkpoint{channel_tag}.save'
+    return os.path.join(meta.outputdir, filename)
+
+
+def _get_old_dynesty_checkpoint_file(meta, lc, fittername):
+    """Get the previous dynesty checkpoint file path for resuming.
+
+    Parameters
+    ----------
+    meta : eureka.lib.readECF.MetaClass
+        The metadata object.
+    lc : eureka.S5_lightcurve_fitting.lightcurve.LightCurve
+        The lightcurve data object.
+    fittername : str
+        Name of the dynesty fitter, used in Eureka's standardized checkpoint
+        filename.
+
+    Returns
+    -------
+    str
+        Full path to the previous checkpoint file. If
+        ``old_dynesty_checkpoint`` points to a folder, the returned path is
+        that folder joined with the standardized checkpoint filename for the
+        current lightcurve and fitter.
+
+    Raises
+    ------
+    ValueError
+        If ``old_dynesty_checkpoint`` is not set.
+    """
+    old_checkpoint = getattr(meta, 'old_dynesty_checkpoint', None)
+    if old_checkpoint is None:
+        raise ValueError('old_dynesty_checkpoint must be set when '
+                         'dynesty_resume is True.')
+
+    old_checkpoint = old_checkpoint.replace('\\', os.sep).replace('/', os.sep)
+    old_checkpoint = os.path.normpath(os.path.join(
+        meta.topdir, *old_checkpoint.split(os.sep)))
+    if os.path.isdir(old_checkpoint):
+        filename = os.path.basename(
+            _get_dynesty_checkpoint_file(meta, lc, fittername))
+        return os.path.join(old_checkpoint, filename)
+    return old_checkpoint
 
 
 def lsqfitter(lc, model, meta, log, calling_function='lsq', **kwargs):
@@ -187,7 +261,7 @@ def lsqfitter(lc, model, meta, log, calling_function='lsq', **kwargs):
         plots.plot_rms(lc, model, meta, fitter=calling_function)
 
     # Plot residuals distribution
-    if meta.isplots_S5 >= 3 and calling_function == 'lsq':
+    if meta.isplots_S5 >= 5 and calling_function == 'lsq':
         plots.plot_res_distr(lc, model, meta, fitter=calling_function)
 
     # Make a new model instance
@@ -326,6 +400,8 @@ def emceefitter(lc, model, meta, log, **kwargs):
     sampler = emcee.EnsembleSampler(nwalkers, ndim, lnprob,
                                     args=(lc, model, prior1, prior2,
                                           priortype, freenames),
+                                    moves=emcee.moves.StretchMove(
+                                        a=meta.stretch_scale),
                                     pool=pool)
     log.writelog('Running emcee burn-in and production steps...')
     sampler.run_mcmc(pos, meta.run_nsteps, progress=True)
@@ -336,7 +412,7 @@ def emceefitter(lc, model, meta, log, **kwargs):
     # log.writelog(f"Mean acceptance fraction: {acceptance_fraction:.3f}",
     #              mute=(not meta.verbose))
     # try:
-    # autocorr = sampler.get_autocorr_time()
+    #     autocorr = sampler.get_autocorr_time()
     #     log.writelog(f"Mean autocorrelation time: {autocorr:.3f} steps",
     #                  mute=(not meta.verbose))
     # except:
@@ -453,7 +529,7 @@ def emceefitter(lc, model, meta, log, **kwargs):
         plots.plot_rms(lc, model, meta, fitter='emcee')
 
     # Plot residuals distribution
-    if meta.isplots_S5 >= 3:
+    if meta.isplots_S5 >= 5:
         plots.plot_res_distr(lc, model, meta, fitter='emcee')
 
     # Plot chain evolution
@@ -475,45 +551,166 @@ def emceefitter(lc, model, meta, log, **kwargs):
     return best_model
 
 
+def _recent_unique_walkers(read_rows, nsamples, nwalkers):
+    """Select the most recent distinct finite walker positions.
+
+    Read the chain tail first and scan backward in bounded chunks until
+    enough positions are found or the chain is exhausted.
+
+    Parameters
+    ----------
+    read_rows : callable
+        Takes a slice along the sample axis and returns a two-dimensional
+        array with one column per retained fit parameter.
+    nsamples : int
+        Number of sample rows in the saved chain.
+    nwalkers : int
+        Positive number of distinct positions requested.
+
+    Returns
+    -------
+    positions : numpy.ndarray
+        Up to ``nwalkers`` positions in saved sample order. Each row comes
+        from the last occurrence of that position. The result owns its
+        storage and is empty if no finite rows were found.
+    """
+    # Try just the requested number of rows first. Read larger blocks only
+    # if we need to look farther back for distinct positions.
+    rows_per_chunk = nwalkers
+    stop = nsamples
+    positions = []
+    seen = set()
+    while stop and len(positions) < nwalkers:
+        start = max(0, stop - rows_per_chunk)
+        rows = read_rows(slice(start, stop))
+        finite = np.isfinite(rows).all(axis=1)
+        # Scan newest first and store immutable values so duplicate rows
+        # keep their latest occurrence without retaining the sample block.
+        for row in rows[finite][::-1]:
+            point = tuple(row)
+            if point not in seen:
+                seen.add(point)
+                positions.append(point)
+                if len(positions) == nwalkers:
+                    break
+        stop = start
+        rows_per_chunk = max(nwalkers, 1024)
+    # Restore file order for the selected positions.
+    return np.array(positions[::-1])
+
+
+def _read_old_emcee_walkers(filename, full_keys, retained, nwalkers):
+    """Select recent walker positions from a current or legacy chain file.
+
+    Parameters
+    ----------
+    filename : str
+        Path to the Stage 5 emcee HDF5 sample file.
+    full_keys : numpy.ndarray of str
+        Parameter names in the order used by the fit-parameter CSV and the
+        columns of a legacy ``samples`` dataset.
+    retained : numpy.ndarray of bool
+        Mask selecting saved parameters also fitted in the current run.
+        At least one parameter must be selected.
+    nwalkers : int
+        Positive number of distinct positions requested.
+
+    Returns
+    -------
+    positions : numpy.ndarray
+        Independently allocated array of at most ``nwalkers`` rows with
+        columns in retained parameter order. The file is closed before
+        returning.
+
+    Raises
+    ------
+    ValueError
+        The file has neither the requested named sample arrays nor a legacy
+        ``samples`` array with the expected number of parameter columns.
+    """
+    keys = full_keys[retained].tolist()
+    dataset = xrio.readXR(filename, verbose=False)
+    if dataset is not None:
+        with dataset as ds:
+            # A legacy file can also open in xarray. Check for named sample
+            # arrays before using the modern reader.
+            if all(key in ds and ds[key].dims == ('sample',) for key in keys):
+                variables = ds[keys]
+
+                def read_rows(rows):
+                    # Slice before stacking to load only this block. The
+                    # transpose puts samples on the first axis.
+                    return variables.isel(sample=rows).to_array().T.values
+
+                return _recent_unique_walkers(read_rows, ds.sizes['sample'],
+                                              nwalkers)
+
+    # Older Eureka! files have one HDF5 array in fit-parameter CSV order.
+    with h5py.File(filename, 'r') as hf:
+        chain = hf.get('samples')
+        if (not isinstance(chain, h5py.Dataset) or chain.ndim != 2 or
+                chain.shape[1] != len(full_keys)):
+            raise ValueError(f'Old emcee chain {filename} does not match its '
+                             'saved fit parameters.')
+        # h5py requires increasing column indices for fancy indexing.
+        columns = np.flatnonzero(retained)
+
+        def read_rows(rows):
+            return chain[rows, columns]
+
+        return _recent_unique_walkers(read_rows, chain.shape[0], nwalkers)
+
+
 def start_from_oldchain_emcee(lc, meta, log, ndim, freenames, freepars,
                               prior1, prior2, priortype):
-    """Restart emcee using the ending point of an old chain.
+    """Initialize emcee walkers from the end of a previously saved chain.
+
+    Read only the sample blocks needed to find enough recent distinct,
+    finite positions. Match saved columns by parameter name, omit parameters
+    dropped from the fit, and initialize newly fitted parameters from their
+    starting values and priors.
 
     Parameters
     ----------
     lc : eureka.S5_lightcurve_fitting.lightcurve.LightCurve
-        The lightcurve data object.
+        Light curve whose white, shared, or channel-specific tags identify
+        the saved files.
     meta : eureka.lib.readECF.MetaClass
-        The meta data object.
-    log : logedit.Logedit
-        The open log in which notes from this step can be added.
+        Fit metadata with the saved-chain path and requested walker count.
+        ``run_nwalkers`` is updated before initializing any new parameters.
+    log : eureka.lib.logedit.Logedit
+        Open fitting log.
     ndim : int
         The number of fitted parameters.
-    freenames : list
-        The names of the fitted parameters.
-    freepars : list
-        The starting values of the fitted parameters.
-    prior1 : list
-        The list of prior1 values.
-    prior2 : list
-        The list of prior2 values.
-    priortype : list
-        The types of each prior (to determine meaning of prior1 and prior2).
+    freenames : sequence of str
+        Current fitted parameter names in model order.
+    freepars : numpy.ndarray
+        Starting values used to initialize parameters missing from the chain.
+    prior1 : numpy.ndarray
+        Lower bounds or centers, in current parameter order.
+    prior2 : numpy.ndarray
+        Upper bounds or scales, in current parameter order.
+    priortype : numpy.ndarray of str
+        Prior types that determine the meaning of ``prior1`` and ``prior2``.
+        Prior arrays are used when initializing newly fitted parameters.
 
     Returns
     -------
-    pos : ndarray
-        The starting positions for all walkers.
+    pos : numpy.ndarray
+        Starting positions with shape ``(nwalkers, ndim)`` and columns in
+        ``freenames`` order. The array is independent of the saved chain.
     nwalkers : int
-        The number of walkers (may differ from the requested number
-        if unable to get all walkers within the priors).
+        Actual walker count. It can be below the requested count if too few
+        distinct rows or valid new parameter values are available.
 
     Raises
     ------
+    ValueError
+        The saved chain lacks compatible sample arrays or shares no fitted
+        parameters with the current fit.
     AssertionError
-        The old chain is not compatible with the current fit.
-    AssertionError
-        Unable to get enough walkers within the prior range.
+        The number of distinct finite saved positions is no larger than
+        ``ndim``.
     """
     if lc.white:
         channel_tag = '_white'
@@ -529,98 +726,47 @@ def start_from_oldchain_emcee(lc, meta, log, ndim, freenames, freepars,
                                 escapechar='#', skipinitialspace=True)
     full_keys = np.array(fitted_values['Parameter'])
 
-    fname = f'S5_emcee_samples{channel_tag}'
-    # Load HDF5 files
-    full_fname = os.path.join(foldername, fname)+'.h5'
-    ds = xrio.readXR(full_fname, verbose=False)
-    if ds is None:
-        # Working with an old save file
-        with h5py.File(full_fname, 'r') as hf:
-            samples = hf['samples'][:]
-    else:
-        samples = ds.to_array().T.values
+    full_fname = os.path.join(foldername, f'S5_emcee_samples{channel_tag}.h5')
     log.writelog(f'Old chain path: {full_fname}')
+    retained = np.isin(full_keys, freenames)
+    if not retained.any():
+        raise ValueError('The old emcee chain has no fitted parameters in '
+                         'common with the current fit.')
+    if not retained.all():
+        log.writelog('Ignoring fitted parameters from the old chain:\n'
+                     f'    {full_keys[~retained]}',
+                     mute=not meta.verbose)
 
-    if not np.all([key in freenames for key in full_keys]):
-        # There were extra free parameters before - just get the relevant ones
-        relevant_inds = np.array([key in freenames for key in full_keys])
-        removed_inds = full_keys[~relevant_inds]
-        full_keys = full_keys[relevant_inds]
-        samples = samples[:, relevant_inds]
-        message = ('Old chain had extra fitted parameters. '
-                   'Removing the previously fitted parameters:\n'
-                   f'    {removed_inds}')
-        log.writelog(message, mute=(not meta.verbose))
+    pos = _read_old_emcee_walkers(full_fname, full_keys, retained,
+                                  meta.run_nwalkers)
+    nwalkers = len(pos)
+    if nwalkers <= ndim:
+        raise AssertionError(f'Old emcee chain has only {nwalkers} unique '
+                             f'finite starting positions for {ndim} fitted '
+                             'parameters.')
+    if nwalkers < meta.run_nwalkers:
+        log.writelog('Warning: The old chain has too few unique starting '
+                     f'positions. Using {nwalkers} walkers '
+                     f'instead of {meta.run_nwalkers}.')
 
-    # Initialize the walkers using samples from the old chain
-    nwalkers = meta.run_nwalkers
-    pos = samples[-nwalkers:]
-    walkers_used = nwalkers
+    old_keys = full_keys[retained]
+    if np.array_equal(old_keys, freenames):
+        return pos, nwalkers
 
-    # Make sure that no walkers are starting in the same place as
-    # they would then exactly follow each other
-    repeat_pos = np.array([
-        i for i in range(pos.shape[0])
-        if np.any(np.all(pos[i] == np.delete(pos, i, axis=0), axis=1))
-    ])
-
-    while (
-        repeat_pos.size > 0
-        and samples.shape[0] > (walkers_used + repeat_pos.size)
-    ):
-        pos[repeat_pos] = samples[:-walkers_used][-repeat_pos.size:]
-        walkers_used += repeat_pos.size
-        repeat_pos = np.array([
-            i for i in range(pos.shape[0])
-            if np.any(np.all(pos[i] == np.delete(pos, i, axis=0), axis=1))
-        ])
-
-    # If unable to initialize all walkers in unique starting locations,
-    # use fewer walkers unless there'd be fewer walkers than dimensions
-    if len(repeat_pos) > 0 and (nwalkers-len(repeat_pos) > ndim):
-        pos = np.delete(pos, repeat_pos, axis=0)
-        nwalkers = pos.shape[0]
-        log.writelog(f'Warning: Unable to initialize all walkers at different '
-                     f'positions using old chain!\nUsing {nwalkers} walkers '
-                     f'instead of the initially requested {meta.run_nwalkers} '
-                     f'walkers')
-    elif len(repeat_pos) > 0:
-        message = (f'Error: Unable to initialize all walkers at different '
-                   f'positions using old chain!\nUsing {nwalkers} walkers '
-                   f'instead of the initially requested {meta.run_nwalkers} '
-                   f'walkers is not permitted as there are {ndim} fitted '
-                   f'parameters')
-        log.writelog(message, mute=True)
-        raise AssertionError(message)
-
-    if not np.all([key in full_keys for key in freenames]):
-        # There are now extra free parameters
-        # Populate them using initialize_emcee_walkers
-        missing_freenames = np.array([key for key in freenames
-                                      if key not in full_keys])
-        message = ('Old chain was missing some fitted parameters. '
-                   'Adding the new fitted parameters:\n'
-                   f'    {missing_freenames}')
-        log.writelog(message, mute=(not meta.verbose))
-
+    missing = np.asarray(freenames)[~np.isin(freenames, old_keys)]
+    if missing.size:
+        log.writelog('Old chain was missing some fitted parameters. Adding '
+                     f'the new fitted parameters:\n    {missing}',
+                     mute=not meta.verbose)
         meta.run_nwalkers = nwalkers
-        temp_pos, nwalkers = initialize_emcee_walkers(
+        new_pos, nwalkers = initialize_emcee_walkers(
             meta, log, ndim, None, freepars, prior1, prior2, priortype)
+    else:
+        new_pos = np.empty((nwalkers, ndim), dtype=pos.dtype)
 
-        new_pos = np.zeros((nwalkers, len(freenames)))
-        for i, key in enumerate(freenames):
-            if key not in full_keys:
-                # There are now extra free parameters
-                # Populate them using initialize_emcee_walkers
-                new_pos[:, i] = temp_pos[:, i]
-            else:
-                # This variable already existed, so just add it
-                idx = np.flatnonzero(full_keys == key)[0]
-                new_pos[:, i] = pos[:, idx]
-
-        pos = new_pos
-
-    return pos, nwalkers
+    columns = {key: i for i, key in enumerate(freenames)}
+    new_pos[:, [columns[key] for key in old_keys]] = pos[-nwalkers:]
+    return new_pos, nwalkers
 
 
 def initialize_emcee_walkers(meta, log, ndim, lsq_sol, freepars, prior1,
@@ -703,15 +849,15 @@ def initialize_emcee_walkers(meta, log, ndim, lsq_sol, freepars, prior1,
     if len(ind_max) > 0 or len(ind_max_LU) > 0:
         log.writelog('Warning: >=1 params hit the upper bound in the lsq fit. '
                      'Setting to the middle of the interval.')
-        freepars[u][ind_max] = pmid[u][ind_max]
-        freepars[lu][ind_max_LU] = (np.exp(prior2[lu][ind_max_LU]) +
-                                    np.exp(prior1[lu][ind_max_LU]))/2.
+        freepars[u[ind_max]] = pmid[u[ind_max]]
+        freepars[lu[ind_max_LU]] = (np.exp(prior2[lu[ind_max_LU]]) +
+                                    np.exp(prior1[lu[ind_max_LU]]))/2.
     if len(ind_min) > 0 or len(ind_min_LU) > 0:
         log.writelog('Warning: >=1 params hit the lower bound in the lsq fit. '
                      'Setting to the middle of the interval.')
-        freepars[u][ind_min] = pmid[u][ind_min]
-        freepars[lu][ind_min_LU] = (np.exp(prior2[lu][ind_min_LU]) +
-                                    np.exp(prior1[lu][ind_min_LU]))/2.
+        freepars[u[ind_min]] = pmid[u[ind_min]]
+        freepars[lu[ind_min_LU]] = (np.exp(prior2[lu[ind_min_LU]]) +
+                                    np.exp(prior1[lu[ind_min_LU]]))/2.
 
     # Generate the walker positions
     pos = np.array([freepars + step_size*np.random.randn(ndim)
@@ -785,6 +931,21 @@ def initialize_emcee_walkers(meta, log, ndim, lsq_sol, freepars, prior1,
     return pos, nwalkers
 
 
+def _get_dynesty_sampling_name(sampler):
+    """Return the resolved method name across dynesty 2.x and 3.x."""
+    sampling = getattr(sampler, 'sampling', None)
+    if sampling is None:
+        # dynesty 2.x dynamic samplers expose only the method string.
+        sampling = sampler.method
+    elif isinstance(sampling, str):
+        # dynesty 2.x static samplers expose the resolved method as a string.
+        return sampling
+    else:
+        # dynesty 3.x dynamic samplers expose the sampling object.
+        sampling = type(sampling).__name__
+    return sampling
+
+
 def dynestyfitter(lc, model, meta, log, **kwargs):
     """Perform sampling using dynesty.
 
@@ -824,6 +985,39 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
     bound = meta.run_bound
     sample = meta.run_sample
     l_args = [lc, model, freenames]
+    meta.checkpoint_file = None
+    if meta.dynesty_checkpoint or meta.dynesty_resume:
+        meta.checkpoint_file = _get_dynesty_checkpoint_file(meta, lc,
+                                                            fittername)
+        log.writelog('  Dynesty checkpoint file: '
+                     f'{meta.checkpoint_file}')
+        log.writelog('  Dynesty checkpoint cadence: '
+                     f'{meta.dynesty_checkpoint_every} seconds')
+    meta.old_checkpoint_file = None
+    if meta.dynesty_resume:
+        meta.old_checkpoint_file = _get_old_dynesty_checkpoint_file(
+            meta, lc, fittername)
+        if not os.path.exists(meta.old_checkpoint_file):
+            raise FileNotFoundError(
+                'Old dynesty checkpoint file does not exist: '
+                f'{meta.old_checkpoint_file}')
+        log.writelog('  Resuming dynesty run from existing checkpoint: '
+                     f'{meta.old_checkpoint_file}')
+
+    # Use a custom tqdm bar showing only rate and dynesty diagnostics
+    _pbar = tqdm_module.tqdm(bar_format='[{rate_fmt}{postfix}]')
+    run_kwargs = {'print_progress': True,
+                  'print_func': partial(dynesty_print_fn, pbar=_pbar)}
+    if meta.dynesty_checkpoint or meta.dynesty_resume:
+        run_kwargs['checkpoint_file'] = meta.checkpoint_file
+        run_kwargs['checkpoint_every'] = meta.dynesty_checkpoint_every
+    if meta.dynesty_resume:
+        run_kwargs['resume'] = True
+
+    if meta.dynesty_maxiter is not None:
+        run_kwargs['maxiter'] = meta.dynesty_maxiter
+    if meta.dynesty_maxcall is not None:
+        run_kwargs['maxcall'] = meta.dynesty_maxcall
 
     # Handle 'min' for meta.run_nlive
     nlive = meta.run_nlive
@@ -876,10 +1070,21 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
         if nlive_log is not None:
             log.writelog(nlive_log, mute=(not meta.verbose))
 
-        sampler = DynamicNestedSampler(
-            ln_like, ptform, ndims, pool=pool,
-            queue_size=queue_size, bound=bound, sample=sample,
-            logl_args=l_args, ptform_args=[prior1, prior2, priortype])
+        if meta.dynesty_resume:
+            sampler = DynamicNestedSampler.restore(meta.old_checkpoint_file,
+                                                   pool=pool)
+        else:
+            sampler = DynamicNestedSampler(
+                ln_like, ptform, ndims, pool=pool,
+                queue_size=queue_size, bound=bound, sample=sample,
+                logl_args=l_args, ptform_args=[prior1, prior2, priortype])
+
+        # Log what sample='auto' resolves to since the default depends on the
+        # number of dimensions
+        if sample == 'auto':
+            log.writelog(f'  run_sample=auto was resolved to '
+                         f'"{_get_dynesty_sampling_name(sampler)}"',
+                         mute=(not meta.verbose))
 
         # Handle 'auto' for meta.run_nlive_batch
         nlive_batch = meta.run_nlive_batch
@@ -893,19 +1098,32 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
         sampler.run_nested(nlive_init=nlive, nlive_batch=nlive_batch,
                            dlogz_init=meta.run_tol,
                            wt_kwargs={"pfrac": meta.run_pfrac},
-                           print_progress=True)
+                           **run_kwargs)
     else:
         log.writelog('  Using static nested sampling...')
         if nlive_log is not None:
             log.writelog(nlive_log, mute=(not meta.verbose))
 
-        sampler = NestedSampler(
-            ln_like, ptform, ndims, nlive=nlive, pool=pool,
-            queue_size=queue_size, bound=bound, sample=sample,
-            logl_args=l_args, ptform_args=[prior1, prior2, priortype])
+        if meta.dynesty_resume:
+            sampler = NestedSampler.restore(meta.old_checkpoint_file,
+                                            pool=pool)
+        else:
+            sampler = NestedSampler(
+                ln_like, ptform, ndims, nlive=nlive, pool=pool,
+                queue_size=queue_size, bound=bound, sample=sample,
+                logl_args=l_args, ptform_args=[prior1, prior2, priortype])
+
+        # Log what sample='auto' resolves to since the default depends on the
+        # number of dimensions
+        if sample == 'auto':
+            log.writelog(f'  run_sample=auto was resolved to '
+                         f'"{_get_dynesty_sampling_name(sampler)}"',
+                         mute=(not meta.verbose))
 
         # Run the sampler
-        sampler.run_nested(dlogz=meta.run_tol, print_progress=True)
+        sampler.run_nested(dlogz=meta.run_tol, **run_kwargs)
+
+    _pbar.close()
 
     # Get the results from the sampler
     res = sampler.results
@@ -1014,7 +1232,7 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
         plots.plot_rms(lc, model, meta, fitter=fittername)
 
     # Plot residuals distribution
-    if meta.isplots_S5 >= 3:
+    if meta.isplots_S5 >= 5:
         plots.plot_res_distr(lc, model, meta, fitter=fittername)
 
     # plot using corner.py
@@ -1128,7 +1346,7 @@ def lmfitter(lc, model, meta, log, **kwargs):
         plots.plot_rms(lc, model, meta, fitter='lmfitter')
 
     # Plot residuals distribution
-    if meta.isplots_S5 >= 3:
+    if meta.isplots_S5 >= 5:
         plots.plot_res_distr(lc, model, meta, fitter='lmfitter')
 
     # Create new model with best fit parameters
@@ -1274,6 +1492,8 @@ def load_old_fitparams(lc, meta, log, freenames, fitter):
 
     foldername = os.path.join(meta.topdir, *meta.old_fitparams.split(os.sep))
     fname = f'S5_{fitter}_fitparams{channel_tag}.csv'
+    log.writelog('Loading old fit parameters from '
+                 f'{os.path.join(foldername, fname)}')
     fitted_values = pd.read_csv(os.path.join(foldername, fname),
                                 escapechar='#', skipinitialspace=True)
     full_keys = np.array(fitted_values['Parameter'])

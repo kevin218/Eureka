@@ -24,23 +24,20 @@
 
 import os
 import time as time_pkg
-import numpy as np
 from copy import deepcopy
+
 import astraeus.xarrayIO as xrio
-from tqdm import tqdm
+import numpy as np
 import psutil
 from stdatamodels.jwst.datamodels import CubeModel
+from tqdm import tqdm
 
-from . import optspex
-from . import plots_s3, source_pos
+from ..lib import apphot, centerdriver, logedit, util
+from ..lib import manageevent as me
 from . import background as bg
 from . import bright2flux as b2f
-
+from . import optspex, plots_s3, source_pos
 from .s3_meta import S3MetaClass
-from ..lib import logedit
-from ..lib import manageevent as me
-from ..lib import util
-from ..lib import centerdriver, apphot
 
 
 def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
@@ -101,6 +98,9 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
             meta.set_MIRI_Photometry_defaults()
         elif meta.inst == 'nircam':
             meta.set_NIRCam_Photometry_defaults()
+        elif meta.inst in ('nirspec', 'niriss'):
+            raise NotImplementedError(
+                f'Stage 3 photometry is not implemented for {meta.inst}.')
     else:
         if meta.inst == 'miri':
             meta.set_MIRI_defaults()
@@ -121,6 +121,9 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
     # create directories to store data
     # run_s3 used to make sure we're always looking at the right run for
     # each aperture/annulus pair
+    # Cache the clean base dir since meta.outputdir_raw gets overwritten
+    # below each time meta.outputdir is set to a per-pair directory
+    base_outputdir_raw = meta.outputdir_raw
     meta.run_s3 = None
     for spec_hw_val in meta.spec_hw_range:
         for bg_hw_val in meta.bg_hw_range:
@@ -128,8 +131,9 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
             # Directory structure should not use expanded HW values
             spec_hw_val, bg_hw_val = util.get_unexpanded_hws(
                 meta.expand, spec_hw_val, bg_hw_val)
-            meta.run_s3 = util.makedirectory(meta, 'S3', meta.run_s3,
-                                             ap=spec_hw_val, bg=bg_hw_val)
+            meta.run_s3 = util.makedirectory(
+                meta, 'S3', meta.run_s3, ap=spec_hw_val, bg=bg_hw_val,
+                outputdir_raw=base_outputdir_raw)
 
     # begin process
     for spec_hw_val in meta.spec_hw_range:
@@ -142,9 +146,9 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
             # Directory structure should not use expanded HW values
             spec_hw_val, bg_hw_val = util.get_unexpanded_hws(
                 meta.expand, spec_hw_val, bg_hw_val)
-            meta.outputdir = util.pathdirectory(meta, 'S3', meta.run_s3,
-                                                ap=spec_hw_val,
-                                                bg=bg_hw_val)
+            meta.outputdir = util.pathdirectory(
+                meta, 'S3', meta.run_s3, ap=spec_hw_val, bg=bg_hw_val,
+                outputdir_raw=base_outputdir_raw)
 
             event_ap_bg = (meta.eventlabel+"_ap"+str(spec_hw_val) +
                            '_bg' + str(bg_hw_val))
@@ -211,9 +215,28 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
 
             datasets = []
 
+            reference_trace_y = None
+            reference_trace_x = None
+            if not meta.photometry and meta.trace_y_file is not None:
+                if meta.curvature != 'correct':
+                    raise ValueError(
+                        'trace_y_file requires curvature="correct".')
+                if meta.inst == 'niriss':
+                    raise ValueError(
+                        'trace_y_file is not supported for NIRISS, which '
+                        'uses a separate trace for each spectral order.')
+                with xrio.readXR(meta.trace_y_file,
+                                 verbose=False) as trace_data:
+                    reference_trace_y = np.asarray(trace_data.trace_y.values,
+                                                   dtype=int)
+                    reference_trace_x = np.asarray(trace_data.x.values)
+                log.writelog(f'Using trace_y from {meta.trace_y_file}',
+                             mute=(not meta.verbose))
+
             saved_refrence_tilt_frame = None
             saved_ref_median_frame = None
             saved_photometric_profile = None
+            saved_wfc3_median_profiles = {}
 
             for m in range(meta.nbatch):
                 # Reset saved median frame if meta.indep_batches
@@ -221,6 +244,7 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                     saved_ref_median_frame = None
                     saved_refrence_tilt_frame = None
                     saved_photometric_profile = None
+                    saved_wfc3_median_profiles = {}
 
                 first_file = m*meta.files_per_batch
                 last_file = min([meta.num_data_files,
@@ -284,6 +308,28 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                 else:
                     meta.int_end = meta.int_start+meta.nplots
 
+                # Check if arrays have NaNs/infs
+                log.writelog('  Masking NaNs/infs in data arrays...',
+                             mute=(not meta.verbose))
+                data.mask.values = util.check_nans(data.flux.values,
+                                                   data.mask.values,
+                                                   log, name='FLUX',
+                                                   mute=(not meta.verbose))
+                data.mask.values = util.check_nans(data.err.values,
+                                                   data.mask.values,
+                                                   log, name='ERR',
+                                                   mute=(not meta.verbose))
+                data.mask.values = util.check_nans(data.v0.values,
+                                                   data.mask.values,
+                                                   log, name='V0',
+                                                   mute=(not meta.verbose))
+
+                # Start masking pixels based on DQ flags
+                # https://jwst-pipeline.readthedocs.io/en/latest/jwst/references_general/references_general.html#data-quality-flags
+                # Odd numbers in DQ array are bad pixels. Do not use.
+                if meta.dqmask:
+                    data.mask.values[data.dq.values % 2 == 1] = True
+
                 # Perform BG subtraction along dispersion direction
                 # for untrimmed NIRCam spectroscopic data
                 if meta.bg_row_by_row:
@@ -301,24 +347,11 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                 # Dataset object no longer contains untrimmed data
                 data, meta = util.trim(data, meta)
 
-                # Check if arrays have NaNs/infs
-                log.writelog('  Masking NaNs/infs in data arrays...',
-                             mute=(not meta.verbose))
-                data.mask.values = util.check_nans(data.flux.values,
-                                                   data.mask.values,
-                                                   log, name='FLUX')
-                data.mask.values = util.check_nans(data.err.values,
-                                                   data.mask.values,
-                                                   log, name='ERR')
-                data.mask.values = util.check_nans(data.v0.values,
-                                                   data.mask.values,
-                                                   log, name='V0')
-
-                # Start masking pixels based on DQ flags
-                # https://jwst-pipeline.readthedocs.io/en/latest/jwst/references_general/references_general.html#data-quality-flags
-                # Odd numbers in DQ array are bad pixels. Do not use.
-                if meta.dqmask:
-                    data.mask.values[data.dq.values % 2 == 1] = True
+                if (reference_trace_x is not None and
+                        not np.array_equal(data.x.values, reference_trace_x)):
+                    raise ValueError(
+                        'trace_y_file x coordinates do not match the '
+                        'current Stage 3 spectral columns.')
 
                 # Manually mask regions [colstart, colend, rowstart, rowend]
                 if meta.manmask is not None:
@@ -371,8 +404,26 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
 
                     # correct spectral curvature
                     if meta.curvature == 'correct':
-                        data, meta = inst.straighten_trace(data, meta,
-                                                           log, m)
+                        if meta.inst == 'niriss':
+                            data, meta = inst.straighten_trace(data, meta,
+                                                               log, m)
+                        else:
+                            trace_for_batch = reference_trace_y
+                            if (meta.indep_batches and
+                                    meta.trace_y_file is None):
+                                trace_for_batch = None
+                            data, meta = inst.straighten_trace(
+                                data, meta, log, m,
+                                trace_y=trace_for_batch)
+                            if reference_trace_y is None:
+                                reference_trace_y = \
+                                    data.trace_y.values.copy()
+                            elif (meta.indep_batches and
+                                  meta.trace_y_file is None):
+                                # Each independent batch is processed with
+                                # its own trace, but the combined product
+                                # records the first batch's trace.
+                                data['trace_y'] = (['x'], reference_trace_y)
                     elif meta.inst == 'nirspec' and meta.filter != 'PRISM':
                         log.writelog('WARNING: NIRSpec GRISM spectra is '
                                      'significantly curved and will very '
@@ -408,8 +459,12 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                             plots_s3.driftywidth(data, meta, m)
 
                     # Select only aperture region
+                    aperture_kwargs = {}
+                    if meta.inst == 'wfc3' and meta.fittype == 'meddata':
+                        aperture_kwargs['profile_cache'] = \
+                            saved_wfc3_median_profiles
                     apdata, aperr, apmask, apbg, apv0, apmedflux = \
-                        inst.cut_aperture(data, meta, log)
+                        inst.cut_aperture(data, meta, log, **aperture_kwargs)
 
                     # Extract standard spectrum and its variance
                     log.writelog('  Computing standard spectrum...',
@@ -438,6 +493,10 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
 
                 else:  # Do Photometry reduction
                     meta.photap = meta.spec_hw
+                    if meta.aperture_shape == 'circle':
+                        # Need to update photap_b for this particular
+                        # aperture size (since photap_b=photap for circles)
+                        meta.photap_b = meta.photap
                     meta.skyin, meta.skyout = np.array(meta.bg_hw.split('_')
                                                        ).astype(float)
                     if meta.skyin == int(meta.skyin):
@@ -605,9 +664,8 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                     del (data.attrs['shdr'])
 
                 # Remove large 3D arrays from Dataset
-                del (data['err'], data['dq'], data['v0'],
-                     data['mask'], data.attrs['intstart'],
-                     data.attrs['intend'])
+                del (data['err'], data['dq'], data['v0'], data['mask'],
+                     data.attrs['intstart'], data.attrs['intend'])
                 if not meta.photometry:
                     del (data['flux'], data['bg'])
                     if meta.inst != 'niriss':
@@ -650,19 +708,20 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
             # make citations for current stage
             util.make_citations(meta, 3)
 
-            # Compute MAD value
+            # Compute MAED value
             scandir = getattr(spec, 'scandir', None)
             if not meta.photometry:
                 if meta.orders is None:
-                    meta.mad_s3 = [util.get_mad(meta, log, spec.wave_1d.values,
-                                                spec.optspec.values,
-                                                spec.optmask.values,
-                                                scandir=scandir)]
+                    meta.maed_s3 = [util.get_maed(meta, log,
+                                    spec.wave_1d.values,
+                                    spec.optspec.values,
+                                    spec.optmask.values,
+                                    scandir=scandir)]
                 else:
-                    meta.mad_s3 = []
+                    meta.maed_s3 = []
                     for j, order in enumerate(meta.orders):
-                        meta.mad_s3.append(
-                            util.get_mad(
+                        meta.maed_s3.append(
+                            util.get_maed(
                                 meta, log,
                                 spec.wave_1d.sel(order=order).values,
                                 spec.optspec.sel(order=order).values,
@@ -674,13 +733,13 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                 normspec = util.normalize_spectrum(
                     meta, spec.aplev.values,
                     scandir=scandir)
-                meta.mad_s3 = [util.get_mad_1d(normspec)]
-            for i, mad in enumerate(meta.mad_s3):
+                meta.maed_s3 = [util.get_maed_1d(normspec)]
+            for i, maed in enumerate(meta.maed_s3):
                 try:
-                    log.writelog(f"Stage 3 MAD = {mad:.0f} ppm")
+                    log.writelog(f"Stage 3 MAED = {maed:.0f} ppm")
                 except:
-                    log.writelog("Could not compute Stage 3 MAD")
-                    meta.mad_s3[i] = 0
+                    log.writelog("Could not compute Stage 3 MAED")
+                    meta.maed_s3[i] = 0
 
             # Save Dataset object containing time-series of 1D spectra
             if meta.save_output:

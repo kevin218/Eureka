@@ -16,21 +16,20 @@
 
 import os
 import time as time_pkg
-import numpy as np
 from copy import deepcopy
-import scipy.interpolate as spi
+
 import astraeus.xarrayIO as xrio
+import numpy as np
+import scipy.interpolate as spi
 from astropy.convolution import Box1DKernel
 from tqdm import tqdm
 
-from . import plots_s4, drift, generate_LD, wfc3
+from ..lib import clipping, logedit, util
+from ..lib import manageevent as me
+from ..version import version
+from . import drift, generate_LD, plots_s4, wfc3
 from .outliers import get_outliers
 from .s4_meta import S4MetaClass
-from ..lib import logedit
-from ..lib import manageevent as me
-from ..lib import util
-from ..lib import clipping
-from ..version import version
 
 
 def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
@@ -52,9 +51,9 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
 
     Returns
     -------
-    spec : Astreaus object
+    spec : Astraeus object
         Data object of wavelength-like arrays.
-    lc : Astreaus object
+    lc : Astraeus object
         Data object of time-like arrays (light curve).
     meta : eureka.lib.readECF.MetaClass
         The metadata object with attributes added by S4.
@@ -88,37 +87,47 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
 
     meta = S4MetaClass(**me.mergeevents(meta, s3_meta).__dict__)
     meta.set_defaults()
+    meta = me.filter_allapers_inputdir(meta)
 
-    # Create directories for Stage 5 outputs
+    # Create directories for Stage 4 outputs
+    # Cache the clean base dir since meta.outputdir_raw gets overwritten
+    # below each time meta.outputdir is set to a per-pair directory
+    base_outputdir_raw = meta.outputdir_raw
     meta.run_s4 = None
-    for spec_hw_val in meta.spec_hw_range:
-        for bg_hw_val in meta.bg_hw_range:
-            # Directory structure should not use expanded HW values
-            spec_hw_val, bg_hw_val = util.get_unexpanded_hws(
-                meta.expand, spec_hw_val, bg_hw_val)
-            meta.run_s4 = util.makedirectory(meta, 'S4', meta.run_s4,
-                                             ap=spec_hw_val,
-                                             bg=bg_hw_val)
+    for spec_hw_val, bg_hw_val in me.get_allapers_pairs(meta):
+        # Directory structure should not use expanded HW values
+        spec_hw_val, bg_hw_val = util.get_unexpanded_hws(
+            meta.expand, spec_hw_val, bg_hw_val)
+        meta.run_s4 = util.makedirectory(
+            meta, 'S4', meta.run_s4, ap=spec_hw_val, bg=bg_hw_val,
+            outputdir_raw=base_outputdir_raw)
 
+    allapers_pairs = me.get_allapers_pairs(meta)
     for spec_hw_val in meta.spec_hw_range:
         for bg_hw_val in meta.bg_hw_range:
+            if (spec_hw_val, bg_hw_val) not in allapers_pairs:
+                continue
 
             t0 = time_pkg.time()
 
-            meta.spec_hw = spec_hw_val
-            meta.bg_hw = bg_hw_val
-
             # Load in the S3 metadata used for this particular aperture pair
-            if meta.data_format == 'eureka':
+            if (meta.data_format == 'eureka' and
+                    (meta.spec_hw != spec_hw_val or meta.bg_hw != bg_hw_val)):
+                meta.spec_hw = spec_hw_val
+                meta.bg_hw = bg_hw_val
                 meta = load_specific_s3_meta_info(meta)
+            elif meta.data_format != 'eureka':
+                meta.spec_hw = spec_hw_val
+                meta.bg_hw = bg_hw_val
+
             # Directory structure should not use expanded HW values
             spec_hw_val, bg_hw_val = util.get_unexpanded_hws(
                 meta.expand, spec_hw_val, bg_hw_val)
 
             # Get directory for Stage 4 processing outputs
-            meta.outputdir = util.pathdirectory(meta, 'S4', meta.run_s4,
-                                                ap=spec_hw_val,
-                                                bg=bg_hw_val)
+            meta.outputdir = util.pathdirectory(
+                meta, 'S4', meta.run_s4, ap=spec_hw_val, bg=bg_hw_val,
+                outputdir_raw=base_outputdir_raw)
 
             # Copy existing S3 log file and resume log
             meta.s4_logname = meta.outputdir + 'S4_' + meta.eventlabel + ".log"
@@ -127,17 +136,21 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
             log.writelog(f"Eureka! Version: {meta.version}", mute=True)
             log.writelog(f"Input directory: {meta.inputdir}")
             log.writelog(f"Output directory: {meta.outputdir}")
+            me.log_allapers_inputdir_glob(meta, log)
 
             # Copy ecf
             log.writelog('Copying S4 control file', mute=(not meta.verbose))
             meta.copy_ecf()
 
-            specData_savefile = (
-                meta.inputdir +
-                meta.filename_S3_SpecData.split(os.path.sep)[-1])
+            # Saved metadata may contain a path from a different OS.
+            specData_filename = os.path.basename(
+                meta.filename_S3_SpecData.replace('\\', '/'))
+            specData_savefile = os.path.join(meta.inputdir, specData_filename)
             log.writelog(f"Loading S3 save file:\n{specData_savefile}",
                          mute=(not meta.verbose))
-            spec = xrio.readXR(specData_savefile)
+            # Load before slicing so derived datasets cannot retain file locks.
+            with xrio.readXR(specData_savefile) as spec:
+                spec.load()
 
             # Assign a mask for custom datasets, masking any NaN values
             if hasattr(spec, 'optspec') and not hasattr(spec, 'optmask'):
@@ -198,78 +211,7 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
                 # Too many figures requested, so reduce it
                 meta.nplots = meta.n_int
 
-            # Determine wavelength bins
-            if meta.wave_input is not None:
-                # bins defined by file input. 2 columns: low and high edges
-                meta.wave_low, meta.wave_hi = np.genfromtxt(meta.wave_input).T
-                meta.wave = (meta.wave_low + meta.wave_hi)/2
-                meta.nspecchan = len(meta.wave)
-                log.writelog(f'  Using input file to create {meta.nspecchan} '
-                             'channels.')
-            elif meta.nspecchan is None and meta.npixelbins is not None:
-                # User wants bins defined by the given number of pixels
-                mask = (wave_1d >= meta.wave_min)
-                if not np.any(mask):
-                    raise ValueError(f"No wavelengths ≥ {meta.wave_min}")
-                istart = np.nonzero(mask)[0][0]
-
-                mask = (wave_1d >= meta.wave_max)
-                if not np.any(mask):
-                    raise ValueError(f"No wavelengths ≥ {meta.wave_max}")
-                iend = np.nonzero(mask)[0][0]
-                # Shift bins by some number of pixels (only useful for MIRI)
-                istart += meta.npixelshift
-                iend += meta.npixelshift
-                edges = wave_1d[istart:iend+meta.npixelbins:meta.npixelbins]
-                dwav = np.ediff1d(
-                    wave_1d[istart:iend+meta.npixelbins])[::meta.npixelbins]/2
-                if len(edges) != len(dwav):
-                    edges = edges[:len(dwav)]
-                meta.wave_low = (edges-dwav)[:-1]
-                meta.wave_hi = (edges-dwav)[1:]
-                meta.wave = (meta.wave_low + meta.wave_hi)/2
-                meta.nspecchan = len(meta.wave)
-                log.writelog(f'  Creating {meta.nspecchan} channels of '
-                             f'width {meta.npixelbins} pixels each.')
-            elif meta.nspecchan is None:
-                # User wants unbinned spectra
-                dwav = np.ediff1d(wave_1d)/2
-                # Approximate the first neg_dwav as the same as the second
-                neg_dwav = np.append(dwav[0], dwav)
-                # Approximate the last pos_dwav as the same as the second last
-                pos_dwav = np.append(dwav, dwav[-1])
-                indices = np.logical_and(wave_1d >= meta.wave_min,
-                                         wave_1d <= meta.wave_max)
-                neg_dwav = neg_dwav[indices]
-                pos_dwav = pos_dwav[indices]
-                meta.wave = wave_1d[indices]
-                meta.wave_low = meta.wave-neg_dwav
-                meta.wave_hi = meta.wave+pos_dwav
-                meta.nspecchan = len(meta.wave)
-                log.writelog(f'  Creating {meta.nspecchan} channels at '
-                             f'native resolution.')
-            elif meta.wave_hi is None or meta.wave_low is None:
-                binsize = (meta.wave_max - meta.wave_min)/meta.nspecchan
-                meta.wave_low = np.round(np.linspace(meta.wave_min,
-                                                     meta.wave_max-binsize,
-                                                     meta.nspecchan), 3)
-                meta.wave_hi = np.round(np.linspace(meta.wave_min+binsize,
-                                                    meta.wave_max,
-                                                    meta.nspecchan), 3)
-                meta.wave = (meta.wave_low + meta.wave_hi)/2
-                log.writelog('  Using defined wave_hi and wave_low arrays.')
-            else:
-                # wave_low and wave_hi were passed in - make them arrays
-                meta.wave_low = np.array(meta.wave_low)
-                meta.wave_hi = np.array(meta.wave_hi)
-                meta.wave = (meta.wave_low + meta.wave_hi)/2
-                if (meta.nspecchan is not None
-                        and meta.nspecchan != len(meta.wave)):
-                    log.writelog(f'WARNING: Your nspecchan value of '
-                                 f'{meta.nspecchan} differs from the size of '
-                                 f'wave_hi ({len(meta.wave)}). Using the '
-                                 f'latter instead.')
-                    meta.nspecchan = len(meta.wave)
+            meta = compute_wavelength_bins(meta, wave_1d, log)
 
             # Define light curve DataArray
             if meta.photometry:
@@ -332,8 +274,8 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
             lc.wave_mid.attrs['wave_units'] = spec.wave_1d.attrs['wave_units']
             lc.wave_err.attrs['wave_units'] = spec.wave_1d.attrs['wave_units']
 
-            # Use spectroscopic MAD values to identify outliers
-            if not meta.photometry and meta.mad_sigma is not None:
+            # Use spectroscopic MAED values to identify outliers
+            if not meta.photometry and meta.maed_sigma is not None:
                 outliers, pp = get_outliers(meta, spec)
                 if np.any(outliers):
                     # Create unique list of outliers
@@ -341,12 +283,16 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
                                  ' columns.', mute=(not meta.verbose))
                     meta.mask_columns = np.union1d(meta.mask_columns,
                                                    outliers).astype(int)
+                else:
+                    log.writelog('No identified outlier columns.',
+                                 mute=(not meta.verbose))
                 if meta.isplots_S4 >= 1:
-                    plots_s4.mad_outliers(meta, pp)
+                    plots_s4.maed_outliers(meta, pp)
 
             # Manually mask pixel columns by index number
             for w in meta.mask_columns:
-                log.writelog(f"  Masking detector pixel column {w}.")
+                log.writelog(f"  Masking detector pixel column {w}.",
+                             mute=(not meta.verbose))
                 matches = np.nonzero(spec.optmask.x.values == w)[0]
                 if matches.size == 0:
                     log.writelog(
@@ -445,20 +391,20 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
                 spec, lc, meta = wfc3.sum_reads(spec, lc, meta)
 
             if not meta.photometry:
-                # Compute MAD value
-                meta.mad_s4 = util.get_mad(meta, log, spec.wave_1d.values,
-                                           spec.optspec.values,
-                                           spec.optmask.values,
-                                           meta.wave_min, meta.wave_max,
-                                           scandir=getattr(spec, 'scandir',
-                                                           None))
+                # Compute MAED value
+                meta.maed_s4 = util.get_maed(meta, log, spec.wave_1d.values,
+                                             spec.optspec.values,
+                                             spec.optmask.values,
+                                             meta.wave_min, meta.wave_max,
+                                             scandir=getattr(spec, 'scandir',
+                                                             None))
             else:
-                # Compute MAD value for Photometry
+                # Compute MAED value for Photometry
                 normspec = util.normalize_spectrum(
                     meta, spec.aplev.values,
                     scandir=getattr(spec, 'scandir', None))
-                meta.mad_s4 = util.get_mad_1d(normspec)
-            log.writelog(f"Stage 4 MAD = {np.round(meta.mad_s4, 2):.2f} ppm")
+                meta.maed_s4 = util.get_maed_1d(normspec)
+            log.writelog(f"Stage 4 MAED = {np.round(meta.maed_s4, 2):.2f} ppm")
             if not meta.photometry:
                 if meta.isplots_S4 >= 1:
                     plots_s4.lc_driftcorr(meta, wave_1d, spec.optspec,
@@ -469,8 +415,8 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
             log.writelog("Generating light curves")
 
             # Loop over spectroscopic channels
-            meta.mad_s4_binned = []
-            meta.mad_s4_binned_bg = []
+            meta.maed_s4_binned = []
+            meta.maed_s4_binned_bg = []
             for i in range(meta.nspecchan):
                 if not meta.photometry:
                     log.writelog(f"  Bandpass {i} = "
@@ -482,37 +428,23 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
                         (spec.wave_1d.values < lc.wave_hi.values[i]))[0]
                     if index.size > 0:
                         log.writelog(f"    indices {index[0]} - {index[-1]}, "
-                                     f"{len(index)} in total")
+                                     f"{len(index)} in total",
+                                     mute=(not meta.verbose))
                     else:
                         log.writelog(
                             "    No indices found in this wavelength range.")
-                    # Make masked arrays for easy summing
-                    optspec_ma = np.ma.masked_where(
-                        spec.optmask.values[:, index],
-                        spec.optspec.values[:, index])
-                    opterr_ma = np.ma.masked_where(
-                        spec.optmask.values[:, index],
-                        spec.opterr.values[:, index])
-                    # Compute mean flux for each spectroscopic channel
-                    # Sumation leads to outliers when there are masked points
-                    lc['data'][i] = np.ma.mean(optspec_ma, axis=1)
-                    # Add uncertainties in quadrature
-                    # then divide by number of good points to get
-                    # proper uncertainties
-                    lc['err'][i] = (np.sqrt(np.ma.sum(opterr_ma**2, axis=1)) /
-                                    np.ma.MaskedArray.count(opterr_ma, axis=1))
+                    lc_data, lc_err, lc_mask = compute_spectral_lightcurve(
+                        spec.optspec.values, spec.opterr.values,
+                        spec.optmask.values, index, return_mask=True)
+                    lc['data'][i] = lc_data
+                    lc['err'][i] = lc_err
+                    lc['mask'][i] = lc_mask
                     if 'skylev' in list(spec.keys()):
-                        # if bg level/error was saved in S3, make bg lcs
-                        skylev_ma = np.ma.masked_where(
-                            spec.optmask.values[:, index],
-                            spec.skylev.values[:, index])
-                        skyerr_ma = np.ma.masked_where(
-                            spec.optmask.values[:, index],
-                            spec.skyerr.values[:, index])
-                        lc['skylev'][i] = np.ma.mean(skylev_ma, axis=1)
-                        lc['skyerr'][i] = (np.sqrt(np.ma.sum(
-                            skyerr_ma**2, axis=1)) /
-                            np.ma.MaskedArray.count(skyerr_ma, axis=1))
+                        lc_skylev, lc_skyerr = compute_spectral_background(
+                            spec.skylev.values, spec.skyerr.values,
+                            spec.optmask.values, index)
+                        lc['skylev'][i] = lc_skylev
+                        lc['skyerr'][i] = lc_skyerr
 
                 else:
                     lc['data'][i] = spec.aplev.values
@@ -578,23 +510,12 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
 
                 log.writelog(f"  White-light Bandpass = {meta.wave_min:.3f} - "
                              f"{meta.wave_max:.3f}")
-                # Make masked arrays for easy summing
-                optspec_ma = np.ma.masked_where(spec.optmask.values[:, index],
-                                                spec.optspec.values[:, index])
-                opterr_ma = np.ma.masked_where(spec.optmask.values[:, index],
-                                               spec.opterr.values[:, index])
-                # Compute mean flux for each spectroscopic channel
-                # Sumation leads to outliers when there are masked points
-                lc.flux_white[:] = np.ma.mean(optspec_ma, axis=1).data
-                # Add uncertainties in quadrature
-                # then divide by number of good points to get
-                # proper uncertainties
-                lc.err_white[:] = (np.sqrt(np.ma.sum(opterr_ma**2,
-                                                     axis=1)) /
-                                   np.ma.MaskedArray.count(opterr_ma,
-                                                           axis=1)).data
-                lc.mask_white[:] = np.ma.getmaskarray(np.ma.mean(optspec_ma,
-                                                                 axis=1))
+                lc_data, lc_err, lc_mask = compute_spectral_lightcurve(
+                    spec.optspec.values, spec.opterr.values,
+                    spec.optmask.values, index, return_mask=True)
+                lc.flux_white[:] = lc_data.data
+                lc.err_white[:] = lc_err.data
+                lc.mask_white[:] = lc_mask
 
                 if 'skylev' in list(spec.keys()):
                     # if bg level/error was saved in S3, make bg lcs
@@ -610,16 +531,11 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
                     lc['skyerr_white'].attrs['time_units'] = time_units
                     lc['skyerr_white'].attrs['flux_units'] = flux_units
 
-                    skylev_ma = np.ma.masked_where(
-                        spec.optmask.values[:, index],
-                        spec.skylev.values[:, index])
-                    skyerr_ma = np.ma.masked_where(
-                        spec.optmask.values[:, index],
-                        spec.skyerr.values[:, index])
-                    lc['skylev_white'][:] = np.ma.mean(skylev_ma, axis=1).data
-                    lc['skyerr_white'][:] = (np.sqrt(np.ma.sum(
-                        skyerr_ma**2, axis=1)) /
-                        np.ma.MaskedArray.count(skyerr_ma, axis=1)).data
+                    lc_skylev, lc_skyerr = compute_spectral_background(
+                        spec.skylev.values, spec.skyerr.values,
+                        spec.optmask.values, index)
+                    lc['skylev_white'][:] = lc_skylev.data
+                    lc['skyerr_white'][:] = lc_skyerr.data
 
                 # Do 1D sigma clipping (along time axis) on binned spectra
                 if meta.clip_binned:
@@ -695,6 +611,16 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
                                                      ld_coeffs_w[2])
                     lc['spam_nonlin_4para_white'] = (['wavelength', 'spam_4'],
                                                      ld_coeffs_w[3])
+            # Add some variables to HDF5 files to track for testing
+            # ``mask_columns`` and the unbinned MAED describe the corrected
+            # spectra, while the binned MAED values describe the light curves.
+            spec.attrs['maed_s4'] = float(meta.maed_s4)
+            spec.attrs['mask_columns'] = np.asarray(meta.mask_columns,
+                                                    dtype=int)
+            lc.attrs['maed_s4_binned'] = np.asarray(meta.maed_s4_binned,
+                                                    dtype=float)
+            lc.attrs['maed_s4_binned_bg'] = np.asarray(
+                meta.maed_s4_binned_bg, dtype=float)
 
             log.writelog('Saving results...')
 
@@ -726,6 +652,147 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
     return spec, lc, meta
 
 
+def compute_wavelength_bins(meta, wave_1d, log):
+    """Populate Stage 4 wavelength bin edges using the genlc conventions."""
+    mute = not getattr(meta, 'verbose', True)
+    if meta.wave_input is not None:
+        # bins defined by file input. 2 columns: low and high edges
+        meta.wave_low, meta.wave_hi = np.genfromtxt(meta.wave_input).T
+        meta.wave = (meta.wave_low + meta.wave_hi)/2
+        meta.nspecchan = len(meta.wave)
+        log.writelog(f'  Using input file to create {meta.nspecchan} '
+                     'channels.', mute=mute)
+    elif meta.nspecchan is None and meta.npixelbins is not None:
+        # User wants bins defined by the given number of pixels
+        mask = (wave_1d >= meta.wave_min)
+        if not np.any(mask):
+            raise ValueError(f"No wavelengths ≥ {meta.wave_min}")
+        istart = np.nonzero(mask)[0][0]
+
+        mask = (wave_1d >= meta.wave_max)
+        if not np.any(mask):
+            raise ValueError(f"No wavelengths ≥ {meta.wave_max}")
+        iend = np.nonzero(mask)[0][0]
+        # Shift bins by some number of pixels (only useful for MIRI)
+        istart += meta.npixelshift
+        iend += meta.npixelshift
+        edge_indices = np.arange(istart, iend+meta.npixelbins,
+                                 meta.npixelbins)
+        edge_indices = edge_indices[edge_indices < len(wave_1d)]
+        nedge = len(np.ediff1d(
+            wave_1d[istart:iend+meta.npixelbins])[::meta.npixelbins])
+        edge_indices = edge_indices[:nedge]
+        edges = np.asarray(wave_1d[edge_indices], dtype=float)
+        if len(edges) > 1:
+            if istart > 0:
+                edges[0] = ((wave_1d[istart-1] + wave_1d[istart])/2)
+            else:
+                edges[0] -= (wave_1d[istart+1] - wave_1d[istart])/2
+            edges[1:] = ((wave_1d[edge_indices[1:]-1] +
+                          wave_1d[edge_indices[1:]])/2)
+        meta.wave_low = edges[:-1]
+        meta.wave_hi = edges[1:]
+        meta.wave = (meta.wave_low + meta.wave_hi)/2
+        meta.nspecchan = len(meta.wave)
+        log.writelog(f'  Creating {meta.nspecchan} channels of '
+                     f'width {meta.npixelbins} pixels each.', mute=mute)
+    elif meta.nspecchan is None:
+        # User wants unbinned spectra
+        if len(wave_1d) < 2:
+            raise ValueError('Native wavelength bins require at least two '
+                             'wavelength samples to infer bin widths.')
+        dwav = np.ediff1d(wave_1d)/2
+        # Approximate the first neg_dwav as the same as the second
+        neg_dwav = np.append(dwav[0], dwav)
+        # Approximate the last pos_dwav as the same as the second last
+        pos_dwav = np.append(dwav, dwav[-1])
+        indices = np.logical_and(wave_1d >= meta.wave_min,
+                                 wave_1d <= meta.wave_max)
+        neg_dwav = neg_dwav[indices]
+        pos_dwav = pos_dwav[indices]
+        meta.wave = wave_1d[indices]
+        meta.wave_low = meta.wave-neg_dwav
+        meta.wave_hi = meta.wave+pos_dwav
+        meta.nspecchan = len(meta.wave)
+        log.writelog(f'  Creating {meta.nspecchan} channels at '
+                     f'native resolution.', mute=mute)
+    elif meta.wave_hi is None or meta.wave_low is None:
+        binsize = (meta.wave_max - meta.wave_min)/meta.nspecchan
+        meta.wave_low = np.round(np.linspace(meta.wave_min,
+                                             meta.wave_max-binsize,
+                                             meta.nspecchan), 3)
+        meta.wave_hi = np.round(np.linspace(meta.wave_min+binsize,
+                                            meta.wave_max,
+                                            meta.nspecchan), 3)
+        meta.wave = (meta.wave_low + meta.wave_hi)/2
+        log.writelog('  Using defined wave_hi and wave_low arrays.',
+                     mute=mute)
+    else:
+        # wave_low and wave_hi were passed in - make them arrays
+        meta.wave_low = np.array(meta.wave_low)
+        meta.wave_hi = np.array(meta.wave_hi)
+        meta.wave = (meta.wave_low + meta.wave_hi)/2
+        if (meta.nspecchan is not None
+                and meta.nspecchan != len(meta.wave)):
+            log.writelog(f'WARNING: Your nspecchan value of '
+                         f'{meta.nspecchan} differs from the size of '
+                         f'wave_hi ({len(meta.wave)}). Using the '
+                         f'latter instead.')
+            meta.nspecchan = len(meta.wave)
+
+    return meta
+
+
+def compute_spectral_lightcurve(optspec, opterr, optmask, index,
+                                return_mask=False):
+    """Average spectral columns, correcting for temporarily masked values.
+
+    Column medians estimate the typical share of the bandpass contributed by
+    each column. This assumes those shares are approximately constant in time.
+    """
+    optspec_ma = np.ma.masked_where(optmask[:, index], optspec[:, index])
+    opterr_ma = np.ma.masked_where(optmask[:, index], opterr[:, index])
+    # Use the same valid measurements for the flux and its uncertainty.
+    optspec_ma = np.ma.masked_invalid(optspec_ma)
+    opterr_ma = np.ma.masked_invalid(opterr_ma)
+    mask = (np.ma.getmaskarray(optspec_ma) |
+            np.ma.getmaskarray(opterr_ma))
+    optspec_ma = np.ma.array(optspec_ma, mask=mask)
+    opterr_ma = np.ma.array(opterr_ma, mask=mask)
+
+    # The median represents each column's typical share of the bandpass.
+    # Columns with no valid values are excluded from the reference.
+    levels = np.ma.median(optspec_ma, axis=0)
+    n_columns = np.ma.count(levels)
+    available_levels = np.ma.array(
+        np.broadcast_to(levels.data, optspec_ma.shape), mask=mask)
+    total_level = np.ma.sum(levels)
+    available_level = np.ma.sum(available_levels, axis=1)
+    available_level = np.ma.masked_less_equal(available_level, 0)
+    if n_columns == 0 or np.ma.is_masked(total_level) or total_level <= 0:
+        lc_data = np.ma.masked_all(optspec_ma.shape[0])
+        lc_err = np.ma.masked_all(optspec_ma.shape[0])
+    else:
+        scale = np.ma.array(
+            total_level / (n_columns * available_level.filled(1)),
+            mask=np.ma.getmaskarray(available_level))
+        lc_data = np.ma.sum(optspec_ma, axis=1) * scale
+        lc_err = np.sqrt(np.ma.sum(opterr_ma**2, axis=1)) * scale
+    if return_mask:
+        return lc_data, lc_err, np.ma.getmaskarray(lc_data)
+    return lc_data, lc_err
+
+
+def compute_spectral_background(skylev, skyerr, optmask, index):
+    """Average background columns and propagate their uncertainties."""
+    skylev_ma = np.ma.masked_where(optmask[:, index], skylev[:, index])
+    skyerr_ma = np.ma.masked_where(optmask[:, index], skyerr[:, index])
+    level = np.ma.mean(skylev_ma, axis=1)
+    error = (np.sqrt(np.ma.sum(skyerr_ma**2, axis=1)) /
+             np.ma.MaskedArray.count(skyerr_ma, axis=1))
+    return level, error
+
+
 def load_specific_s3_meta_info(meta):
     """Load the specific S3 MetaClass object used to make this aperture pair.
 
@@ -739,12 +806,15 @@ def load_specific_s3_meta_info(meta):
     eureka.lib.readECF.MetaClass
         The current metadata object with values from the old MetaClass.
     """
-    # Get directory containing S3 outputs for this aperture pair
-    inputdir = os.sep.join(meta.inputdir.split(os.sep)[:-2]) + os.sep
     # Directory structure should not use expanded HW values
     spec_hw_val, bg_hw_val = util.get_unexpanded_hws(
         meta.expand, meta.spec_hw, meta.bg_hw)
-    inputdir += f'ap{spec_hw_val}_bg{bg_hw_val}'+os.sep
+    # Get directory containing S3 outputs for this aperture pair
+    inputdir = me.get_allapers_specific_inputdir(
+        meta, meta.spec_hw, meta.bg_hw)
+    if inputdir is None:
+        inputdir = os.sep.join(meta.inputdir.split(os.sep)[:-2]) + os.sep
+        inputdir += f'ap{spec_hw_val}_bg{bg_hw_val}'+os.sep
     # Locate the old MetaClass savefile, and load new ECF into
     # that old MetaClass
     meta.inputdir = inputdir

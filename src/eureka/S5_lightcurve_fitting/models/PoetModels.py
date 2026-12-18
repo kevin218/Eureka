@@ -1,10 +1,10 @@
-import numpy as np
 import batman as bm
+import numpy as np
 
-from .Model import Model
-from .AstroModel import PlanetParams, get_ecl_midpt
-from .BatmanModels import BatmanTransitModel, BatmanEclipseModel
 from ...lib.split_channels import split
+from .AstroModel import PlanetParams, get_ecl_midpt, true_anomaly
+from .BatmanModels import BatmanEclipseModel, BatmanTransitModel
+from .Model import Model
 
 
 class PoetTransitModel(BatmanTransitModel):
@@ -88,12 +88,7 @@ class PoetPCModel(Model):
         lcfinal : ndarray
             The value of the model at the times self.time.
         """
-        if channel is None:
-            nchan = self.nchannel_fitted
-            channels = self.fitted_channels
-        else:
-            nchan = 1
-            channels = [channel, ]
+        nchan, channels = self._channels(channel)
 
         if pid is None:
             pid_iter = range(self.num_planets)
@@ -106,12 +101,7 @@ class PoetPCModel(Model):
 
         # Set all parameters
         lcfinal = np.ma.array([])
-        for c in range(nchan):
-            if self.nchannel_fitted > 1:
-                chan = channels[c]
-            else:
-                chan = 0
-
+        for chan in channels:
             time = self.time
             if self.multwhite:
                 # Split the arrays that have lengths of the original time axis
@@ -189,16 +179,35 @@ class TransitModel():
         else:
             tref = params.t_secondary
 
-        # Compute distance, z, of planet and star midpoints
-        self.z = self.ars \
-            * np.sqrt(np.sin(2*np.pi*(t-tref)/self.per)**2
-                      + (np.cos(self.inc*np.pi/180)
-                         * np.cos(2*np.pi*(t-tref)/self.per))**2)
+        if params.ecc == 0:
+            # Compute distance, z, of planet and star midpoints
+            self.z = self.ars \
+                * np.sqrt(np.sin(2*np.pi*(t-tref)/self.per)**2
+                          + (np.cos(self.inc*np.pi/180)
+                             * np.cos(2*np.pi*(t-tref)/self.per))**2)
 
-        # Ignore close approach on other side of the orbit
-        phase = (t - tref) % self.per
-        mask = (phase > self.per / 4) & (phase < self.per * 3 / 4)
-        self.z[mask] = self.ars
+            # Ignore close approach on other side of the orbit
+            phase = (t - tref) % self.per
+            mask = (phase > self.per / 4) & (phase < self.per * 3 / 4)
+            self.z[mask] = self.ars
+        else:
+            true_anom = true_anomaly(params, t)
+            radius = (self.ars*(1-params.ecc**2) /
+                      (1+params.ecc*np.cos(true_anom)))
+            omega = params.w*np.pi/180
+            inc = self.inc*np.pi/180
+            self.z = radius*np.sqrt(
+                1-(np.sin(inc)*np.sin(true_anom+omega))**2
+            )
+
+            # Only occult on the appropriate side of the star. True anomaly
+            # accounts for the eccentricity-dependent timing of each half.
+            line_of_sight = np.sin(inc)*np.sin(true_anom+omega)
+            if self.transittype == 'primary':
+                mask = line_of_sight <= 0
+            else:
+                mask = line_of_sight >= 0
+            self.z[mask] = np.inf
 
     def light_curve(self, params):
         """

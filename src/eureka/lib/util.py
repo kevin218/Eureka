@@ -1,16 +1,17 @@
-import numpy as np
-import os
 import glob
+import multiprocessing as mp
+import os
+
+import numpy as np
 from astropy.io import fits
 from scipy.interpolate import griddata
 from scipy.ndimage import zoom
 from scipy.stats import binned_statistic
-import multiprocessing as mp
 from tqdm import tqdm
 
 from . import sort_nicely as sn
-from .naninterp1d import naninterp1d
 from .citations import CITATIONS
+from .naninterp1d import naninterp1d
 
 # populate common imports for current stage
 COMMON_IMPORTS = np.array([
@@ -44,7 +45,7 @@ def readfiles(meta):
     meta.segment_list = []
 
     # Look for files in the input directory
-    for fname in glob.glob(meta.inputdir+'*'+meta.suffix+'.fits'):
+    for fname in glob.glob(_fits_glob_pattern(meta.inputdir, meta.suffix)):
         if not ignore_nonscience(fname):
             meta.segment_list.append(fname)
 
@@ -53,18 +54,19 @@ def readfiles(meta):
         # Add files from the sci directory if present
         if not hasattr(meta, 'sci_dir') or meta.sci_dir is None:
             meta.sci_dir = 'sci'
-        sci_path = os.path.join(meta.inputdir, meta.sci_dir)+os.sep
-        for fname in glob.glob(sci_path+'*'+meta.suffix+'.fits'):
+        sci_path = os.path.join(meta.inputdir, meta.sci_dir)
+        for fname in glob.glob(_fits_glob_pattern(sci_path, meta.suffix)):
             if not ignore_nonscience(fname):
                 meta.segment_list.append(fname)
         # Add files from the cal directory if present
         if not hasattr(meta, 'cal_dir') or meta.cal_dir is None:
             meta.cal_dir = 'cal'
-        cal_path = os.path.join(meta.inputdir, meta.cal_dir)+os.sep
-        for fname in glob.glob(cal_path+'*'+meta.suffix+'.fits'):
+        cal_path = os.path.join(meta.inputdir, meta.cal_dir)
+        for fname in glob.glob(_fits_glob_pattern(cal_path, meta.suffix)):
             if not ignore_nonscience(fname):
                 meta.segment_list.append(fname)
 
+    meta.segment_list = np.array(sn.sort_nicely(meta.segment_list))
     meta.num_data_files = len(meta.segment_list)
     if meta.num_data_files == 0:
         raise AssertionError(f'Unable to find any "{meta.suffix}.fits" files '
@@ -73,11 +75,41 @@ def readfiles(meta):
                              f'{meta.filename} to point to the folder '
                              f'containing the "{meta.suffix}.fits" files.')
 
-    meta.segment_list = np.array(sn.sort_nicely(meta.segment_list))
+    if meta.firstSegOnly_S1 or meta.firstSegOnly_S3:
+        # For optimization, only use the first file to speed things up
+        meta.segment_list = np.array([meta.segment_list[0]])
+        meta.num_data_files = 1
 
     meta = get_inst(meta, meta.segment_list[-1])
 
     return meta
+
+
+def _fits_glob_pattern(inputdir, suffix, recursive=False):
+    """Build a glob pattern for FITS files with a given suffix.
+
+    Parameters
+    ----------
+    inputdir : str
+        The directory to search for FITS files. This path may be provided with
+        or without a trailing path separator.
+    suffix : str
+        The data product suffix to match before the ``.fits`` extension
+        (e.g. ``'uncal'``, ``'rateints'``, or ``'calints'``).
+    recursive : bool; optional
+        If True, build a pattern that searches all subdirectories of
+        ``inputdir``. Defaults to False.
+
+    Returns
+    -------
+    str
+        A glob-compatible search pattern matching files named
+        ``*<suffix>.fits`` in ``inputdir``. If ``recursive`` is True, the
+        pattern matches files in any child directory.
+    """
+    if recursive:
+        return os.path.join(inputdir, '**', f'*{suffix}.fits')
+    return os.path.join(inputdir, f'*{suffix}.fits')
 
 
 def ignore_nonscience(filename):
@@ -127,29 +159,28 @@ def get_inst(meta, file):
         The updated metadata object with meta.inst set (if not previously
         set) to a lowercase string specifying the utilized instrument and with
         meta.photometry set (if not previously set) to a boolean specifying
-        whether or not the data is photometric.
+        whether or not the data is photometric. For JWST, also sets missing
+        detector, filter, and (for NIRSpec) grating metadata.
     """
     with fits.open(file) as hdulist:
-        # Figure out which instrument we are using
-        meta.inst = getattr(meta, 'inst',
-                            hdulist[0].header['INSTRUME'].lower())
+        header = hdulist[0].header
+        # Assigning inst also applies the instrument's CRDS context.
+        meta.inst = getattr(meta, 'inst', header['INSTRUME'].lower())
         if meta.inst != 'wfc3':
-            # Also figure out which pipeline we need to use
-            # (spectra or images)
-            exp_type = getattr(meta, 'exp_type',
-                               hdulist[0].header['EXP_TYPE'])
+            if not hasattr(meta, 'inst_detector'):
+                meta.inst_detector = header['DETECTOR'].lower()
+            if not hasattr(meta, 'inst_filter'):
+                meta.inst_filter = header['FILTER'].lower()
+            if meta.inst == 'nirspec' and not hasattr(meta, 'inst_grating'):
+                meta.inst_grating = header['GRATING'].lower()
 
-            if 'IMAGE' in exp_type:
-                # EXP_TYPE header is either MIR_IMAGE, NRC_IMAGE,
-                # NRC_TSIMAGE, NIS_IMAGE, or NRS_IMAGING
-                meta.photometry = getattr(meta, 'photometry', True)
+        if not hasattr(meta, 'photometry'):
+            if meta.inst == 'wfc3':
+                meta.photometry = False
             else:
-                # EXP_TYPE doesn't say image, so it should be a spectrum
-                # (or someone is putting weird files into Eureka!)
-                meta.photometry = getattr(meta, 'photometry', False)
-        else:
-            # WFC3 photometry isn't supported
-            meta.photometry = getattr(meta, 'photometry', False)
+                exp_type = (meta.exp_type if hasattr(meta, 'exp_type')
+                            else header['EXP_TYPE'])
+                meta.photometry = 'IMAG' in exp_type
 
     return meta
 
@@ -235,7 +266,7 @@ def manual_clip(lc, meta, log, channel=0):
     return meta, lc, log
 
 
-def check_nans(data, mask, log, name=''):
+def check_nans(data, mask, log, name='', mute=True):
     """Checks where a data-like array is invalid (contains NaNs or infs).
 
     Parameters
@@ -249,6 +280,8 @@ def check_nans(data, mask, log, name=''):
     name : str; optional
         The name of the data array passed in (e.g. SUBDATA, SUBERR, SUBV0).
         Defaults to ''.
+    mute : bool; optional
+        If True, suppress output to screen. Defaults to True.
 
     Returns
     -------
@@ -270,7 +303,7 @@ def check_nans(data, mask, log, name=''):
                      f"may be poor.")
     elif num_nans > 0:
         log.writelog(f"    {name} has {num_nans} NaNs/infs, which is "
-                     f"{perc_nans:.2f}% of all pixels.")
+                     f"{perc_nans:.2f}% of all pixels.", mute=mute)
         mask[inan] = True
     if perc_nans > 10:
         log.writelog("  WARNING: Your region of interest may be off the edge "
@@ -280,7 +313,7 @@ def check_nans(data, mask, log, name=''):
     return mask
 
 
-def makedirectory(meta, stage, counter=None, **kwargs):
+def makedirectory(meta, stage, counter=None, outputdir_raw=None, **kwargs):
     """Creates a directory for the current stage.
 
     Parameters
@@ -292,6 +325,13 @@ def makedirectory(meta, stage, counter=None, **kwargs):
     counter : int; optional
         The run number if you want to force a particular run number.
         Defaults to None which automatically finds the run number.
+    outputdir_raw : str; optional
+        The stage's base output directory relative to topdir. Defaults to
+        None, in which case meta.outputdir_raw is used. Callers looping over
+        multiple aperture/annulus pairs on the same meta object should pass
+        this explicitly, since meta.outputdir_raw gets overwritten as a side
+        effect of assigning meta.outputdir to the per-pair directory returned
+        by this function on a previous iteration.
     **kwargs : dict
         Additional key,value pairs to add to the folder name
         (e.g. {'ap': 4, 'bg': 10}).
@@ -301,9 +341,12 @@ def makedirectory(meta, stage, counter=None, **kwargs):
     run : int
         The run number
     """
+    if outputdir_raw is None:
+        outputdir_raw = meta.outputdir_raw
+
     # This code allows the input and output files to be stored outside
     # of the Eureka! folder
-    rootdir = os.path.join(meta.topdir, *meta.outputdir_raw.split(os.sep))
+    rootdir = os.path.join(meta.topdir, *outputdir_raw.split(os.sep))
     if rootdir[-1] != os.sep:
         rootdir += os.sep
 
@@ -347,7 +390,8 @@ def makedirectory(meta, stage, counter=None, **kwargs):
     return counter
 
 
-def pathdirectory(meta, stage, run, old_datetime=None, **kwargs):
+def pathdirectory(meta, stage, run, old_datetime=None, outputdir_raw=None,
+                  **kwargs):
     """Finds the directory for the requested stage, run, and datetime
     (or old_datetime).
 
@@ -362,6 +406,13 @@ def pathdirectory(meta, stage, run, old_datetime=None, **kwargs):
     old_datetime : str; optional
         The date that a previous run was made (for looking up old data).
         Defaults to None in which case meta.datetime is used instead.
+    outputdir_raw : str; optional
+        The stage's base output directory relative to topdir. Defaults to
+        None, in which case meta.outputdir_raw is used. Callers looping over
+        multiple aperture/annulus pairs on the same meta object should pass
+        this explicitly, since meta.outputdir_raw gets overwritten as a side
+        effect of assigning meta.outputdir to the per-pair directory returned
+        by this function on a previous iteration.
     **kwargs : dict
         Additional key,value pairs to add to the folder name
         (e.g. {'ap': 4, 'bg': 10}).
@@ -376,9 +427,12 @@ def pathdirectory(meta, stage, run, old_datetime=None, **kwargs):
     else:
         datetime = meta.datetime
 
+    if outputdir_raw is None:
+        outputdir_raw = meta.outputdir_raw
+
     # This code allows the input and output files to be stored outside
     # of the Eureka! folder
-    rootdir = os.path.join(meta.topdir, *meta.outputdir_raw.split(os.sep))
+    rootdir = os.path.join(meta.topdir, *outputdir_raw.split(os.sep))
     if rootdir[-1] != os.sep:
         rootdir += os.sep
 
@@ -413,11 +467,12 @@ def find_fits(meta):
         The meta object with the updated inputdir pointing to the location of
         the input files to use.
     '''
-    fnames = glob.glob(meta.inputdir+'*'+meta.suffix + '.fits')
+    fnames = glob.glob(_fits_glob_pattern(meta.inputdir, meta.suffix))
     if len(fnames) == 0:
         # There were no rateints files in that folder, so let's see if
         # there are in children folders
-        fnames = glob.glob(meta.inputdir+'**'+os.sep+'*'+meta.suffix+'.fits',
+        fnames = glob.glob(_fits_glob_pattern(meta.inputdir, meta.suffix,
+                                              recursive=True),
                            recursive=True)
 
     if len(fnames) == 0:
@@ -514,9 +569,9 @@ def binData_time(data, time, mask=None, nbin=100, err=False):
     mask : ndarray (1D); optional
         A boolean array of bad values (marked with True) that should be masked.
         Defaults to None, in which case only non-finite values will be masked.
-    nbin : int, optional
+    nbin : int; optional
         The number of bins there should be. By default 100.
-    err : bool, optional
+    err : bool; optional
         If True, divide the binned data by sqrt(N) to get the error on the
         mean. By default False.
 
@@ -614,14 +669,14 @@ def normalize_spectrum(meta, optspec, opterr=None, optmask=None, scandir=None):
         return normspec
 
 
-def get_mad(meta, log, wave_1d, optspec, optmask=None,
-            wave_min=None, wave_max=None, scandir=None):
-    """Computes variation on median absolute deviation (MAD) using ediff1d
-    for 2D data.
+def get_maed(meta, log, wave_1d, optspec, optmask=None,
+             wave_min=None, wave_max=None, scandir=None):
+    """Computes variation on median absolute element difference (MAED)
+    using ediff1d for 2D data.
 
-    The computed MAD is the average MAD along the time axis. In
-    otherwords, the MAD is computed in the time direction for each
-    wavelength, and then the returned value is the average of those MAD
+    The computed MAED is the average MAED along the time axis. In
+    otherwords, the MAED is computed in the time direction for each
+    wavelength, and then the returned value is the average of those MAED
     values.
 
     Parameters
@@ -652,14 +707,19 @@ def get_mad(meta, log, wave_1d, optspec, optmask=None,
 
     Returns
     -------
-    mad : float
-        Single MAD value in ppm
+    maed : float
+        Single MAED value in ppm
     """
-    # Make sure wavelengths are in ascending order
-    if wave_1d[0] > wave_1d[-1]:
+    # Make sure wavelengths are in ascending order. Some instruments have
+    # detector pixels outside an order's wavelength solution, represented by
+    # NaNs at either end of wave_1d, so we handle that possibility as well.
+    finite_wave = np.flatnonzero(np.isfinite(wave_1d))
+    if finite_wave.size == 0:
+        return np.nan
+    if wave_1d[finite_wave[0]] > wave_1d[finite_wave[-1]]:
         wave_1d = wave_1d[::-1]
-        optspec = optspec[::-1]
-        optmask = optmask[::-1]
+        optspec = optspec[:, ::-1]
+        optmask = optmask[:, ::-1]
 
     optspec = np.ma.masked_invalid(optspec)
     optspec = np.ma.masked_where(optmask, optspec)
@@ -679,48 +739,48 @@ def get_mad(meta, log, wave_1d, optspec, optmask=None,
                                   scandir=scandir)
 
     if meta.inst == 'wfc3':
-        # Setup 1D MAD arrays
+        # Setup 1D MAED arrays
         n_wav = normspec.shape[1]
         ediff = np.ma.zeros((2, n_wav))
 
-        # Compute the MAD for each scan direction
+        # Compute the MAED for each scan direction
         for p in range(2):
             iscans = np.atleast_1d(scandir == p).nonzero()[0]
             if len(iscans) > 0:
-                # Compute the MAD
+                # Compute the MAED
                 for m in range(n_wav):
-                    ediff[p, m] = get_mad_1d(normspec[iscans, m])
+                    ediff[p, m] = get_maed_1d(normspec[iscans, m])
 
-                mad = np.ma.mean(ediff[p])
-                log.writelog(f"Scandir {p} MAD = {int(np.round(mad))} ppm")
-                setattr(meta, f'mad_scandir{p}', mad)
+                maed = np.ma.mean(ediff[p])
+                log.writelog(f"Scandir {p} MAED = {int(np.round(maed))} ppm")
+                setattr(meta, f'maed_scandir{p}', maed)
 
         if np.all(scandir == scandir[0]):
             # Only scanned in one direction, so get rid of the other
             ediff = ediff[scandir[0]]
         else:
-            # Collapse the MAD along the scan direction
+            # Collapse the MAED along the scan direction
             ediff = np.mean(ediff, axis=0)
     else:
-        # Setup 1D MAD array
+        # Setup 1D MAED array
         n_wav = normspec.shape[1]
         ediff = np.ma.zeros(n_wav)
 
-        # Compute the MAD
+        # Compute the MAED
         for m in range(n_wav):
-            ediff[m] = get_mad_1d(normspec[:, m])
+            ediff[m] = get_maed_1d(normspec[:, m])
 
     return np.ma.mean(ediff)
 
 
-def get_mad_1d(data, ind_min=0, ind_max=None):
-    """Computes variation on median absolute deviation (MAD) using ediff1d
-    for 1D data.
+def get_maed_1d(data, ind_min=0, ind_max=None):
+    """Computes variation on median absolute element difference (MAED)
+    using ediff1d for 1D data.
 
     Parameters
     ----------
     data : ndarray
-        The array from which to calculate MAD.
+        The array from which to calculate MAED.
     int_min : int
         Minimum index to consider.
     ind_max : int
@@ -728,8 +788,8 @@ def get_mad_1d(data, ind_min=0, ind_max=None):
 
     Returns
     -------
-    mad : float
-        Single MAD value in ppm
+    maed : float
+        Single MAED value in ppm
     """
     return 1e6 * np.ma.median(np.ma.abs(np.ma.ediff1d(data[ind_min:ind_max])))
 
@@ -1036,7 +1096,7 @@ def supersample(data, expand, type, axis=1):
         Super-sampling factor along the given axis.
     type : str
         Options are: data, err, dq, or wave.
-    axis : int, Optional
+    axis : int; optional
         Axis along which interpolation is performed (default is 1).
 
     Returns
@@ -1098,6 +1158,9 @@ def add_meta_to_xarray(meta, data):
         # None values cannot be saved, convert to string
         if attr_value is None:
             attr_value = 'None'
+        # Python ranges cannot be serialized as xarray attributes
+        if isinstance(attr_value, range):
+            attr_value = list(attr_value)
         # Bibliography needs special handling
         if attr == 'bibliography':
             # Can't have different sized lists, must collapse
@@ -1173,3 +1236,66 @@ def get_unexpanded_hws(expand, spec_hw_val, bg_hw_val):
         spec_hw_val //= expand
 
     return spec_hw_val, bg_hw_val
+
+
+def resolve_param_key(base, params, pid=0, channel=0, wl=0):
+    """Resolve a parameter key with consistent suffix precedence.
+
+    This function chooses the most appropriate parameter key for a given
+    planet, channel, and wavelength grouping. The priority is:
+
+        1. ``base[+_plN]_wl{wl}`` if ``wl > 0`` and key exists
+        2. ``base[+_plN]_ch{channel}`` if ``channel > 0`` and key exists
+        3. ``base[+_plN]`` as the fallback (implicit ``wl=0`` and ``ch=0``)
+
+    The planet suffix is also implicit for ``pid=0`` (no ``_pl0``).
+    Keys with ``_wl0`` or ``_ch0`` are never required.
+
+    Parameters
+    ----------
+    base : str
+        The base parameter name (e.g., 'fp', 'per').
+    params : eureka.lib.readEPF.Parameters
+        Parameters object containing a ``dict`` of all defined parameter keys.
+    pid : int; optional
+        Planet index (0-based). Default is 0 (no ``_pl`` suffix).
+    channel : int; optional
+        Channel index (0-based). Default is 0 (no ``_ch`` suffix).
+    wl : int; optional
+        Wavelength group index (0-based). Default is 0 (no ``_wl`` suffix).
+
+    Returns
+    -------
+    key : str
+        The resolved parameter key to use.
+
+    Notes
+    -----
+    The intended precedence is strictly wavelength group first, then
+    channel, then base. Keys with combined suffixes such as ``_chX_wlY``
+    are not considered.
+    """
+    param_keys = params.dict.keys()
+
+    # Planet suffix (_plN only when pid > 0)
+    pid_id = "" if pid == 0 else f"_pl{pid}"
+    root = f"{base}{pid_id}"
+
+    # Suffixes (empty string for implicit 0)
+    wl_id = "" if wl == 0 else f"_wl{wl}"
+    ch_id = "" if channel == 0 else f"_ch{channel}"
+
+    # Prefer wavelength-specific key if defined
+    if wl_id:
+        wl_key = f"{root}{wl_id}"
+        if wl_key in param_keys:
+            return wl_key
+
+    # Otherwise prefer channel-specific key if defined
+    if ch_id:
+        ch_key = f"{root}{ch_id}"
+        if ch_key in param_keys:
+            return ch_key
+
+    # Fallback: base (implicit wl=0, ch=0, pid=0)
+    return root

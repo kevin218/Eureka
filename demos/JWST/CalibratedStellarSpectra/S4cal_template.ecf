@@ -18,6 +18,7 @@ ars             12.518          # Semi-major axis to stellar radius ratio
 # Light curve to be used before t1 and after t4 for the baseline flux,
 # which includes flux from (t1 - base_dur) to t1 and t4 to (t4 + base_dur).
 base_dur        0.1             # Days
+# exclude_time_ranges [[110.70, 110.72], [110.90, 110.91]]  # Optional; times relative to time_offset
 
 # Outlier detection
 smoothing       1000            # A good starting point is the number of datapoints (i.e. wavelengths).  A value of 0 will apply interpolation.

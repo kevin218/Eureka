@@ -131,10 +131,10 @@ In Stage 4:
 
       Fig 4105: Background Flux Plot
 
-   .. figure:: ../media/S4_out/fig4106_MAD_Outliers.png
-      :alt: Stage 4 MAD outliers plot
+   .. figure:: ../media/S4_out/fig4106_MAED_Outliers.png
+      :alt: Stage 4 MAED outliers plot
 
-      Fig 4106: MAD Outliers Plot
+      Fig 4106: MAED Outliers Plot
 
    - If ``isplots_S4`` = 3: ``Eureka!`` will plot the cross-correlated reference spectrum with the current spectrum for each integration, and the cross-correlation strength for each integration.
 
@@ -181,11 +181,6 @@ In Stage 5:
 
       Fig 5301: RMS Deviation Plot
 
-   .. figure:: ../media/S5_out/fig5302_ch0_res_distri_emcee.png
-      :alt: Stage 5 residual distribution
-
-      Fig 5302: Residual Distribution
-
    .. figure:: ../media/S5_out/fig5303_ch0_burninchain.png
       :alt: Stage 5 fitting chains
 
@@ -207,6 +202,11 @@ In Stage 5:
       :alt: Stage 5 corner plot
 
       Fig 5501: Corner Plot
+
+   .. figure:: ../media/S5_out/fig5502_ch0_res_distri_emcee.png
+      :alt: Stage 5 residual distribution
+
+      Fig 5502: Residual Distribution
 
 
 .. _s6-out:

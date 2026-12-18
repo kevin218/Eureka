@@ -29,12 +29,14 @@ class S4cal_MetaClass(MetaClass):
         # Remove the stage from kwargs if present
         if 'stage' in kwargs:
             kwargs.pop('stage')
-            
+
         super().__init__(folder, file, eventlabel, stage='4cal', **kwargs)
 
     def set_defaults(self):
         '''Set Stage 4cal specific defaults for generic instruments.
         '''
+        # NIRISS spectral order
+        self.s4_order = getattr(self, 's4_order', None)
         # System parameters
         self.rprs = getattr(self, 'rprs', None)
         self.period = getattr(self, 'period', None)
@@ -46,6 +48,7 @@ class S4cal_MetaClass(MetaClass):
         self.t14 = getattr(self, 't14', None)
         self.t23 = getattr(self, 't23', None)
         self.base_dur = getattr(self, 'base_dur', None)
+        self.exclude_time_ranges = getattr(self, 'exclude_time_ranges', None)
 
         # Aperture correction
         self.apcorr = getattr(self, 'apcorr', 1.0)
@@ -54,7 +57,7 @@ class S4cal_MetaClass(MetaClass):
 
         # Outlier detection
         self.smoothing = getattr(self, 'smoothing', 0)
-        self.sigma_thresh = getattr(self, 'sigma_thresh', [4, 4, 4])
+        self.sigma_thresh = list(getattr(self, 'sigma_thresh', [4, 4, 4]))
 
         # Diagnostics
         self.isplots_S4cal = getattr(self, 'isplots_S4cal', 3)

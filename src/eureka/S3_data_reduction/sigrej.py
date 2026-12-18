@@ -1,4 +1,5 @@
 import numpy as np
+
 from ..lib import medstddev as msd
 
 
@@ -70,13 +71,12 @@ def sigrej(data, sigma, mask=None, estsig=None, ival=False, axis=0,
     # Get sizes
     dims = list(np.shape(data))
     nsig = np.size(sigma)
-    if nsig == 0:
-        nsig = 1
-        sigma = [sigma]
 
     # Default mask: only non-finite values are bad
     if mask is None:
         mask = ~np.isfinite(data)
+    else:
+        mask = np.copy(mask)
 
     # Apply the mask
     data = np.ma.masked_where(mask, data)

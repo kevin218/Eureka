@@ -1,30 +1,107 @@
 import numpy as np
+from scipy.optimize import curve_fit
+
 from ..lib import smooth
 from . import plots_s3
 from .source_pos import gauss
-from scipy.optimize import curve_fit
 
 
-def find_column_median_shifts(data, meta, m):
-    '''Takes the median frame (in time) and finds the
-    center of mass (COM) in pixels for each column. It then returns the needed
-    shift to apply to each column to bring the COM to the center
+def _fit_calibrated_trace(data, pix_centers):
+    """Fit a Gaussian independently to each calibrated detector column.
 
     Parameters
     ----------
-    data : ndarray (2D)
-        The median of all data frames
-    meta : eureka.lib.readECF.MetaClass
-        The metadata object.
-    m : int
-        The file number.
+    data : numpy.ma.MaskedArray
+        Median detector image with shape ``(n_rows, n_columns)``. Nonfinite
+        or excluded pixels must be masked.
+    pix_centers : numpy.ndarray
+        Zero-based detector row coordinates in pixels, one per image row.
 
     Returns
     -------
-    shifts : ndarray (2D)
-        The shifts to apply to each column to straighten the trace.
+    centers : numpy.ndarray
+        Fitted row coordinate for each column, in pixels. Columns without a
+        successful fit contain NaN.
+    has_signal : numpy.ndarray of bool
+        Whether each column has finite, unmasked values that vary with row.
+        A column can have signal even if it has too few pixels to fit or its
+        fit fails.
+    """
+    centers = np.full(data.shape[1], np.nan)
+    has_signal = np.zeros(data.shape[1], dtype=bool)
+    mask = np.ma.getmaskarray(data)
+    # Bound the center to the detector and the width to a positive scale
+    # no larger than the detector height.
+    bounds = ([0, 0, np.finfo(float).eps, -np.inf],
+              [np.inf, pix_centers[-1], len(pix_centers), np.inf])
+    for column in range(data.shape[1]):
+        good = ~mask[:, column]
+        if not good.any():
+            continue
+        rows = pix_centers[good]
+        profile = data.data[good, column]
+        # Shift the profile to nonnegative weights for the width estimate.
+        profile = profile - profile.min()
+        peak = profile.argmax()
+        if profile[peak] <= 0:
+            continue
+        # A column with too few points for the four fit parameters can still
+        # use a shift interpolated from its neighbors.
+        has_signal[column] = True
+        if rows.size < 4:
+            continue
+
+        # Seed each fit from its own peak so a poor fit cannot bias the
+        # initial guess for the next column.
+        center = rows[peak]
+        width = np.sqrt(np.average((rows - center)**2, weights=profile))
+        guess = [profile[peak], center, max(width, 1), 0]
+        try:
+            params, _ = curve_fit(gauss, rows, profile, guess, bounds=bounds)
+        except (RuntimeError, ValueError):
+            continue
+        centers[column] = params[1]
+
+    return centers, has_signal
+
+
+def find_column_median_shifts(data, meta, m, return_trace=False):
+    '''Measure the spectral trace and compute integer column shifts.
+
+    Calibrated spectra use independent Gaussian fits to the unmasked pixels
+    of each column. Failed fits borrow the trace from neighboring columns
+    through interpolation. Usable columns of uncalibrated spectra use their
+    center of mass. The trace is smoothed before it is rounded to pixels.
+
+    Parameters
+    ----------
+    data : numpy.ndarray or numpy.ma.MaskedArray
+        Median detector image over integrations with axes ordered as row
+        and column. Nonfinite pixels are masked before measuring the trace.
+    meta : eureka.lib.readECF.MetaClass
+        Reduction settings, including ``calibrated_spectra`` and the Stage 3
+        diagnostic plot level.
+    m : int
+        File number used in the trace diagnostic plot.
+    return_trace : bool, optional
+        If True, also return the effective integer trace used to construct
+        the shifts.
+
+    Returns
+    -------
+    shifts : numpy.ndarray of int
+        A one-dimensional array of row shifts, in pixels, to apply to the
+        detector columns. Empty or flat calibrated columns have zero shift.
     new_center : int
-        The central row of the detector where the trace is moved to.
+        Zero-based detector row to which the trace is aligned.
+    trace_y : numpy.ndarray of int
+        Effective row coordinate of the trace in each column, including
+        zero-shift columns. Returned only when ``return_trace`` is True.
+
+    Raises
+    ------
+    ValueError
+        No column of a calibrated spectrum supports a successful fit.
     '''
     # make a copy of the array
     data = np.ma.masked_invalid(data)
@@ -35,31 +112,25 @@ def find_column_median_shifts(data, meta, m):
     # define an array of pixel positions (in their centers)
     pix_centers = np.arange(nb_rows)
 
-    # Do a super quick/simple background subtraction to reduce biases
-    data = np.copy(data) - np.ma.min(data, axis=0)
-
-    # Compute the center of mass of each column
-    column_coms = (np.ma.sum(pix_centers[:, None]*data, axis=0) /
-                   np.ma.sum(data, axis=0))
-
-    # Center of mass doesn't always work well with calibrated spectra
-    # Therefore, use CoM as starting point for Gaussian fit
     if meta.calibrated_spectra:
-        # Rough initial guess (heigh, center, width, BG)
-        width = np.ma.sqrt(np.ma.sum(data[:, 0] *
-                           (pix_centers-column_coms[0])**2) /
-                           np.ma.sum(data[:, 0]))
-        guess = [np.ma.max(data[:, 0]), column_coms[0], width, 0]
-        for i in np.arange(data.shape[1]):
-            # Gaussian fit for each column
-            params, _ = curve_fit(gauss, pix_centers, data[:, i],
-                                  guess, maxfev=10000)
-            column_coms[i] = params[1]
-            # Update guess for next iteration
-            guess = params
+        column_coms, has_signal = _fit_calibrated_trace(data, pix_centers)
+        fitted = np.isfinite(column_coms)
+        if not fitted.any():
+            raise ValueError('Could not fit the calibrated trace in any '
+                             'column. Check the Stage 3 extraction window '
+                             'or supply a trace_y_file.')
+        columns = np.arange(data.shape[1])
+        trace = np.interp(columns, columns[fitted], column_coms[fitted])
+    else:
+        # Subtract a constant background before computing centers of mass.
+        data = np.copy(data) - np.ma.min(data, axis=0)
+        column_coms = (np.ma.sum(pix_centers[:, None]*data, axis=0) /
+                       np.ma.sum(data, axis=0))
+        trace = column_coms
 
     # Smooth CoM values to get rid of outliers
-    smooth_coms = smooth.medfilt(column_coms, 11)
+    smooth_coms = (smooth.medfilt(trace, 11) if trace.size > 11
+                   else trace.copy())
     # if a value in smooth coms is nan, set it to the last non-nan value
     smooth_coms[np.isnan(smooth_coms)] = \
         smooth_coms[~np.isnan(smooth_coms)][-1]
@@ -81,7 +152,13 @@ def find_column_median_shifts(data, meta, m):
     # ensure columns of zeros or nans are not moved and dont induce bugs
     shifts[column_coms < 0] = 0
     shifts[column_coms > nb_rows] = 0
+    if meta.calibrated_spectra:
+        shifts[~has_signal] = 0
 
+    if return_trace:
+        # For invalid/empty columns the applied shift is deliberately zero;
+        # save that effective trace so replaying it is exactly reproducible.
+        return shifts, new_center, new_center - shifts
     return shifts, new_center
 
 
@@ -112,7 +189,7 @@ def roll_columns(data, shifts):
         all_idcs = list(np.ogrid[[slice(0, n) for n in arr.shape]])
 
         # make the shifts positive
-        shifts_i = shifts[i]
+        shifts_i = np.copy(shifts[i])
         shifts_i[shifts_i < 0] += arr.shape[-1]
 
         # apply the shifts
@@ -126,7 +203,7 @@ def roll_columns(data, shifts):
     return rolled_data
 
 
-def straighten_trace(data, meta, log, m):
+def straighten_trace(data, meta, log, m, trace_y=None):
     '''Takes a set of integrations with a curved trace and shifts the
     columns to bring the center of mass to the middle of the detector
     (and straighten the trace)
@@ -145,6 +222,9 @@ def straighten_trace(data, meta, log, m):
         The open log in which notes from this step can be added.
     m : int
         The file number.
+    trace_y : ndarray, optional
+        Previously computed integer trace position for each spectral column.
+        If supplied, it is used instead of recomputing the trace.
 
     Returns
     -------
@@ -160,8 +240,17 @@ def straighten_trace(data, meta, log, m):
 
     log.writelog('  Correcting curvature and bringing the trace to the '
                  'center of the detector...', mute=(not meta.verbose))
-    # compute the correction needed from this median frame
-    shifts, new_center = find_column_median_shifts(data.medflux, meta, m)
+    # Compute or reuse the integer trace used for straightening.
+    if trace_y is None:
+        shifts, new_center, trace_y = find_column_median_shifts(
+            data.medflux, meta, m, return_trace=True)
+    else:
+        trace_y = np.asarray(trace_y, dtype=int)
+        new_center = int(data.flux.shape[1]/2) - 1
+        shifts = new_center - trace_y
+
+    data['trace_y'] = (['x'], trace_y)
+    data.trace_y.attrs['units'] = 'pixels'
 
     # Correct wavelength (only one frame)
     log.writelog('    Correcting the wavelength solution...',

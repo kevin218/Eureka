@@ -1,12 +1,17 @@
 # NIRISS specific rountines go here
+import astraeus.xarrayIO as xrio
 import numpy as np
 from astropy.io import fits
-import astraeus.xarrayIO as xrio
-from . import nircam, sigrej, optspex, plots_s3
+from astropy.table import Table
+from jwst.extract_1d.soss_extract import pastasoss
+from jwst.photom.photom import find_row
+from scipy.interpolate import interp1d
+
 from ..lib.util import read_time, supersample
-from pastasoss import get_soss_traces
-from .straighten import roll_columns
+from . import nircam, optspex, plots_s3, sigrej
 from .background import fitbg
+from .bright2flux import retrieve_ancil
+from .straighten import roll_columns
 
 __all__ = ['read', 'get_wave', 'straighten_trace', 'flag_ff', 'flag_bg',
            'clean_median_flux', 'fit_bg', 'cut_aperture', 'standard_spectrum',
@@ -16,7 +21,7 @@ __all__ = ['read', 'get_wave', 'straighten_trace', 'flag_ff', 'flag_bg',
 TODO:
     Implement niriss.calibrated_spectra()
     0th-order masking using F277W filter
-    Get 2D MAD calculation working
+    Get 2D MAED calculation working
 '''
 
 
@@ -44,20 +49,30 @@ def read(filename, data, meta, log):
         The current log.
 
     '''
-    hdulist = fits.open(filename)
+    # Returned arrays must remain usable without locking the source FITS file.
+    with fits.open(filename, memmap=False) as hdulist:
+        # Load master and science headers
+        data.attrs['filename'] = filename
+        data.attrs['mhdr'] = hdulist[0].header
+        data.attrs['shdr'] = hdulist['SCI', 1].header
+        data.attrs['intstart'] = data.attrs['mhdr']['INTSTART']-1
+        data.attrs['intend'] = data.attrs['mhdr']['INTEND']
 
-    # Load master and science headers
-    data.attrs['filename'] = filename
-    data.attrs['mhdr'] = hdulist[0].header
-    data.attrs['shdr'] = hdulist['SCI', 1].header
-    data.attrs['intstart'] = data.attrs['mhdr']['INTSTART']-1
-    data.attrs['intend'] = data.attrs['mhdr']['INTEND']
+        sci = hdulist['SCI', 1].data
+        err = hdulist['ERR', 1].data
+        dq = hdulist['DQ', 1].data
+        v0 = hdulist['VAR_RNOISE', 1].data
+        int_times = hdulist['INT_TIMES', 1].data
 
-    sci = hdulist['SCI', 1].data
-    err = hdulist['ERR', 1].data
-    dq = hdulist['DQ', 1].data
-    v0 = hdulist['VAR_RNOISE', 1].data
-    int_times = hdulist['INT_TIMES', 1].data
+        if 'INT_TIMES_STRIPE' in hdulist:
+            # Record stripe times if using superstripe readout mode
+            int_times_stripe = hdulist['INT_TIMES_STRIPE', 1].data
+            nint = int_times_stripe['integration_number'].max() - \
+                int_times_stripe['integration_number'].min() + 1
+            nstripe = int_times_stripe['stripe_number'].max()
+            data['time_stripe'] = (['time', 'stripe'],
+                np.reshape(int_times_stripe['int_mid_BJD_TDB'],
+                           (nint, nstripe)))
 
     # Increase pixel resolution along cross-dispersion direction
     if meta.expand > 1:
@@ -128,10 +143,27 @@ def get_wave(data, meta, log):
     data : Xarray Dataset
         The updated Dataset object with...
     '''
-    # Report pupil position
-    pwcpos = data.attrs['mhdr']['PWCPOS']
-    log.writelog(f"  The NIRISS pupil position is {pwcpos:3f} degrees",
-                 mute=(not meta.verbose))
+    # Apply the ECF pupil-position adjustment to the header value.
+    pwcpos = data.attrs['mhdr']['PWCPOS'] + meta.pwcpos_offset
+    if meta.pwcpos_offset != 0:
+        log.writelog(
+            f"  The updated NIRISS pupil position is {pwcpos:6f} degrees",
+            mute=(not meta.verbose))
+
+    # Convert header dithers from arcseconds to pixels before adding the
+    # explicit ECF adjustments, which are already in pixels.
+    trace_xoffset = data.attrs['mhdr'].get('XOFFSET', 0.) / 0.0653
+    trace_xoffset += meta.trace_xoffset
+
+    trace_yoffset = data.attrs['mhdr'].get('YOFFSET', 0.) / 0.0658
+    trace_yoffset += meta.trace_yoffset
+
+    if trace_xoffset != 0:
+        log.writelog(f"  There is an X offset of {trace_xoffset:.3f} pixels",
+                     mute=(not meta.verbose))
+    if trace_yoffset != 0:
+        log.writelog(f"  There is a Y offset of {trace_yoffset:.3f} pixels",
+                     mute=(not meta.verbose))
 
     norders = len(meta.all_orders)
     data['trace'] = (['x', 'order'],
@@ -141,25 +173,66 @@ def get_wave(data, meta, log):
                        np.zeros((data.x.shape[0], norders))*np.nan)
     data['wave_1d'].attrs['wave_units'] = 'microns'
 
-    for order in meta.all_orders:
-        # Get trace for the given order and pupil position
-        trace = get_soss_traces(pwcpos=pwcpos, order=str(order), interp=True)
-        if data.attrs['mhdr']['SUBARRAY'] == 'SUBSTRIP96' and \
-                meta.trace_offset is None:
-            # PASTASOSS doesn't account for different substrip starting rows;
-            # therefore, set trace offset to best guess (-12 pixels).
-            meta.trace_offset = -12
-        if meta.trace_offset is not None:
-            trace.y += meta.trace_offset
-            subarray = data.attrs['mhdr']['SUBARRAY']
-            log.writelog(f"  Shifting trace by {meta.trace_offset} pixels "
-                         f"for {subarray} and Order {order}.",
-                         mute=(not meta.verbose))
-        # Assign trace and wavelength for given order
-        ind1 = np.nonzero(np.in1d(trace.x, data.x.values))[0]
-        ind2 = np.nonzero(np.in1d(data.x.values, trace.x))[0]
-        data['trace'].sel(order=order)[ind2] = trace.y[ind1]
-        data['wave_1d'].sel(order=order)[ind2] = trace.wavelength[ind1]
+    subarray = data.attrs['mhdr']['SUBARRAY']
+    # Fetch one CRDS reference for all orders and close it after use.
+    with pastasoss.retrieve_default_pastasoss_model() as refmodel:
+        base_pwcpos = refmodel.meta.pwcpos_cmd
+        reference_traces = {trace.spectral_order: trace
+                            for trace in refmodel.traces}
+        for order in meta.all_orders:
+            if order not in reference_traces:
+                raise ValueError(
+                    f'Order {order} is not available in the PASTASOSS '
+                    'reference file.')
+
+            # JWST rotates the reference trace in detector coordinates and
+            # validates the observed pupil position.
+            _, trace_x, trace_y, wavelength = pastasoss.get_soss_traces(
+                pwcpos=pwcpos, order=order, subarray=subarray,
+                refmodel=refmodel)
+
+            if trace_yoffset != 0:
+                # JWST already handles the SUBSTRIP96 offset. Apply only
+                # the additional correction requested by the user.
+                trace_y += trace_yoffset
+                log.writelog(
+                    f"  Shifting trace by {trace_yoffset} pixels "
+                    f"for {subarray} and Order {order}.",
+                    mute=(not meta.verbose))
+
+            if trace_xoffset != 0:
+                # Translating by (dx, 0) before rotation is equivalent to
+                # translating the rotated trace by (dx*cos(a), dx*sin(a)).
+                # Reuse JWST's observed-pupil trace so its pivots and subarray
+                # correction are preserved, with geometry entirely in pixels.
+                angle = np.radians(pwcpos - base_pwcpos)
+                offset_x = trace_xoffset * np.cos(angle)
+                offset_y = trace_xoffset * np.sin(angle)
+                columns = reference_traces[order].trace[:, 0]
+                trace_interp = interp1d(trace_x, trace_y,
+                                         fill_value='extrapolate')
+                shifted_y = trace_interp(columns - offset_x) + offset_y
+
+                # Resample onto detector columns and retain JWST's upper-row
+                # cutoff, keeping wavelengths aligned with retained columns.
+                valid = shifted_y <= 255.
+                trace_x = columns[valid]
+                trace_y = shifted_y[valid]
+                # Evaluate the CRDS wavecal at the shifted detector columns
+                # and actual pupil position, including mixed polynomial terms.
+                wavelength = pastasoss._get_wavelengths(
+                    refmodel, trace_x - offset_x, pwcpos, order)
+
+                log.writelog(
+                    f"  Shifting trace by {trace_xoffset} pixels "
+                    f"in X direction for {subarray} and Order {order}.",
+                    mute=(not meta.verbose))
+
+            # Assign trace and wavelength for the given order.
+            ind1 = np.nonzero(np.isin(trace_x, data.x.values))[0]
+            ind2 = np.nonzero(np.isin(data.x.values, trace_x))[0]
+            data['trace'].sel(order=order)[ind2] = trace_y[ind1]
+            data['wave_1d'].sel(order=order)[ind2] = wavelength[ind1]
 
     return data
 
@@ -179,6 +252,7 @@ def mask_other_orders(data, meta):
     data : Xarray Dataset
         The updated Dataset object with regions masked.
     '''
+    ny = data.sizes['y']
     for order in meta.all_orders:
         trace = np.round(data.trace.sel(order=order).values).astype(int)
         wave = data.wave_1d.sel(order=order).values
@@ -188,15 +262,19 @@ def mask_other_orders(data, meta):
             if other_order in meta.orders:
                 other_trace = np.round(
                     data.trace.sel(order=other_order).values).astype(int)
+                other_mask = data['mask'].sel(order=other_order)
                 # Loop over valid wavelengths in current order
                 for j in np.where(~np.isnan(wave))[0]:
-                    ymin = np.max((0,
-                                   trace[j] - meta.spec_hw,
-                                   other_trace[j] + meta.bg_hw + 1))
-                    ymax = np.min((len(data.y) + 1,
-                                   trace[j] + meta.spec_hw + 1))
-                    # Mask extraction region for 'order' in 'other_order'
-                    data['mask'].sel(order=other_order)[:, ymin:ymax, j] = True
+                    ymin = max(0, trace[j] - meta.spec_hw)
+                    ymax = min(ny, trace[j] + meta.spec_hw + 1)
+                    # Keep the mask outside the target order's BG exclusion
+                    # region on the side containing the contaminating trace.
+                    if trace[j] < other_trace[j]:
+                        ymax = min(ymax, other_trace[j] - meta.bg_hw)
+                    else:
+                        ymin = max(ymin, other_trace[j] + meta.bg_hw + 1)
+                    if ymin < ymax:
+                        other_mask[:, ymin:ymax, j] = True
     return data
 
 
@@ -549,6 +627,61 @@ def lc_nodriftcorr(spec, meta):
         wave_1d = spec.wave_1d.sel(order=order)
         optspec = spec.optspec.sel(order=order)
         optmask = spec.optmask.sel(order=order)
-        mad = meta.mad_s3[k]
+        maed = meta.maed_s3[k]
         plots_s3.lc_nodriftcorr(meta, wave_1d, optspec, optmask=optmask,
-                                mad=mad, order=order)
+                                maed=maed, order=order)
+
+
+def calibrated_spectra(data, meta, log):
+    """Modify data to compute calibrated spectra in units of mJy.
+
+    Parameters
+    ----------
+    data : Xarray Dataset
+        The Dataset object.
+    meta : eureka.lib.readECF.MetaClass
+        The metadata object.
+    log : logedit.Logedit
+        The current log.
+
+    Returns
+    -------
+    data : ndarray
+        The flux values in mJy
+    """
+    # Load file, open table
+    if meta.photfile is None:
+        meta.photfile = retrieve_ancil(data.attrs['filename'], 'photom')
+    log.writelog(f"  Using photfile={meta.photfile} to convert from "
+                 " DN/s to mJy...", mute=(not meta.verbose))
+    phot_table = fits.open(meta.photfile)
+    tabdata = Table(phot_table['PHOTOM'].data)
+
+    filter = data.attrs['mhdr']['FILTER']
+    pupil = data.attrs['mhdr']['PUPIL']
+    for order in meta.orders:
+        # Find the appropriate row in the photom table
+        fields_to_match = {'filter': filter, 'pupil': pupil, 'order': order}
+        row = find_row(tabdata, fields_to_match)
+
+        # Get the wavelength-dependent conversion factors
+        nelem = tabdata['nelem'][row]
+        conversion = tabdata['photmj'][row]
+        wavelength = tabdata['wavelength'][row][:nelem]
+        relresps = tabdata['relresponse'][row][:nelem]
+
+        # Interpolate sensitivity to wavelength solution
+        sensitivity = np.interp(data.wave_1d.sel(order=order),
+                                wavelength, relresps)
+
+        # Apply conversion and sensitivity curve
+        data['flux'].sel(order=order).data *= 1e3*conversion*sensitivity
+        data['err'].sel(order=order).data *= 1e3*conversion*sensitivity
+        data['v0'].sel(order=order).data *= 1e3*conversion*sensitivity
+
+    # Update units
+    data['flux'].attrs["flux_units"] = 'mJy'
+    data['err'].attrs["flux_units"] = 'mJy'
+    data['v0'].attrs["flux_units"] = 'mJy'
+
+    return data

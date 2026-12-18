@@ -1,7 +1,9 @@
-import sys
 import os
-from importlib import reload
+import sys
 import time as time_pkg
+from importlib import reload
+
+from .cleanup import remove_test_outputs
 
 sys.path.insert(0, '..'+os.sep+'src'+os.sep)
 from eureka.lib.readECF import MetaClass
@@ -11,7 +13,7 @@ from eureka.S3_data_reduction import s3_reduce as s3
 from eureka.S4cal_StellarSpectra import s4cal_StellarSpec as s4cal
 
 
-def test_S4cal(capsys):
+def test_S4cal(capsys, keep_s3_output):
     with capsys.disabled():
         # is able to display any message without failing a test
         # useful to leave messages for future users who run the tests
@@ -63,6 +65,10 @@ def test_S4cal(capsys):
     assert os.path.exists(name+os.sep+'figs')
 
     # remove temporary files
-    os.system(f"rm -r data{os.sep}JWST-Sim{os.sep}NIRSpec{os.sep}Stage2")
-    os.system(f"rm -r data{os.sep}JWST-Sim{os.sep}NIRSpec{os.sep}Stage3")
-    os.system(f"rm -r data{os.sep}JWST-Sim{os.sep}NIRSpec{os.sep}Stage4cal")
+    s3_spec.close()
+    s4_spec.close()
+    s4_ds.close()
+    remove_test_outputs('data/JWST-Sim/NIRSpec/Stage2/S2_*')
+    if not keep_s3_output:
+        remove_test_outputs('data/JWST-Sim/NIRSpec/Stage3')
+    remove_test_outputs('data/JWST-Sim/NIRSpec/Stage4cal')

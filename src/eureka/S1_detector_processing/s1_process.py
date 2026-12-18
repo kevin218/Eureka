@@ -1,17 +1,18 @@
 import os
 import time as time_pkg
-import numpy as np
 from copy import deepcopy
+
+import numpy as np
 from astropy.io import fits
-
 from jwst.pipeline.calwebb_detector1 import Detector1Pipeline
-
-from .ramp_fitting import Eureka_RampFitStep
-from .superbias import Eureka_SuperBiasStep
-from .s1_meta import S1MetaClass
 
 from ..lib import logedit, util
 from ..lib import manageevent as me
+from . import combine_segments
+from .ramp_fitting import Eureka_RampFitStep
+from .rscd import Eureka_RscdStep
+from .s1_meta import S1MetaClass
+from .superbias import Eureka_SuperBiasStep
 
 
 def rampfitJWST(eventlabel, ecf_path=None, input_meta=None):
@@ -88,32 +89,50 @@ def rampfitJWST(eventlabel, ecf_path=None, input_meta=None):
     else:
         istart = 0
 
-    for m in range(istart, meta.num_data_files):
+    # Optionally combine the segments of each exposure before processing
+    input_groups = [[filename] for filename in meta.segment_list[istart:]]
+    if meta.combine_segments:
+        if meta.testing_S1 or meta.firstSegOnly_S1:
+            log.writelog('Not combining segments because testing_S1 or '
+                         'firstSegOnly_S1 is True')
+        else:
+            input_groups = combine_segments.group_segments(meta.segment_list)
+            log.writelog(f'Combining {meta.num_data_files} data file(s) into '
+                         f'{len(input_groups)} exposure(s)')
+    num_inputs = istart + len(input_groups)
+
+    for m, group in enumerate(input_groups, start=istart):
         # Report progress
         meta.m = m
-        filename = meta.segment_list[m]
-        log.writelog(f'Starting file {m + 1} of {meta.num_data_files}')
+        log.writelog(f'Starting file {m + 1} of {num_inputs}')
 
-        need_update = False
-        with fits.open(filename) as hdulist:
-            if (hdulist[0].header['INSTRUME'] == 'NIRCam'
-                    and isinstance(hdulist[0].header['NDITHPTS'], str)):
-                need_update = True
+        for filename in group:
+            _fix_nircam_ndithpts(filename)
 
-            meta.intstart = hdulist[0].header['INTSTART']-1
-            meta.intend = hdulist[0].header['INTEND']
-            meta.n_int = meta.intend-meta.intstart
+        if len(group) == 1:
+            s1_input = group[0]
+            with fits.open(s1_input) as hdulist:
+                meta.intstart = hdulist[0].header['INTSTART']-1
+                meta.intend = hdulist[0].header['INTEND']
+        elif meta.save_combined_uncal:
+            s1_input = combine_segments.save_combined_segments(
+                group, meta.outputdir, log)[0]
+            with fits.open(s1_input) as hdulist:
+                meta.intstart = hdulist[0].header['INTSTART']-1
+                meta.intend = hdulist[0].header['INTEND']
+        else:
+            s1_input = combine_segments.combine_segments(
+                group, combine_segments.ramp_model_type(group[0]), log)
+            meta.intstart = s1_input.meta.exposure.integration_start-1
+            meta.intend = s1_input.meta.exposure.integration_end
+        meta.n_int = meta.intend-meta.intstart
 
-        if need_update:
-            with fits.open(filename, mode='update') as hdulist:
-                # If the NDITHPTS header is a string, then it is an old
-                # simulated file and we need to change it to an integer
-                hdulist[0].header['NDITHPTS'] = int(
-                    hdulist[0].header['NDITHPTS'])
-                hdulist[0].header['NRIMDTPT'] = int(
-                    hdulist[0].header['NRIMDTPT'])
-
-        EurekaS1Pipeline().run_eurekaS1(filename, meta, log)
+        try:
+            EurekaS1Pipeline().run_eurekaS1(s1_input, meta, log)
+        finally:
+            if not isinstance(s1_input, str):
+                s1_input.close()
+            del s1_input
 
     # Calculate total run time
     total = (time_pkg.time() - t0) / 60.
@@ -123,7 +142,7 @@ def rampfitJWST(eventlabel, ecf_path=None, input_meta=None):
     util.make_citations(meta, 1)
 
     # Save results
-    if not meta.testing_S1:
+    if meta.save_results:
         log.writelog('Saving Metadata')
         me.saveevent(meta, meta.outputdir+'S1_'+meta.eventlabel+"_Meta_Save",
                      save=[])
@@ -133,19 +152,70 @@ def rampfitJWST(eventlabel, ecf_path=None, input_meta=None):
     return meta
 
 
+def _fix_nircam_ndithpts(filename):
+    """Convert string NIRCam dither keywords in old simulations to integers.
+
+    Parameters
+    ----------
+    filename : str
+        The _uncal.fits file to check and, if needed, update in place.
+    """
+    with fits.open(filename) as hdulist:
+        header = hdulist[0].header
+        need_update = (header['INSTRUME'] == 'NIRCam'
+                       and isinstance(header['NDITHPTS'], str))
+    if need_update:
+        with fits.open(filename, mode='update') as hdulist:
+            hdulist[0].header['NDITHPTS'] = int(hdulist[0].header['NDITHPTS'])
+            hdulist[0].header['NRIMDTPT'] = int(hdulist[0].header['NRIMDTPT'])
+
+
 class EurekaS1Pipeline(Detector1Pipeline):
     '''A wrapper class for jwst.pipeline.calwebb_detector1.Detector1Pipeline
 
     This wrapper class allows non-standard changes to Stage 1 for Eureka!.
     '''
 
+    step_defs = {
+        **Detector1Pipeline.step_defs,
+        'rscd': Eureka_RscdStep,
+        'ramp_fit': Eureka_RampFitStep,
+    }
+
+    def prepare_output(self, init, make_copy=None, **kwargs):
+        '''Open the pipeline input without copying Eureka!-owned models.
+
+        Combined segment models are created by Eureka! solely to be passed
+        to this pipeline, so a defensive deep copy would only double the
+        memory usage of (potentially very large) group-level data.
+
+        Parameters
+        ----------
+        init : str or stdatamodels.jwst.datamodels.JwstDataModel
+            The input data to open.
+        make_copy : bool or None; optional
+            Whether to copy the input. Defaults to None, which avoids copying
+            models passed by run_eurekaS1 and otherwise defers to jwst.
+        **kwargs : dict
+            Additional arguments passed to the jwst prepare_output method.
+
+        Returns
+        -------
+        stdatamodels.jwst.datamodels.JwstDataModel
+            The opened input datamodel.
+        '''
+        if make_copy is None and init is getattr(self, '_owned_input', None):
+            make_copy = False
+        return super().prepare_output(init, make_copy=make_copy, **kwargs)
+
     def run_eurekaS1(self, filename, meta, log):
         '''Reduces uncal files from STScI into rateints files.
 
         Parameters
         ----------
-        filename : str
-            A string pointing to the uncal file to be operated on.
+        filename : str or stdatamodels.jwst.datamodels.JwstDataModel
+            A string pointing to the uncal file to be operated on, or an
+            in-memory ramp model (e.g., combined segments) to process.
         meta : eureka.lib.readECF.MetaClass
             The metadata object.
         log : logedit.Logedit
@@ -158,7 +228,7 @@ class EurekaS1Pipeline(Detector1Pipeline):
 
         # Reset suffix and assign whether to save the output directory
         self.suffix = None
-        self.save_results = (not meta.testing_S1)
+        self.save_results = meta.save_results
         self.output_dir = meta.outputdir
 
         # Instrument Non-Specific Steps
@@ -177,6 +247,17 @@ class EurekaS1Pipeline(Detector1Pipeline):
         self.jump.maximum_cores = meta.maximum_cores
         self.jump.rejection_threshold = meta.jump_rejection_threshold
         self.jump.minimum_sigclip_groups = meta.minimum_sigclip_groups
+        if meta.expand_large_events is not None:
+            self.jump.expand_large_events = meta.expand_large_events
+        if meta.expand_factor is not None:
+            self.jump.expand_factor = meta.expand_factor
+        if meta.min_jump_to_flag_neighbors is not None:
+            self.jump.min_jump_to_flag_neighbors = \
+                meta.min_jump_to_flag_neighbors
+        if meta.sat_required_snowball is not None:
+            self.jump.sat_required_snowball = meta.sat_required_snowball
+        if meta.edge_size is not None:
+            self.jump.edge_size = meta.edge_size
         self.clean_flicker_noise.skip = meta.skip_clean_flicker_noise
         self.gain_scale.skip = meta.skip_gain_scale
 
@@ -187,20 +268,9 @@ class EurekaS1Pipeline(Detector1Pipeline):
             if meta.custom_bias:
                 self.superbias.override_superbias = meta.superbias_file
         elif meta.inst in ['miri']:
-            if meta.remove_390hz:
-                # Need to apply these steps later to be able to remove 390 Hz
-                self.firstframe.skip = True
-                self.lastframe.skip = True
-            else:
-                self.firstframe.skip = meta.skip_firstframe
-                self.lastframe.skip = meta.skip_lastframe
-            self.reset.skip = meta.skip_reset
-            self.rscd.skip = meta.skip_rscd
-            self.emicorr.skip = meta.skip_emicorr
-            self.emicorr.algorithm = meta.emicorr_algorithm
+            self._configure_miri_steps(meta)
 
-        # Define ramp fitting procedure
-        self.ramp_fit = Eureka_RampFitStep()
+        # Configure the custom ramp fitting step constructed by the pipeline
         self.ramp_fit.algorithm = meta.ramp_fit_algorithm
         self.ramp_fit.maximum_cores = meta.maximum_cores
         self.ramp_fit.skip = meta.skip_ramp_fitting
@@ -224,6 +294,50 @@ class EurekaS1Pipeline(Detector1Pipeline):
                     meta.default_ramp_fit_custom_exponents
 
         # Run Stage 1
-        self.run(filename)
+        if not isinstance(filename, str):
+            self._owned_input = filename
+        try:
+            self.run(filename)
+        finally:
+            self._owned_input = None
 
         return
+
+    def _configure_miri_steps(self, meta):
+        """Configure the MIRI-specific detector-level pipeline steps.
+
+        The deprecated firstframe step is disabled because its functionality
+        is included in the JWST RSCD step. Eureka!'s RSCD group-count
+        overrides are transferred to the configured step. When 390 Hz noise
+        removal is requested, lastframe and RSCD are deferred until the custom
+        correction has used the unflagged ramp data.
+
+        Parameters
+        ----------
+        meta : eureka.lib.readECF.MetaClass
+            Stage 1 metadata containing the MIRI step skip flags, RSCD group
+            counts, and EMI-correction settings.
+
+        Returns
+        -------
+        None
+            This method configures pipeline step attributes in place.
+        """
+        # FirstFrameStep is deprecated in jwst 2.0 and its functionality is
+        # now included in RscdStep. Keep it disabled while it remains part of
+        # Detector1Pipeline.
+        if hasattr(self, 'firstframe'):
+            self.firstframe.skip = True
+
+        self.rscd.group_skip1 = meta.rscd_group_skip1
+        self.rscd.group_skip = meta.rscd_group_skip
+
+        # The 390 Hz correction needs access to all groups. Defer group
+        # flagging until after that correction is complete.
+        defer_group_flagging = meta.remove_390hz
+        self.lastframe.skip = meta.skip_lastframe or defer_group_flagging
+        self.rscd.skip = meta.skip_rscd or defer_group_flagging
+
+        self.reset.skip = meta.skip_reset
+        self.emicorr.skip = meta.skip_emicorr
+        self.emicorr.algorithm = meta.emicorr_algorithm

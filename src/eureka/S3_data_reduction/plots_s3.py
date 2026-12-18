@@ -1,26 +1,28 @@
-import numpy as np
 import os
-from tqdm import tqdm
+import warnings
+
+import imageio
+import matplotlib.patches as patches
 import matplotlib.pyplot as plt
+import numpy as np
 import scipy.interpolate as spi
 import scipy.stats as stats
-from scipy.interpolate import interp1d
 from matplotlib.colors import LogNorm
-import matplotlib.patches as patches
 from matplotlib.path import Path
 from mpl_toolkits import axes_grid1
-import imageio
-import warnings
+from scipy.interpolate import interp1d
+from tqdm import tqdm
+
 warnings.filterwarnings("ignore", message='Ignoring specified arguments in '
                                           'this call because figure with num')
 
+from ..lib import plots, util
 from .source_pos import gauss
-from ..lib import util, plots
 
 
 @plots.apply_style
 def lc_nodriftcorr(meta, wave_1d, optspec, optmask=None, scandir=None,
-                   mad=None, order=None):
+                   maed=None, order=None):
     '''Plot a 2D light curve without drift correction. (Fig 3101+3102)
 
     Fig 3101 uses a linear wavelength x-axis, while Fig 3102 uses a linear
@@ -43,7 +45,7 @@ def lc_nodriftcorr(meta, wave_1d, optspec, optmask=None, scandir=None,
         For HST spatial scanning mode, 0=forward scan and 1=reverse scan.
         Defaults to None which is fine for JWST data, but must be provided
         for HST data (can be all zero values if not spatial scanning mode).
-    mad : float; optional
+    maed : float; optional
         Median absolution deviation. Default is None.
     order : int; optional
         Spectral order. Default is None
@@ -92,9 +94,9 @@ def lc_nodriftcorr(meta, wave_1d, optspec, optmask=None, scandir=None,
         im1 = ax1.pcolormesh(wave_1d, np.arange(meta.n_int)+0.5,
                              normspec, vmin=meta.vmin, vmax=meta.vmax,
                              cmap=cmap)
-        im2 = ax2.imshow(normspec, origin='lower', aspect='auto',
-                         extent=[pmin, pmax, 0, meta.n_int], vmin=meta.vmin,
-                         vmax=meta.vmax, cmap=cmap)
+        im2 = ax2.pcolormesh(optspec.x.values, np.arange(meta.n_int)+0.5,
+                             normspec, vmin=meta.vmin, vmax=meta.vmax,
+                             cmap=cmap)
         ax1.set_xlim(wmin, wmax)
         ax2.set_xlim(pmin, pmax)
         ax1.set_ylim(0, meta.n_int)
@@ -107,9 +109,9 @@ def lc_nodriftcorr(meta, wave_1d, optspec, optmask=None, scandir=None,
         im1 = ax1.pcolormesh(np.arange(meta.n_int), wave_1d,
                              normspec.swapaxes(0, 1), vmin=meta.vmin,
                              vmax=meta.vmax, cmap=cmap)
-        im2 = ax2.imshow(normspec.swapaxes(0, 1), origin='lower',
-                         aspect='auto', extent=[0, meta.n_int, pmin, pmax],
-                         vmin=meta.vmin, vmax=meta.vmax, cmap=cmap)
+        im2 = ax2.pcolormesh(np.arange(meta.n_int), optspec.x.values,
+                             normspec.swapaxes(0, 1), vmin=meta.vmin,
+                             vmax=meta.vmax, cmap=cmap)
         ax1.set_ylim(wmin, wmax)
         ax2.set_ylim(pmin, pmax)
         ax1.set_xlim(0, meta.n_int)
@@ -121,9 +123,9 @@ def lc_nodriftcorr(meta, wave_1d, optspec, optmask=None, scandir=None,
 
     ax1.minorticks_on()
     ax2.minorticks_on()
-    if mad is not None:
-        ax1.set_title(f"MAD = {mad:.0f} ppm")
-        ax2.set_title(f"MAD = {mad:.0f} ppm")
+    if maed is not None:
+        ax1.set_title(f"MAED = {maed:.0f} ppm")
+        ax2.set_title(f"MAED = {maed:.0f} ppm")
     fig1.colorbar(im1, ax=ax1, label='Normalized Flux')
     fig2.colorbar(im2, ax=ax2, label='Normalized Flux')
 
@@ -595,11 +597,9 @@ def residualBackground(data, meta, m, vmin=None, vmax=None,
     cmap = plt.cm.plasma.copy()
     cmap.set_bad('k', 1.)
 
-    fig = plt.figure(3304)
-    fig.set_size_inches(8, 4, forward=True)
-    fig.clf()
     fig, (a0, a1) = plt.subplots(1, 2, gridspec_kw={'width_ratios': [3, 1]},
-                                 num=3304)
+                                 num=3304, clear=True)
+    fig.set_size_inches(8, 4, forward=True)
     a0.imshow(flux, origin='lower', aspect='auto', vmax=vmax, vmin=vmin,
               cmap=cmap, interpolation='nearest',
               extent=[xmin, xmax, ymin, ymax])
@@ -707,7 +707,24 @@ def median_frame(data, meta, m, medflux, order=None):
     plt.imshow(medflux, origin='lower', aspect='auto',
                vmin=vmin, vmax=vmax, interpolation='nearest',
                extent=[xmin, xmax, ymin, ymax], cmap=cmap)
-    plt.colorbar()
+
+    # Overplot nominal spectral trace for NIRISS SOSS
+    # (TODO: Probably also useful for NIRSpec, etc.)
+    if meta.inst == "niriss":
+        fmt = ["--", ":", "-."]
+        for trace_order in meta.orders:
+            x = data.flux.x.values
+            trace = data.trace.sel(order=trace_order).values
+            wave = data.wave_1d.sel(order=trace_order).values
+            # Only plot the trace where the wavelength is finite.
+            trace_plot = np.where(np.isfinite(wave), trace, np.nan)
+            plt.plot(x, trace_plot, c="white", lw=2)
+            plt.plot(x, trace_plot, fmt[trace_order-1], color='k', lw=1,
+                     label=f"Trace Order {trace_order}")
+        plt.legend()
+    plt.xlim(xmin, xmax)
+    plt.ylim(ymin, ymax)
+
     plt.ylabel('Detector Pixel Position')
     plt.xlabel('Detector Pixel Position')
 
@@ -910,7 +927,8 @@ def phot_centroid_fgc(img, mask, x, y, sx, sy, i, m, meta):
     plt.suptitle('Centroid gaussian fit')
 
     # Image of source
-    ax[1, 0].imshow(img, origin='lower', aspect='auto')
+    ax[1, 0].imshow(img, origin='lower', aspect='auto',
+                    interpolation='nearest')
 
     # X gaussian plot
     norm_x_factor = np.ma.sum(np.ma.sum(img, axis=0))
@@ -1455,7 +1473,7 @@ def get_bounds(x, y=None):
     ----------
     x : 1D array
         Pixel indices along x axis.
-    y : 1D array, optional
+    y : 1D array; optional
         Pixel indices along y axis.
 
     Returns
@@ -1464,9 +1482,9 @@ def get_bounds(x, y=None):
         Minimum x bound
     xmax
         Maximum x bound
-    ymin, optional
+    ymin; optional
         Minimum y bound
-    ymax, optional
+    ymax; optional
         Maximum y bound
 
     """
@@ -1492,3 +1510,42 @@ def get_bounds(x, y=None):
         return xmin, xmax, ymin, ymax
     else:
         return xmin, xmax
+
+
+@plots.apply_style
+def fitness_scores(meta, history_fitness_score):
+    """
+    Visualizes the progress of best fitness scores across parameter sweeps.
+
+    Parameters
+    ----------
+    meta : eureka.lib.readECF.MetaClass
+        The metadata object.
+    history_fitness_score : dict
+        The fitness score after optimizing each parameter.  The lower the
+        fitness score, the better the individual.
+
+    Notes
+    -----
+    - The function assumes that a lower fitness score is better.
+    - The x-axis represents the generation number (starting from 1), and the
+      y-axis represents the best fitness score.
+    - A plot illustrating the trend of best fitness scores across generations
+      is saved to the Stage 3 output directory.
+    """
+    # Extract values from the history fitness score dictionary
+    best_fitness_values = [history_fitness_score[key]
+                           for key in history_fitness_score.keys()]
+    params_to_optimize = history_fitness_score.keys()
+
+    fig = plt.figure(3110, figsize=(8, 6))
+    fig.clf()
+    plt.title("History of Best Fitness Scores")
+    plt.plot(range(1, len(best_fitness_values) + 1), best_fitness_values)
+    plt.xticks(range(1, len(params_to_optimize) + 1),
+               params_to_optimize, rotation=25, ha='right')
+    plt.ylabel("Best Fitness Score")
+    fname = f'figs{os.sep}fig3110_FitnessScore'+plots.get_filetype()
+    plt.savefig(meta.outputdir+fname, dpi=150)
+    if not meta.hide_plots:
+        plt.pause(0.2)

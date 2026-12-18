@@ -1,0 +1,65 @@
+name: Reusable Build Matrix
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Build Check - ubuntu-latest / Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Install system dependencies (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libnetcdf-dev libhdf5-dev
+
+      - name: Build and smoke test the wheel
+        uses: ./.github/actions/check-wheel
+        with:
+          python-version: ${{ matrix.python-version }}
+
+  smoke_macos:
+    name: Build Check - macos-latest
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v6
+        id: checkout
+        with:
+          fetch-depth: 0
+
+      - name: Build and smoke test with Python 3.11
+        uses: ./.github/actions/check-wheel
+        with:
+          python-version: "3.11"
+
+      # Attempt the other versions after a build failure, as on Linux.
+      - name: Build and smoke test with Python 3.12
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        uses: ./.github/actions/check-wheel
+        with:
+          python-version: "3.12"
+
+      - name: Build and smoke test with Python 3.13
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        uses: ./.github/actions/check-wheel
+        with:
+          python-version: "3.13"
+
+      - name: Build and smoke test with Python 3.14
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        uses: ./.github/actions/check-wheel
+        with:
+          python-version: "3.14"

@@ -1,14 +1,16 @@
-import numpy as np
-from shapely.geometry import Polygon, Point
-from shapely.affinity import rotate
 from functools import partial
-from photutils.aperture import (aperture_photometry, CircularAperture,
-                                EllipticalAperture, RectangularAperture,
-                                CircularAnnulus, EllipticalAnnulus,
-                                RectangularAnnulus)
+
+import numpy as np
+from photutils.aperture import (CircularAnnulus, CircularAperture,
+                                EllipticalAnnulus, EllipticalAperture,
+                                RectangularAnnulus, RectangularAperture,
+                                aperture_photometry)
+from shapely.affinity import rotate
+from shapely.geometry import Point, Polygon
+
 from . import disk as di
-from . import meanerr as me
 from . import interp2d as i2d
+from . import meanerr as me
 
 
 def apphot(data, meta, i):
@@ -400,6 +402,10 @@ def optphot(data, meta, i, saved_photometric_profile):
         position = [np.median(data.centroid_x.values),
                     np.median(data.centroid_y.values)]
 
+    if meta.photap_b is None or meta.aperture_shape == 'circle':
+        # For circular apertures, photap_b is the same as photap
+        meta.photap_b = meta.photap
+
     if saved_photometric_profile is None:
         profile = np.ma.masked_invalid(data.medflux.values)
         xpx = np.arange(profile.shape[1])
@@ -538,6 +544,10 @@ def photutils_apphot(data, meta, i):
         position = [np.median(data.centroid_x.values),
                     np.median(data.centroid_y.values)]
 
+    if meta.photap_b is None or meta.aperture_shape == 'circle':
+        # For circular apertures, photap_b is the same as photap
+        meta.photap_b = meta.photap
+
     # Grab the current frame and mask
     mask = data.mask.values[i]
     good_pixels = (~mask).astype(float)
@@ -601,6 +611,13 @@ def photutils_apphot(data, meta, i):
 
         # Add the skyerr to the aperr in quadrature
         aperr = np.sqrt(aperr**2 + nappix*skyerr**2)
+
+    if meta.skip_apphot_bg:
+        # Make sure these are still computed/stored
+        skylev = np.zeros_like(aplev)
+        skyerr = np.zeros_like(aplev)
+        nskypix = np.zeros_like(aplev)
+        nskyideal = np.zeros_like(aplev)
 
     # Store the results in the data object
     data['aplev'][i] = aplev
