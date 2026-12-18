@@ -1,7 +1,8 @@
 """Definitions of the approved Stage 5 regression cases."""
 from dataclasses import dataclass
 
-TABLE_CORE_COLUMNS = ("time", "wavelength", "bin_width", "lcdata", "lcerr")
+TABLE_CORE_COLUMNS = ("time", "wavelength", "bin_width", "lcdata",
+                      "lcdata_cleaned", "lcerr")
 TABLE_FINAL_COLUMNS = ("model", "residuals")
 
 

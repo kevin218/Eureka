@@ -7,6 +7,7 @@ import xarray as xr
 from astropy.table import Table
 from astropy.table import Table as AstropyTable
 from tests.unit.helpers import RecordingLog
+from tests.unit.s5_model_helpers import _ConstantModel, _FakeGPModel
 
 from eureka.lib.readEPF import Parameters
 from eureka.S5_lightcurve_fitting import (fitters, likelihood, models, s5_fit,
@@ -539,13 +540,14 @@ def test_save_fit_writes_fitparams_and_stage5_table(monkeypatch, tmp_path):
     captured = {}
 
     def fake_savetable(filename, meta_arg, time, wavelength, bin_width,
-                       lcdata, lcerr, individual_models, model_lc,
-                       residuals):
+                       lcdata, lcdata_cleaned, lcerr, individual_models,
+                       model_lc, residuals):
         captured['filename'] = filename
         captured['time'] = np.array(time)
         captured['wavelength'] = np.array(wavelength)
         captured['bin_width'] = np.array(bin_width)
         captured['lcdata'] = np.array(lcdata)
+        captured['lcdata_cleaned'] = np.array(lcdata_cleaned)
         captured['lcerr'] = np.array(lcerr)
         captured['individual_models'] = individual_models
         captured['model_lc'] = np.array(model_lc)
@@ -565,6 +567,36 @@ def test_save_fit_writes_fitparams_and_stage5_table(monkeypatch, tmp_path):
     np.testing.assert_allclose(captured['bin_width'], [0.25])
     np.testing.assert_allclose(captured['model_lc'], [1.0, 1.0])
     np.testing.assert_allclose(captured['residuals'], [0.1, -0.1])
+
+
+def test_save_fit_cleaned_flux_removes_additive_gp_before_systematics(
+        tmp_path):
+    """Saved cleaned flux, model, and residuals should account for the GP."""
+    phys = np.array([1.0, 0.99, 1.0])
+    sys = np.array([1.1, 1.0, 0.9])
+    gp_values = np.array([5e-4, -3e-4, 2e-4])
+    physical = _ConstantModel(phys, modeltype='physical', name='phys')
+    systematic = _ConstantModel(sys, modeltype='systematic', name='sys')
+    gp = _FakeGPModel(gp_values)
+    gp.name = 'GP'
+    model = models.CompositeModel([physical, systematic, gp])
+    model.time = np.array([0.0, 1.0, 2.0])
+    lc = SimpleNamespace(white=False, share=False, channel=0, nchannel=1,
+                         fitted_channels=np.array([0]), time=model.time,
+                         flux=phys*sys + gp_values,
+                         unc_fit=np.full(3, 1e-3))
+    meta = SimpleNamespace(outputdir=str(tmp_path)+'/', expand=1, spec_hw=3,
+                           bg_hw=7, eventlabel='evt',
+                           wave_low=np.array([1.0]), wave_hi=np.array([1.5]),
+                           multwhite=False, nints=[3])
+    results = AstropyTable({'Parameter': ['c0'], 'Mean': [1.0]})
+
+    fitters.save_fit(meta, lc, model, 'lsq', results, ['c0'])
+
+    table = Table.read(meta.tab_filename_s5, format='ascii.ecsv')
+    np.testing.assert_allclose(table['lcdata_cleaned'], phys)
+    np.testing.assert_allclose(table['model'], lc.flux)
+    np.testing.assert_allclose(table['residuals'], 0, atol=1e-15)
 
 
 def test_utils_rebin_spec_preserves_integrated_flux_for_constant_spectrum():
