@@ -1027,6 +1027,9 @@ def make_citations(meta, stage=None):
             other_cites = other_cites + ["dynesty"]
         if "jaxns" in meta.fit_method:
             other_cites.append("jaxns")
+        if ("optimistix" in meta.fit_method or
+                getattr(meta, "nuts_init_fitter", None) == "optimistix"):
+            other_cites.append("optimistix")
         if "exoplanet" in meta.fit_method:
             other_cites = other_cites + ["exoplanet"]
 

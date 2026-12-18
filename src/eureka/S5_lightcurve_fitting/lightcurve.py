@@ -159,8 +159,10 @@ class LightCurve(Model):
                 'current jwst pipeline version. Instead, consider using the '
                 'recently added jax/jaxoplanet models.')
             # self.fitter_func = gradient_fitters.exoplanetfitter
-        elif fitter == 'jaxopt':
-            self.fitter_func = jax_fitters.jaxoptfitter
+        elif fitter == 'lsq_jax':
+            self.fitter_func = jax_fitters.lsq_jaxfitter
+        elif fitter == 'optimistix':
+            self.fitter_func = jax_fitters.optimistixfitter
         elif fitter == 'nuts':
             self.fitter_func = jax_fitters.nutsfitter
         elif fitter == 'jaxns':

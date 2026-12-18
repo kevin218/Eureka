@@ -1340,7 +1340,7 @@ Stage 5
 .. include:: ../media/S5_template.ecf
    :literal:
 
-To use the JAX-based ``jaxopt``, ``nuts``, or ``jaxns`` fitters, start from the following template and its companion
+To use the JAX-based ``lsq_jax``, ``optimistix``, ``nuts``, or ``jaxns`` fitters, start from the following template and its companion
 fit parameter file (``demos/JWST/S5_jax_template.ecf`` and ``demos/JWST/S5_fit_par_jax_template.epf``):
 
 .. include:: ../media/S5_jax_template.ecf
@@ -1378,11 +1378,15 @@ If True, more details will be printed about steps.
 fit_method
 ''''''''''
 Fitting routines to run for Stage 5 lightcurve fitting.
-This can be one or more of the following: [lsq, emcee, dynesty, jaxopt, nuts, jaxns].
+This can be one or more of the following: [lsq, emcee, dynesty, lsq_jax, optimistix, nuts, jaxns].
 ``lsq``, ``emcee``, and ``dynesty`` are derivative-free and work with all of the models listed under ``run_myfuncs``.
-``jaxopt`` uses optimization through ``numpyro_ext`` and ``jaxopt``.
+``lsq_jax`` finds the maximum a posteriori (MAP) fit with
+``scipy.optimize.minimize``, using a JIT-compiled log posterior and, for
+gradient-based methods, exact JAX gradients. ``optimistix`` finds the MAP fit
+with a native JAX solver from
+`Optimistix <https://docs.kidger.site/optimistix/>`_.
 ``nuts`` uses NumPyro's No U-Turn Sampler and ``jaxns`` uses JAXNS nested
-sampling. These three fitters require every model to be JAX-compatible.
+sampling. These four fitters require every model to be JAX-compatible.
 The PyMC3-based ``exoplanet`` fitter is no longer supported.
 
 run_myfuncs
@@ -1390,7 +1394,7 @@ run_myfuncs
 Determines the astrophysical and systematics models used in the Stage 5 fitting.
 With the ``lsq``, ``emcee``, and ``dynesty`` fitters, this can be one or more (separated by commas) of the following:
 [batman_tr, batman_ecl, jaxoplanet, harmonica_tr, catwoman_tr, fleck_tr, starry, poet_tr, poet_ecl, poet_pc, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth, lorentzian, damped_osc, common_mode, GP].
-With the ``jaxopt``, ``nuts``, and ``jaxns`` fitters, this can be one or more of the following JAX-compatible models:
+With the ``lsq_jax``, ``optimistix``, ``nuts``, and ``jaxns`` fitters, this can be one or more of the following JAX-compatible models:
 [jaxoplanet, starry, harmonica_tr, fleck_tr, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth, lorentzian, damped_osc, common_mode, GP],
 where ``jaxoplanet`` is a transit model and ``starry`` replaces both the transit and eclipse models and offers a more complicated phase variation model than sinusoid_pc that accounts for eclipse mapping signals.
 The ``batman_tr``, ``batman_ecl``, ``catwoman_tr``, ``poet_tr``, ``poet_ecl``, and ``poet_pc`` models require ``lsq``, ``emcee``, or ``dynesty``.
@@ -1504,8 +1508,8 @@ Only used for fits with a GP. With ordinary fitters, ``george`` and ``tinygp``
 support ``ExpSquared``, ``Matern32``, ``Exp``, and ``RationalQuadratic``.
 List multiple kernels to sum them with those backends. ``celerite`` supports
 one ``Matern32`` or ``SHO`` kernel. With ``tinygp``, choose a single kernel
-for ``SHO``. The ``jaxopt``, ``nuts``, and ``jaxns`` fitters require ``tinygp`` with one
-``Matern32`` or ``SHO`` kernel.
+for ``SHO``. The JAX fitters (``lsq_jax``, ``optimistix``, ``nuts``, and
+``jaxns``) require ``tinygp`` with one ``Matern32`` or ``SHO`` kernel.
 
 GP_package
 ^^^^^^^^^^
@@ -1519,7 +1523,8 @@ Only used for fits with a GP. If True and GP_package is set to 'george', use the
 
 Least-Squares Fitting Parameters
 ''''''''''''''''''''''''''''''''
-The following set the parameters for running the least-squares fitter.
+The following set the parameters for running the ``lsq`` and ``lsq_jax``
+fitters.
 
 lsq_method
 ^^^^^^^^^^
@@ -1532,6 +1537,31 @@ Float specifying the tolerance of the scipy.optimize.minimize method. Default is
 lsq_maxiter
 ^^^^^^^^^^^
 Integer.  Maximum number of iterations to perform.  Set to None to use the default value for the given scipy.optimize.minimize method.
+
+
+Optimistix Fitting Parameters
+'''''''''''''''''''''''''''''
+The following set the parameters for running the ``optimistix`` fitter.
+See the `Optimistix minimisation documentation
+<https://docs.kidger.site/optimistix/api/minimise/>`_ for details.
+
+optimistix_method
+^^^^^^^^^^^^^^^^^
+Optimistix solver: ``BFGS``, ``LBFGS``, ``NelderMead``, or ``NonlinearCG``.
+Defaults to ``BFGS``.
+
+optimistix_rtol
+^^^^^^^^^^^^^^^
+Float. Relative convergence tolerance. Defaults to ``1e-7``.
+
+optimistix_atol
+^^^^^^^^^^^^^^^
+Float. Absolute convergence tolerance. Defaults to ``1e-7``.
+
+optimistix_max_steps
+^^^^^^^^^^^^^^^^^^^^
+Integer. Maximum number of solver steps. The fit fails without saving results
+if the solver has not converged by then. Defaults to ``256``.
 
 
 Emcee Fitting Parameters
@@ -1680,9 +1710,10 @@ These settings apply to ``fit_method [nuts]``, which uses NumPyro's NUTS sampler
 See the `NumPyro NUTS documentation <https://num.pyro.ai/en/stable/mcmc.html>`_
 for the sampler options.
 
-jaxopt_first
-^^^^^^^^^^^^
-Boolean. Run JAX optimization to initialize NUTS. Defaults to ``False``.
+nuts_init_fitter
+^^^^^^^^^^^^^^^^
+Run a MAP fit with ``lsq_jax`` or ``optimistix`` and start NUTS from its
+result. Set to ``None`` to start from the EPF values. Defaults to ``None``.
 
 run_nburn
 ^^^^^^^^^
@@ -1926,7 +1957,7 @@ Available fitting parameters are:
 
 
 
-The ``PriorType`` can be U (Uniform), LU (Log Uniform), N (Normal), or LN (Log Normal). If U, then ``PriorPar1`` and ``PriorPar2`` are the lower and upper limits of the prior distribution. If LU, then ``PriorPar1`` and ``PriorPar2`` are the natural logarithms of the lower and upper limits. If N, then ``PriorPar1`` is the mean and ``PriorPar2`` is the standard deviation of the Gaussian prior. If LN, then ``PriorPar1`` and ``PriorPar2`` are the mean and standard deviation of the natural logarithm of the parameter, which must be positive. All fitters accept these four prior types. The ``jaxopt``, ``nuts``, and ``jaxns`` fitters additionally truncate normal priors to the physical range of some parameters (e.g., ``ecc`` to [0, 1] and ``inc`` to at most 90 degrees).
+The ``PriorType`` can be U (Uniform), LU (Log Uniform), N (Normal), or LN (Log Normal). If U, then ``PriorPar1`` and ``PriorPar2`` are the lower and upper limits of the prior distribution. If LU, then ``PriorPar1`` and ``PriorPar2`` are the natural logarithms of the lower and upper limits. If N, then ``PriorPar1`` is the mean and ``PriorPar2`` is the standard deviation of the Gaussian prior. If LN, then ``PriorPar1`` and ``PriorPar2`` are the mean and standard deviation of the natural logarithm of the parameter, which must be positive. All fitters accept these four prior types. The ``lsq_jax``, ``optimistix``, ``nuts``, and ``jaxns`` fitters additionally truncate normal priors to the physical range of some parameters (e.g., ``ecc`` to [0, 1] and ``inc`` to at most 90 degrees).
 
 Here's an example fit parameter file:
 

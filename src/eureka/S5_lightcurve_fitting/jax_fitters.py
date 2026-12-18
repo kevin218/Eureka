@@ -6,12 +6,14 @@ from time import perf_counter
 import arviz
 import numpy as np
 from astropy import table
+from scipy.optimize import minimize
 
 try:
     import jax
     import jax.numpy as jnp
     import numpyro
-    import numpyro_ext
+    from jax.flatten_util import ravel_pytree
+    from numpyro.distributions import biject_to
     from numpyro.infer import MCMC, NUTS
     from numpyro.infer.util import log_density, log_likelihood
 
@@ -181,9 +183,287 @@ def jaxnsfitter(lc, model, meta, log, **kwargs):
     return best_model
 
 
-def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
-                 **kwargs):
-    """Optimize the posterior using ``numpyro_ext.optim.optimize``.
+def _map_objective(numpyro_model, data, start):
+    """Build a MAP objective over unconstrained parameter coordinates.
+
+    Parameters
+    ----------
+    numpyro_model : callable
+        Model returned by ``make_numpyro_composite_model``.
+    data : tuple of array-like
+        The ``(time, flux, unc)`` arrays passed to ``numpyro_model``.
+    start : dict
+        Initial value of each free parameter, keyed by parameter name.
+
+    Returns
+    -------
+    initial : jax.Array
+        Flattened starting position in unconstrained coordinates.
+    constrain : callable
+        Maps an unconstrained position to a dict of constrained parameter
+        values.
+    objective : callable
+        Negative log posterior density evaluated at an unconstrained
+        position.
+
+    Raises
+    ------
+    ValueError
+        If a starting value lies outside, or on the boundary of, its prior
+        support.
+    """
+    _, trace = log_density(numpyro_model, data, {}, start)
+    transforms = {
+        name: biject_to(trace[name]['fn'].support) for name in start
+    }
+    initial, unravel = ravel_pytree({
+        name: transforms[name].inv(jnp.asarray(value, dtype=float))
+        for name, value in start.items()
+    })
+    if not np.all(np.isfinite(initial)):
+        raise ValueError('Initial MAP parameters must be inside their prior '
+                         'support, away from its boundaries.')
+
+    def constrain(position):
+        """Map an unconstrained position to constrained parameter values.
+
+        Parameters
+        ----------
+        position : jax.Array
+            Flattened position in unconstrained coordinates.
+
+        Returns
+        -------
+        dict
+            Constrained parameter values keyed by parameter name.
+        """
+        return {name: transforms[name](value)
+                for name, value in unravel(position).items()}
+
+    def objective(position):
+        """Evaluate the negative log posterior density.
+
+        Parameters
+        ----------
+        position : jax.Array
+            Flattened position in unconstrained coordinates.
+
+        Returns
+        -------
+        jax.Array
+            The negative log posterior density at ``position``.
+        """
+        # Omit the transform Jacobian so the optimum matches the MAP in the
+        # original parameter coordinates.
+        return -log_density(numpyro_model, data, {}, constrain(position))[0]
+
+    return initial, constrain, objective
+
+
+def _scipy_optimize(objective, initial, meta):
+    """Minimize an objective with SciPy using compiled JAX evaluations.
+
+    Gradient-free methods only use the compiled objective. All other methods
+    also receive its exact JAX gradient.
+
+    Parameters
+    ----------
+    objective : callable
+        JAX-traceable function to minimize.
+    initial : jax.Array
+        Flattened starting position.
+    meta : eureka.lib.readECF.MetaClass
+        The metadata object. Uses ``lsq_method``, ``lsq_tol``, and
+        ``lsq_maxiter``.
+
+    Returns
+    -------
+    position : np.ndarray
+        The optimized position.
+    success : bool
+        Whether SciPy converged to a finite objective value.
+    termination : str
+        Summary of the optimizer's termination state.
+    """
+    method = meta.lsq_method
+    options = {'maxiter': meta.lsq_maxiter}
+    if method.lower() in ('powell', 'nelder-mead', 'cobyla', 'cobyqa'):
+        value = jax.jit(objective)
+        result = minimize(lambda x: float(value(x)), np.asarray(initial),
+                          method=method, tol=meta.lsq_tol, options=options)
+    else:
+        value_and_grad = jax.jit(jax.value_and_grad(objective))
+
+        def evaluate(position):
+            """Return the objective and its gradient as NumPy values.
+
+            Parameters
+            ----------
+            position : np.ndarray
+                Flattened position at which to evaluate the objective.
+
+            Returns
+            -------
+            value : float
+                The objective value.
+            gradient : np.ndarray
+                The objective's gradient.
+            """
+            value, gradient = value_and_grad(position)
+            return float(value), np.asarray(gradient)
+
+        result = minimize(evaluate, np.asarray(initial), jac=True,
+                          method=method, tol=meta.lsq_tol, options=options)
+    iterations = (f'{result.nit} iterations' if hasattr(result, 'nit') else
+                  f'{result.nfev} evaluations')
+    termination = (f'{method}: status {result.status}, {iterations}, '
+                   f'objective {result.fun}')
+    success = bool(result.success and np.isfinite(result.fun))
+    return result.x, success, termination
+
+
+def _optimistix_optimize(objective, initial, meta):
+    """Minimize an objective with a native JAX Optimistix solver.
+
+    Parameters
+    ----------
+    objective : callable
+        JAX-traceable function to minimize.
+    initial : jax.Array
+        Flattened starting position.
+    meta : eureka.lib.readECF.MetaClass
+        The metadata object. Uses ``optimistix_method``,
+        ``optimistix_rtol``, ``optimistix_atol``, and
+        ``optimistix_max_steps``.
+
+    Returns
+    -------
+    position : jax.Array
+        The optimized position.
+    success : bool
+        Whether Optimistix converged to a finite objective value.
+    termination : str
+        Summary of the solver's termination state.
+
+    Raises
+    ------
+    ValueError
+        If ``meta.optimistix_method`` is not a supported solver.
+    """
+    import optimistix
+
+    methods = {
+        'bfgs': optimistix.BFGS,
+        'lbfgs': optimistix.LBFGS,
+        'neldermead': optimistix.NelderMead,
+        'nonlinearcg': optimistix.NonlinearCG,
+    }
+    method = meta.optimistix_method
+    key = method.lower().replace('-', '')
+    if key not in methods:
+        raise ValueError('optimistix_method must be BFGS, LBFGS, '
+                         'NelderMead, or NonlinearCG.')
+    solver = methods[key](rtol=meta.optimistix_rtol,
+                          atol=meta.optimistix_atol)
+    solution = optimistix.minimise(
+        lambda position, args: objective(position), solver, initial,
+        max_steps=meta.optimistix_max_steps, throw=False)
+    converged = solution.result == optimistix.RESULTS.successful
+    status = ('successful' if converged else
+              optimistix.RESULTS[solution.result])
+    value = float(objective(solution.value))
+    termination = (f'{method}: {status}, '
+                   f'{solution.stats["num_steps"]} steps, objective {value}')
+    return solution.value, bool(converged and np.isfinite(value)), termination
+
+
+def _load_map_fitparams(lc, meta, log, freenames):
+    """Load starting values saved by either JAX MAP optimizer.
+
+    Parameters
+    ----------
+    lc : eureka.S5_lightcurve_fitting.lightcurve.LightCurve
+        The lightcurve data object.
+    meta : eureka.lib.readECF.MetaClass
+        The metadata object.
+    log : logedit.Logedit
+        The open log in which notes from this step can be added.
+    freenames : iterable
+        The names of the fitted parameters.
+
+    Returns
+    -------
+    np.ndarray
+        The saved parameter values from the ``lsq_jax`` fit if present,
+        otherwise from the ``optimistix`` fit.
+
+    Raises
+    ------
+    FileNotFoundError
+        If neither optimizer saved fit parameters in ``meta.old_fitparams``.
+    """
+    try:
+        return load_old_fitparams(lc, meta, log, freenames, 'lsq_jax')
+    except FileNotFoundError:
+        return load_old_fitparams(lc, meta, log, freenames, 'optimistix')
+
+
+def lsq_jaxfitter(lc, model, meta, log, calling_function='lsq_jax', **kwargs):
+    """Find the MAP estimate with SciPy and JAX automatic differentiation.
+
+    Parameters
+    ----------
+    lc : eureka.S5_lightcurve_fitting.lightcurve.LightCurve
+        The lightcurve data object.
+    model : eureka.S5_lightcurve_fitting.jax_models.CompositeJaxModel
+        The composite model to fit.
+    meta : eureka.lib.readECF.MetaClass
+        The metadata object.
+    log : logedit.Logedit
+        The open log in which notes from this step can be added.
+    calling_function : str; optional
+        Label for saved fit products. Defaults to ``'lsq_jax'``.
+    **kwargs : dict
+        Unused keyword arguments accepted for fitter-interface consistency.
+
+    Returns
+    -------
+    eureka.S5_lightcurve_fitting.jax_models.CompositeJaxModel
+        A copy of the composite model after fitting.
+    """
+    return _jax_map_fitter(lc, model, meta, log, 'lsq_jax', calling_function)
+
+
+def optimistixfitter(lc, model, meta, log, calling_function='optimistix',
+                     **kwargs):
+    """Find the MAP estimate with a native JAX Optimistix solver.
+
+    Parameters
+    ----------
+    lc : eureka.S5_lightcurve_fitting.lightcurve.LightCurve
+        The lightcurve data object.
+    model : eureka.S5_lightcurve_fitting.jax_models.CompositeJaxModel
+        The composite model to fit.
+    meta : eureka.lib.readECF.MetaClass
+        The metadata object.
+    log : logedit.Logedit
+        The open log in which notes from this step can be added.
+    calling_function : str; optional
+        Label for saved fit products. Defaults to ``'optimistix'``.
+    **kwargs : dict
+        Unused keyword arguments accepted for fitter-interface consistency.
+
+    Returns
+    -------
+    eureka.S5_lightcurve_fitting.jax_models.CompositeJaxModel
+        A copy of the composite model after fitting.
+    """
+    return _jax_map_fitter(lc, model, meta, log, 'optimistix',
+                           calling_function)
+
+
+def _jax_map_fitter(lc, model, meta, log, fitter, calling_function):
+    """Optimize the NumPyro posterior using the selected MAP optimizer.
 
     Parameters
     ----------
@@ -195,11 +475,10 @@ def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
         The metadata object.
     log: logedit.Logedit
         The open log in which notes from this step can be added.
-    calling_function: str; optional
-        The fitter that is being run (e.g., may be 'emcee' if running lsqfitter
-        to initialize emcee walkers). Defaults to 'jaxopt'.
-    **kwargs:
-        Arbitrary keyword arguments.
+    fitter : str
+        MAP optimizer to use, either ``'lsq_jax'`` or ``'optimistix'``.
+    calling_function : str
+        Label for saved fit products, including NUTS initialization fits.
 
     Returns
     -------
@@ -208,15 +487,20 @@ def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
 
     Raises
     ------
+    ValueError
+        If there are no free parameters or the starting point has a
+        non-finite log posterior.
     RuntimeError
-        If the optimizer returns no status, fails to converge, or returns
-        a non-finite objective or parameter value.
+        If the optimizer fails to converge or returns a non-finite log
+        posterior or parameter value.
     """
     # Group the different variable types
     freenames = lc.freenames
+    if not len(freenames):
+        raise ValueError(f'{fitter} requires at least one free parameter.')
     freepars, _, _, _, indep_vars = group_variables(model)
     if meta.old_fitparams is not None:
-        freepars = load_old_fitparams(lc, meta, log, freenames, 'jaxopt')
+        freepars = load_old_fitparams(lc, meta, log, freenames, fitter)
 
     start = {name: val for name, val in zip(freenames, freepars)}
 
@@ -224,14 +508,17 @@ def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
     model.update(freepars)
 
     # Build a functional numpyro model from the composite model
-    numpyro_model = make_numpyro_composite_model(
-        model, lc.time, lc.flux, lc.unc)
+    data = tuple(np.ma.filled(values, np.nan)
+                 for values in (lc.time, lc.flux, lc.unc))
+    numpyro_model = make_numpyro_composite_model(model, *data)
 
     start_lnprob = numpyro_lnprob(numpyro_model, lc, freenames, freepars)
     log.writelog(
         f'Starting lnprob: {start_lnprob}',
         mute=(not meta.verbose),
     )
+    if not np.isfinite(start_lnprob):
+        raise ValueError(f'{fitter} requires a finite starting log posterior.')
 
     # Plot starting point
     if meta.isplots_S5 >= 1:
@@ -265,42 +552,21 @@ def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
             fitter=calling_function + 'StartingPoint',
         )
 
-    # Add some extra fitting controls
-    optimizer = numpyro_ext.optim.JAXOptMinimize(
-        method=meta.lsq_method,
-        tol=meta.lsq_tol,
-        maxiter=meta.lsq_maxiter,
-    )
-    # Initialize the optimizer
-    run_optim = numpyro_ext.optim.optimize(
-        numpyro_model,
-        init_strategy=numpyro.infer.init_to_value(values=start),
-        optimizer=optimizer,
-        return_info=True,
-    )
-
-    log.writelog('Running jaxopt optimizer...')
-    map_soln, info = run_optim(
-        jax.random.PRNGKey(0),
-        lc.time,
-        lc.flux,
-        lc.unc,
-    )
-
+    initial, constrain, objective = _map_objective(numpyro_model, data, start)
+    optimizer = (_optimistix_optimize if fitter == 'optimistix' else
+                 _scipy_optimize)
+    log.writelog(f'Running {fitter} optimizer...')
+    position, success, termination = optimizer(objective, initial, meta)
+    map_soln = constrain(position)
     fit_params = np.array([map_soln[name] for name in freenames])
-    if info is None:
-        message = 'jaxopt failed: the optimizer did not return a status.'
-        log.writelog(message)
-        raise RuntimeError(message)
-    termination = (f'{meta.lsq_method}: status {info.status}, '
-                   f'{info.iter_num} iterations, objective {info.fun_val}')
-    if (not info.success or not np.isfinite(info.fun_val)
+    end_lnprob = numpyro_lnprob(numpyro_model, lc, freenames, fit_params)
+    if (not success or not np.isfinite(end_lnprob)
             or not np.all(np.isfinite(fit_params))):
-        message = ('jaxopt failed to find a finite, converged fit '
+        message = (f'{fitter} failed to find a finite, converged fit '
                    f'({termination}).')
         log.writelog(message)
         raise RuntimeError(message)
-    log.writelog(f'jaxopt converged ({termination}).')
+    log.writelog(f'{fitter} converged ({termination}).')
 
     model.update(fit_params)
     lc.unc_fit = np.asarray(build_scatter_array_jax(
@@ -315,7 +581,6 @@ def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
     # Save the fit ASAP
     save_fit(meta, lc, model, calling_function, t_results, freenames)
 
-    end_lnprob = numpyro_lnprob(numpyro_model, lc, freenames, fit_params)
     log.writelog(
         f'Ending lnprob: {end_lnprob}',
         mute=(not meta.verbose),
@@ -324,7 +589,7 @@ def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
     # Compute reduced chi-squared
     chi2red = computeRedChiSq(lc, log, model, meta, freenames)
 
-    log.writelog('\nJAXOPT RESULTS:')
+    log.writelog(f'\n{fitter.upper()} RESULTS:')
     for i, name in enumerate(freenames):
         if 'scatter_mult' in name:
             chan = name.split('_ch')[-1].split('_')[0]
@@ -402,13 +667,11 @@ def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
     #                            fitter=calling_function)
 
     # Make RMS time-averaging plot
-    if meta.isplots_S5 >= 3 and calling_function == 'jaxopt':
-        # This plot is only really useful if you're actually using the
-        # jaxopt fitter, otherwise don't make it
+    if meta.isplots_S5 >= 3 and calling_function == fitter:
         plots.plot_rms(lc, model, meta, fitter=calling_function)
 
     # Plot residuals distribution
-    if meta.isplots_S5 >= 3 and calling_function == 'jaxopt':
+    if meta.isplots_S5 >= 3 and calling_function == fitter:
         plots.plot_res_distr(lc, model, meta, fitter=calling_function)
 
     model.chi2red = chi2red
@@ -441,24 +704,19 @@ def nutsfitter(lc, model, meta, log, **kwargs):
     # Group the different variable types
     freenames = lc.freenames
     freepars, _, _, _, indep_vars = group_variables(model)
-    if meta.old_fitparams is not None:
-        freepars = load_old_fitparams(lc, meta, log, freenames, 'jaxopt')
+    initializer = getattr(meta, 'nuts_init_fitter', None)
+    if meta.old_fitparams is not None and initializer is None:
+        freepars = _load_map_fitparams(lc, meta, log, freenames)
     ndim = len(freenames)
 
     # Set the model parameters to their starting values
     model.update(freepars)
 
-    if meta.jaxopt_first:
-        # Only call exoplanet fitter first if asked
-        log.writelog('\nCalling jaxoptfitter first...')
-        # RUN exoplanet optimizer
-        exo_sol = jaxoptfitter(
-            lc, model, meta, log,
-            calling_function='nuts_jaxopt',
-            **kwargs,
-        )
-
-        freepars = exo_sol.fit_params
+    if initializer is not None:
+        log.writelog(f'\nInitializing NUTS with {initializer}...')
+        initial_fit = _jax_map_fitter(
+            lc, model, meta, log, initializer, f'nuts_{initializer}')
+        freepars = initial_fit.fit_params
         model.update(freepars)
 
     start = {name: val for name, val in zip(freenames, freepars)}

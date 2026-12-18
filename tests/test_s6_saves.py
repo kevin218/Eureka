@@ -106,7 +106,7 @@ def test_harmonica_spectra_handle_unequal_chains(
     assert np.isnan(meta.spectrum_err[:, 2]).all()
 
 
-@pytest.mark.parametrize('fitter', ['lsq', 'jaxopt'])
+@pytest.mark.parametrize('fitter', ['lsq', 'lsq_jax', 'optimistix'])
 def test_harmonica_shared_point_fit_uses_channel_parameters(
         tmp_path, harmonica_model, fitter):
     meta = sample_meta(tmp_path, 2)

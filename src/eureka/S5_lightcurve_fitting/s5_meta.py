@@ -2,7 +2,8 @@ import numpy as np
 
 from ..lib.readECF import MetaClass
 
-JAX_FITTERS = ('jaxopt', 'nuts', 'jaxns')
+JAX_OPTIMIZERS = ('lsq_jax', 'optimistix')
+JAX_FITTERS = (*JAX_OPTIMIZERS, 'nuts', 'jaxns')
 
 
 class S5MetaClass(MetaClass):
@@ -142,6 +143,12 @@ class S5MetaClass(MetaClass):
         self.lsq_tol = getattr(self, 'lsq_tol', 1e-7)
         self.lsq_maxiter = getattr(self, 'lsq_maxiter', None)
 
+        # Optimistix inputs
+        self.optimistix_method = getattr(self, 'optimistix_method', 'BFGS')
+        self.optimistix_rtol = getattr(self, 'optimistix_rtol', 1e-7)
+        self.optimistix_atol = getattr(self, 'optimistix_atol', 1e-7)
+        self.optimistix_max_steps = getattr(self, 'optimistix_max_steps', 256)
+
         # emcee inputs
         self.old_chain = getattr(self, 'old_chain', None)
         self.lsq_first = getattr(self, 'lsq_first', False)
@@ -209,7 +216,11 @@ class S5MetaClass(MetaClass):
                                  'zero and one, exclusive.')
 
         # numpyro NUTS sampler settings
-        self.jaxopt_first = getattr(self, 'jaxopt_first', False)
+        self.nuts_init_fitter = getattr(self, 'nuts_init_fitter', None)
+        if (self.nuts_init_fitter is not None and
+                self.nuts_init_fitter not in JAX_OPTIMIZERS):
+            raise ValueError(
+                "nuts_init_fitter must be None, 'lsq_jax', or 'optimistix'.")
         self.chains = getattr(self, 'chains', 3)
         self.dense_mass = getattr(self, 'dense_mass', False)
         self.nuts_regularize_mass_matrix = getattr(

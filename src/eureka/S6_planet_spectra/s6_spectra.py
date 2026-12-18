@@ -431,8 +431,9 @@ def _select_s5_fitter(meta, fit_methods):
     -------
     str
         Method label used in Stage 5 filenames. Precedence is dynesty
-        (including dynamic dynesty), jaxns, emcee, lsq, nuts, jaxopt, and
-        exoplanet, regardless of the order in ``fit_methods``.
+        (including dynamic dynesty), jaxns, emcee, lsq, nuts, lsq_jax,
+        optimistix, and exoplanet, regardless of the order in
+        ``fit_methods``.
 
     Raises
     ------
@@ -444,8 +445,8 @@ def _select_s5_fitter(meta, fit_methods):
     methods = {name.strip().strip("'\"") for name in fit_methods}
     if 'dynesty' in methods:
         return 'dynamicdynesty' if meta.run_dynamic else 'dynesty'
-    for fitter in ('dynamicdynesty', 'jaxns', 'emcee', 'lsq', 'nuts', 'jaxopt',
-                   'exoplanet'):
+    for fitter in ('dynamicdynesty', 'jaxns', 'emcee', 'lsq', 'nuts',
+                   'lsq_jax', 'optimistix', 'exoplanet'):
         if fitter in methods:
             return fitter
     raise ValueError(f'No recognized fitters in fit_methods = {fit_methods}')

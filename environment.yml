@@ -64,12 +64,11 @@ dependencies:
     - image_registration >=0.2.10
     - jaxns >=3,<4
     - jaxoplanet >=0.1.0
-    - jaxopt >=0.8
     - jwst ==3.0.0
     - mc3
     - myst-parser >=0.18.0
     - numpyro >=0.21
-    - numpyro_ext >=0.0.4
+    - optimistix >=0.1.0
     - pastasoss >=1.2.4
     - planet-harmonica @ git+https://github.com/Exo-TiC/harmonica@f764a7c8f5b173661cab722aeebdbfa98c4e0487
     - setuptools_scm >=6.2

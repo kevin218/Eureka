@@ -926,7 +926,7 @@ def test_nonzero_channel_and_explicit_data(name):
 
 @pytest.mark.parametrize(
     "fitter,gp",
-    [(fitter, gp) for fitter in ("jaxopt", "nuts")
+    [(fitter, gp) for fitter in ("lsq_jax", "optimistix", "nuts")
      for gp in (False, True, "SHO")]
     + [("jaxns", "SHO")],
 )
@@ -964,6 +964,10 @@ def test_fitters_save_and_reuse_model(tmp_path, fitter, gp):
         lsq_method="BFGS",
         lsq_tol=1e-8,
         lsq_maxiter=100,
+        optimistix_method="BFGS",
+        optimistix_rtol=1e-8,
+        optimistix_atol=1e-8,
+        optimistix_max_steps=256,
         pixelsampling=False,
         nints=[11],
         outputdir=str(tmp_path) + "/",
@@ -974,7 +978,8 @@ def test_fitters_save_and_reuse_model(tmp_path, fitter, gp):
         wave_low=np.array([1.0]),
         wave_hi=np.array([2.0]),
         multwhite=False,
-        jaxopt_first=False,
+        nuts_init_fitter=("optimistix" if fitter == "nuts" and not gp else
+                          None),
         ncpu=1,
         chains=1,
         dense_mass=False,
@@ -996,6 +1001,8 @@ def test_fitters_save_and_reuse_model(tmp_path, fitter, gp):
     assert list(tmp_path.glob("S5_*Table_Save*.txt"))
     if fitter == "nuts":
         assert list(tmp_path.glob("S5_nuts_samples*.h5"))
+        if not gp:
+            assert list(tmp_path.glob("S5_nuts_optimistix_fitparams*.csv"))
         log_text = (tmp_path / "fit.log").read_text()
         assert "Leapfrog steps per posterior draw" in log_text
         assert f"nuts_regularize_mass_matrix={not gp}" in log_text
@@ -1016,7 +1023,8 @@ def test_fitters_save_and_reuse_model(tmp_path, fitter, gp):
     np.testing.assert_allclose(result.eval(), fitted_flux)
 
 
-def test_jaxopt_does_not_save_after_reaching_iteration_limit(tmp_path):
+@pytest.mark.parametrize("fitter", ["lsq_jax", "optimistix"])
+def test_map_does_not_save_after_reaching_iteration_limit(tmp_path, fitter):
     """Check that an iteration-limit failure preserves the initial fit state.
 
     The optimizer should raise an error and leave the fit products unwritten.
@@ -1025,6 +1033,8 @@ def test_jaxopt_does_not_save_after_reaching_iteration_limit(tmp_path):
     ----------
     tmp_path : pathlib.Path
         Temporary directory for the fit log and any attempted fit products.
+    fitter : str
+        MAP fitter under test.
     """
     from eureka.lib.logedit import Logedit
     from eureka.S5_lightcurve_fitting import jax_fitters
@@ -1037,13 +1047,34 @@ def test_jaxopt_does_not_save_after_reaching_iteration_limit(tmp_path):
     meta = SimpleNamespace(
         old_fitparams=None, verbose=False, isplots_S5=0,
         run_myfuncs=['polynomial'], lsq_method='BFGS', lsq_tol=1e-8,
-        lsq_maxiter=0, outputdir=str(tmp_path) + '/')
+        lsq_maxiter=0, optimistix_method='BFGS', optimistix_rtol=1e-8,
+        optimistix_atol=1e-8, optimistix_max_steps=0,
+        outputdir=str(tmp_path) + '/')
     log = Logedit(str(tmp_path / 'fit.log'))
 
-    with pytest.raises(RuntimeError, match=r'jaxopt failed.*BFGS: status'):
-        jax_fitters.jaxoptfitter(lc, model, meta, log)
+    with pytest.raises(RuntimeError, match=f'{fitter} failed.*BFGS:'):
+        getattr(jax_fitters, fitter + "fitter")(lc, model, meta, log)
     assert not list(tmp_path.glob('S5_*'))
     assert model.parameters.c0.value == 0.99
+
+
+def test_nuts_init_fitter_rejects_non_optimizers(tmp_path):
+    """Check that NUTS can only be initialized by a JAX MAP optimizer.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory used as the Stage 5 top directory.
+    """
+    from eureka.S5_lightcurve_fitting.s5_meta import S5MetaClass
+
+    meta = S5MetaClass(
+        spec_hw=1, bg_hw=2, fit_par='', eventlabel='synthetic',
+        fit_method=['nuts'], run_myfuncs=['polynomial'],
+        topdir=str(tmp_path), run_nsteps=10, run_nburn=10,
+        nuts_init_fitter='nuts')
+    with pytest.raises(ValueError, match='nuts_init_fitter'):
+        meta.set_defaults()
 
 
 def test_nuts_trace_plot_splits_posterior_into_saved_figures(tmp_path):
@@ -1172,13 +1203,16 @@ def test_jax_lnprob_uses_fitted_prior_density(prior, outside):
     assert numpyro_lnprob(function, lc, ["c0"], [outside]) == -np.inf
 
 
-def test_jaxopt_accepts_log_normal_prior(tmp_path):
-    """Check that a log-normal prior no longer breaks the jaxopt diagnostic.
+@pytest.mark.parametrize("fitter", ["lsq_jax", "optimistix"])
+def test_map_accepts_log_normal_prior(tmp_path, fitter):
+    """Check that a log-normal prior is scored correctly by the MAP fitters.
 
     Parameters
     ----------
     tmp_path : pathlib.Path
         Temporary directory for the fit log and fit products.
+    fitter : str
+        MAP fitter under test.
     """
     from eureka.lib.logedit import Logedit
     from eureka.S5_lightcurve_fitting import jax_fitters, jax_lightcurve
@@ -1192,11 +1226,13 @@ def test_jaxopt_accepts_log_normal_prior(tmp_path):
     meta = SimpleNamespace(
         old_fitparams=None, verbose=True, isplots_S5=0,
         run_myfuncs=["polynomial"], lsq_method="BFGS", lsq_tol=1e-8,
-        lsq_maxiter=100, pixelsampling=False, nints=[11],
+        lsq_maxiter=100, optimistix_method="BFGS", optimistix_rtol=1e-8,
+        optimistix_atol=1e-8, optimistix_max_steps=256,
+        pixelsampling=False, nints=[11],
         outputdir=str(tmp_path) + "/", eventlabel="synthetic", expand=1,
         spec_hw=1, bg_hw=2, wave_low=np.array([1.0]),
         wave_hi=np.array([2.0]), multwhite=False)
-    result = jax_fitters.jaxoptfitter(lc, model, meta, log)
+    result = getattr(jax_fitters, fitter + "fitter")(lc, model, meta, log)
     np.testing.assert_allclose(result.fit_params[0], 1.01, atol=0.002)
     log_text = (tmp_path / "fit.log").read_text()
     for label in ("Starting lnprob", "Ending lnprob"):
@@ -1342,7 +1378,8 @@ def test_sho_rejects_invalid_quality():
     "fitter,transit",
     [
         ("lsq", "jaxoplanet"),
-        ("jaxopt", "jaxoplanet"),
+        ("lsq_jax", "jaxoplanet"),
+        ("optimistix", "jaxoplanet"),
         ("nuts", "jaxoplanet"),
         ("jaxns", "jaxoplanet"),
         ("lsq", "batman_tr"),
@@ -1476,7 +1513,7 @@ def test_phase_variation_plots_skip_masked_exposures(tmp_path, nbin_plot):
         spec_hw=1,
         bg_hw=2,
         fit_par="",
-        fit_method=["jaxopt"],
+        fit_method=["lsq_jax"],
         eventlabel="synthetic",
         run_myfuncs=["jaxoplanet", "sinusoid_pc", "polynomial"],
         topdir=str(tmp_path),
@@ -1534,7 +1571,7 @@ def test_jax_template_pair_loads_and_fits(tmp_path):
         wave_low=np.array([1.0]), wave_hi=np.array([2.0]),
         wave=np.array([1.5]))
     meta.set_defaults()
-    fitters = ("jaxopt", "nuts")
+    fitters = ("lsq_jax", "nuts")
     assert all(fitter in meta.fit_method for fitter in fitters)
     params = Parameters(demos, meta.fit_par)
 
@@ -1705,7 +1742,7 @@ def test_starry_starspot_plot(tmp_path):
     lc = SimpleNamespace(fitted_channels=[0], white=False, nchannel=1)
     meta = SimpleNamespace(outputdir=str(tmp_path) + "/", hide_plots=True)
     (tmp_path / "figs").mkdir()
-    plot_starry_star(lc, model, meta, "jaxopt")
+    plot_starry_star(lc, model, meta, "lsq_jax")
     assert list((tmp_path / "figs").glob("fig5308*"))
 
 

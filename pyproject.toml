@@ -152,9 +152,8 @@ dependencies = [
     "jax>=0.5", # Use conda-forge JAX in the generated environment
     { conda = "jaxlib=*=cpu*" },
     { pip = "jaxoplanet>=0.1.0" },
-    { pip = "jaxopt>=0.8" },
     { pip = "numpyro>=0.19" },
-    { pip = "numpyro_ext>=0.0.4" },
+    { pip = "optimistix>=0.1.0" },
     { pip = "specutils>=1.20" },
     { pip = "tinygp" },
     { pip = "pastasoss>=1.2.4" }, # Lower limit needed for numpy>=2

@@ -501,6 +501,17 @@ CITATIONS = {
             primaryClass = {stat.CO},
             doi = {10.48550/arXiv.2609.32120},
             }"""],
+    "optimistix":
+        [r"""@MISC{Rader2024,
+            author = {{Rader}, Jason and {Lyons}, Terry and
+                {Kidger}, Patrick},
+            title = {Optimistix: modular optimisation in JAX and Equinox},
+            year = {2024},
+            eprint = {2402.09983},
+            archivePrefix = {arXiv},
+            primaryClass = {math.OC},
+            doi = {10.48550/arXiv.2402.09983},
+            }"""],
     "batman":
         [r"""@ARTICLE{Kreidberg2015,
                 author = {{Kreidberg}, Laura},

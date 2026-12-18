@@ -45,9 +45,9 @@ equinox==0.13.8
 jax==0.5.3
 jaxlib==0.5.3
 jaxoplanet==0.2.0
-jaxopt==0.8.5
+lineax==0.0.8
 numpyro==0.19.0
-numpyro-ext==0.0.4
+optimistix==0.1.0
 specutils==2.4.0
 tinygp==0.3.1
 

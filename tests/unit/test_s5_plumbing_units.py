@@ -610,7 +610,7 @@ def test_save_fit_writes_fitparams_and_stage5_table(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize('shared', [False, True])
-@pytest.mark.parametrize('fitter', ['jaxopt', 'exoplanet'])
+@pytest.mark.parametrize('fitter', ['lsq_jax', 'optimistix', 'exoplanet'])
 def test_stage6_reads_saved_point_estimates(tmp_path, shared, fitter):
     """Round-trip Stage 5 point estimates through Stage 6 spectrum loaders.
 
@@ -624,8 +624,7 @@ def test_stage6_reads_saved_point_estimates(tmp_path, shared, fitter):
     shared : bool
         Whether the channels are stored in one shared fit or in separate files.
     fitter : str
-        Name used in the saved result filenames, ``'jaxopt'`` or
-        ``'exoplanet'``.
+        Name used in the saved point-estimate filenames.
     """
     directory = str(tmp_path) + '/'
     time = np.arange(3.)

@@ -15,7 +15,7 @@ from . import jax_lightcurve
 from . import jax_models as jm
 from . import models as m
 from .jax_models.JaxModel import valid_systematics_covariates
-from .s5_meta import JAX_FITTERS, S5MetaClass
+from .s5_meta import JAX_FITTERS, JAX_OPTIMIZERS, S5MetaClass
 
 
 def fitlc(eventlabel, ecf_path=None, s4_meta=None, input_meta=None):
@@ -1133,12 +1133,13 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
         lc_model.fit(model, meta, log, fitter='jaxns')
         log.writelog("Completed JAXNS fit.")
         log.writelog("-------------------------")
-    if 'jaxopt' in meta.fit_method:
-        log.writelog("Starting jaxopt fit.")
-        model.fitter = 'jaxopt'
-        lc_model.fit(model, meta, log, fitter='jaxopt')
-        log.writelog("Completed jaxopt fit.")
-        log.writelog("-------------------------")
+    for fitter in JAX_OPTIMIZERS:
+        if fitter in meta.fit_method:
+            log.writelog(f"Starting {fitter} fit.")
+            model.fitter = fitter
+            lc_model.fit(model, meta, log, fitter=fitter)
+            log.writelog(f"Completed {fitter} fit.")
+            log.writelog("-------------------------")
     log.writelog("=========================")
 
     # Plot the results from the fit(s)
@@ -1161,7 +1162,7 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
             # Prefer JAX posterior draws over a JAX point estimate.
             elif model.fitter in ('nuts', 'jaxns'):
                 best_model = model
-            elif model.fitter == 'jaxopt' and best_model is None:
+            elif model.fitter in JAX_OPTIMIZERS and best_model is None:
                 best_model = model
         if best_model is None:
             raise AssertionError('Unable to find fitter results')
@@ -1170,7 +1171,7 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
             if 'white' in ptype:
                 value = getattr(best_model.components[0].parameters,
                                 key).value
-                if best_model.fitter in ['lsq', 'jaxopt']:
+                if best_model.fitter in ('lsq', *JAX_OPTIMIZERS):
                     ptype = 'fixed'
                     priorpar1 = None
                     priorpar2 = None
