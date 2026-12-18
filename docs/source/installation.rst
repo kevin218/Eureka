@@ -120,7 +120,7 @@ repository-managed environment. To install this way:
 .. _intel-macos-install:
 
 Installing on Intel macOS
-~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 For Intel Macs (``osx-64``), the installation helper creates a Python 3.12
 environment using the same generated ``environment.yml``. It installs
