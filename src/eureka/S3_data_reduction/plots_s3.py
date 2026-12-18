@@ -143,7 +143,7 @@ def lc_nodriftcorr(meta, wave_1d, optspec, optmask=None, scandir=None,
 
 @plots.apply_style
 def image_and_background(data, meta, log, m, order=None, group=None):
-    '''Make image+background plot. (Figs 3301)
+    '''Make image+background plot. (Figs 3301, or 1303 in Stage 1)
 
     Parameters
     ----------
@@ -188,11 +188,14 @@ def image_and_background(data, meta, log, m, order=None, group=None):
     # Set bad pixels to plot as black
     cmap = plt.cm.plasma.copy()
     cmap.set_bad('k', 1.)
+    # Group-level background subtraction (group is not None) happens in
+    # Stage 1, so use the Stage 1 figure numbering
+    fig_num = 3301 if group is None else 1303
     iterfn = range(meta.int_start, meta.int_end)
     if meta.verbose:
         iterfn = tqdm(iterfn)
     for n in iterfn:
-        fig = plt.figure(3301)
+        fig = plt.figure(fig_num)
         fig.set_size_inches(8, 8, forward=True)
         fig.clf()
         plt.suptitle(f'Integration {intstart + n}')
@@ -225,9 +228,9 @@ def image_and_background(data, meta, log, m, order=None, group=None):
             groupkey = ''
         else:
             groupkey = f'_group{group}'
-        fname = (f'figs{os.sep}fig3301_file{file_number}_int{int_number}' +
-                 f'{orderkey}' + f'{groupkey}' + '_' + meta.bg_dir +
-                 '_ImageAndBackground' + plots.get_filetype())
+        fname = (f'figs{os.sep}fig{fig_num}_file{file_number}_int{int_number}'
+                 f'{orderkey}{groupkey}_{meta.bg_dir}_ImageAndBackground' +
+                 plots.get_filetype())
         plt.savefig(meta.outputdir+fname, dpi=300)
         if not meta.hide_plots:
             plt.pause(0.2)
