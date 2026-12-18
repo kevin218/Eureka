@@ -182,7 +182,7 @@ jobs:
       - name: Smoke test the Intel Stage 5 fitters
         shell: micromamba-shell {0}
         run: |
-          python -c "import eureka, jax, jaxns; print(eureka.__file__, jax.devices())"
+          python -c "import eureka, jax, jaxns.core; print(eureka.__file__, jax.devices())"
           python -m pytest tests/test_jax_models.py::test_stage5_fit_channel_dispatch_and_plot
 
   env_sync:
