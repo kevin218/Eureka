@@ -993,17 +993,9 @@ def plot_starry_star(lc, model, meta, fitter):
     """
     from .jax_models.AstroModel import compute_astroparams
     from .jax_models.JaxoplanetStarryModels import build_stellar_surface
+    from .utils import find_model_component
 
-    def find_starry(component):
-        if component.name == 'starry':
-            return component
-        for child in component.components:
-            found = find_starry(child)
-            if found is not None:
-                return found
-        return None
-
-    starry_model = find_starry(model)
+    starry_model = find_model_component(model, 'starry')
     if starry_model is None:
         return
     params = starry_model._prepare_param_dict()

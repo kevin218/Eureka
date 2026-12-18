@@ -414,7 +414,7 @@ def jaxoptfitter(lc, model, meta, log, calling_function='jaxopt',
     model.chi2red = chi2red
     model.fit_params = fit_params
 
-    return model
+    return deepcopy(model)
 
 
 def nutsfitter(lc, model, meta, log, **kwargs):
@@ -774,4 +774,4 @@ def nutsfitter(lc, model, meta, log, **kwargs):
     model.chi2red = chi2red
     model.fit_params = fit_params
 
-    return model
+    return deepcopy(model)

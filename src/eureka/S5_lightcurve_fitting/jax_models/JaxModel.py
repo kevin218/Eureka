@@ -11,6 +11,7 @@ from numpyro.distributions import (ImproperUniform, LogNormal, LogUniform,
 from ...lib.readEPF import Parameters
 from ...lib.split_channels import split
 from ..models.Model import CompositeModel, Model
+from ..utils import find_model_component
 
 
 def get_param_names(model):
@@ -574,7 +575,8 @@ def make_numpyro_composite_model(composite_model, time=None, flux=None,
             lc_unc, time, model.nints, model.fitted_channels,
             model.nchannel_fitted, model.multwhite, param_dict)
         fit_lc = evaluate_composite_model(
-            model, param_dict, time=safe_time, finite_covariates=True)
+            model, param_dict, time=safe_time, finite_covariates=True,
+            valid_time=jnp.isfinite(time))
         if model.GP:
             gps = [c for c in model.components if c.modeltype == 'GP']
             if len(gps) != 1:
@@ -1010,25 +1012,29 @@ class CompositeJaxModel(JaxModel, CompositeModel):
         )
         return flux, new_time, nints_interp
 
-    def compute_fp(self, theta=0):
+    def compute_fp(self, theta=0, channel=None, pid=0):
         """Compute the planetary flux at an arbitrary orbital position.
 
-        This will only be run on the first starry model contained in the
-        components list.
+        This will only be run on the first starry model in the component tree.
 
         Parameters
         ----------
         theta : int, ndarray; optional
-            The orbital angle(s) in degrees with respect to mid-eclipse.
+            The orbital phase angle(s) in degrees with respect to mid-eclipse.
             Defaults to 0.
+        channel : int, optional
+            If specified, evaluate only this channel.
+        pid : int, optional
+            Index of the planet to evaluate. Defaults to the first planet.
 
         Returns
         -------
         ndarray
-            The disk-integrated planetary flux for each value of theta.
+            The disk-integrated planetary flux for each value of theta,
+            with a leading channel axis when evaluating multiple channels.
         """
-        for component in self.components:
-            if component.name == 'starry':
-                return component.compute_fp(theta=theta)
+        component = find_model_component(self, 'starry')
+        if component is not None:
+            return component.compute_fp(theta=theta, channel=channel, pid=pid)
 
         raise ValueError("No 'starry' model found in components.")

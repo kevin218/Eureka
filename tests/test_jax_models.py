@@ -1,5 +1,6 @@
 """Stage 5 regression coverage for pure JAX kernels and their OO adapters."""
 
+import runpy
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -59,6 +60,31 @@ def orbit(**extra):
     )
     result.update(extra)
     return parameters(**result)
+
+
+@pytest.mark.parametrize(
+    "flags,expected",
+    [
+        ("", "--xla_force_host_platform_device_count=4"),
+        ("--xla_cpu_multi_thread_eigen=false",
+         "--xla_cpu_multi_thread_eigen=false "
+         "--xla_force_host_platform_device_count=4"),
+        ("--xla_force_host_platform_device_count=2 "
+         "--xla_cpu_multi_thread_eigen=false",
+         "--xla_force_host_platform_device_count=2 "
+         "--xla_cpu_multi_thread_eigen=false"),
+        ("/path/to/xla-flags.txt", "/path/to/xla-flags.txt"),
+    ],
+)
+def test_jax_configuration_preserves_flags(monkeypatch, flags, expected):
+    import os
+
+    from eureka.S5_lightcurve_fitting import _jax_config
+
+    monkeypatch.setenv("XLA_FLAGS", flags)
+    monkeypatch.setattr("multiprocessing.cpu_count", lambda: 4)
+    runpy.run_path(_jax_config.__file__)
+    assert os.environ["XLA_FLAGS"] == expected
 
 
 SYSTEMATICS = [
@@ -436,6 +462,41 @@ def test_fleck_unit_contrast_matches_unspotted_transit(nspots, ecc, w):
     np.testing.assert_allclose(actual, expected, atol=1e-7, rtol=0)
 
 
+@pytest.mark.parametrize("multwhite", [False, True])
+@pytest.mark.parametrize("spotted", [False, True])
+def test_fleck_masked_reference_matches_likelihood(multwhite, spotted):
+    spots = (dict(spotrad=0.05, spotlat=20., spotlon=10., spotcon=0.8)
+             if spotted else {})
+    pars = orbit(**spots)
+    pars.rp = 0.1, "free", 0.05, 0.15, "U"
+    time = np.linspace(-0.08, 0.06, 15)
+    time[0] = np.nan
+    nints = [len(time)]
+    channels = [0]
+    if multwhite:
+        time = np.r_[time, time[:10]]
+        nints.append(10)
+        channels.append(1)
+    cfg = config(pars, time=time, nints=nints, multwhite=multwhite,
+                 nchannel_fitted=len(channels), fitted_channels=channels,
+                 freenames=["rp"])
+    transit = jm.FleckTransitModel(**cfg)
+    astro = jm.AstroModel([transit], **cfg)
+    model = jm.CompositeJaxModel([astro], **cfg)
+    flux = np.ones_like(time)
+    unc = np.full_like(time, 0.001)
+    function = make_numpyro_composite_model(model, time, flux, unc)
+    good = np.isfinite(time)
+
+    def predicted(rp):
+        _, trace = log_density(function, (time, flux, unc), {}, {"rp": rp})
+        return trace["obs"]["fn"].base_dist.loc
+
+    saved = np.asarray(model.eval())
+    inferred = np.asarray(jax.jit(predicted)(0.1))
+    np.testing.assert_allclose(inferred[good], saved[good], atol=1e-10)
+
+
 @pytest.mark.parametrize('from_stage4', [False, True])
 def test_fleck_loads_and_recenters_observation_coefficients(
         tmp_path, from_stage4):
@@ -722,6 +783,38 @@ def test_starry_zero_flux_is_differentiable_and_maps_affect_lightcurve():
     np.testing.assert_allclose(evaluate(0.002), sum(pieces))
 
 
+def test_starry_compute_fp_on_nested_model():
+    pars = orbit(fp=0.002, Y10=0.1, Y11=0.2, ecc=0.2, w=40.,
+                 t_secondary=0.61)
+    angles = np.array([-90., 0., 90., 180.])
+    time = pars.t_secondary.value + angles / 360. * pars.per.value
+    cfg = config(pars, time=time, ydeg=1, nints=[len(time)])
+    starry = jm.JaxoplanetStarryModel(**cfg)
+    astro = jm.AstroModel([starry], **cfg)
+    model = jm.CompositeJaxModel([astro], **cfg)
+    flux = model.compute_fp(theta=angles)
+    np.testing.assert_allclose(flux[1], pars.fp.value, atol=1e-12)
+    np.testing.assert_allclose(model.compute_fp(), pars.fp.value, atol=1e-12)
+    # The exposed planet away from eclipse agrees with the fitted light curve.
+    visible = np.array([0, 2, 3])
+    planet = starry.eval(piecewise=True)[0][1]
+    np.testing.assert_allclose(flux[visible], planet[visible], atol=1e-12)
+    assert np.ptp(flux) > 0.
+
+
+def test_starry_compute_fp_channel_and_planet_selection():
+    pars = orbit(fp=0.002, fp_ch1=0.004, fp_pl1=0.003, fp_pl1_ch1=0.005)
+    cfg = config(pars, nchannel_fitted=2, fitted_channels=[0, 1],
+                 num_planets=2)
+    starry = jm.JaxoplanetStarryModel(**cfg)
+    model = jm.CompositeJaxModel([starry], **cfg)
+    np.testing.assert_allclose(model.compute_fp(), [0.002, 0.004])
+    np.testing.assert_allclose(model.compute_fp(pid=1), [0.003, 0.005])
+    np.testing.assert_allclose(model.compute_fp(channel=1, pid=1), 0.005)
+    with pytest.raises(ValueError, match="Planet index"):
+        model.compute_fp(pid=2)
+
+
 @pytest.mark.parametrize("ecc,w", [(0.0, 90.0), (0.2, 40.0)])
 def test_starry_t_secondary_delays_planet_emission(ecc, w):
     """Check that ``t_secondary`` moves the eclipse but not the transit.
@@ -915,6 +1008,12 @@ def test_fitters_save_and_reuse_model(tmp_path, fitter, gp):
     # This failed in the old implementation after optimizer/sampler tracing.
     assert np.all(np.isfinite(result.eval(incl_GP=True)))
     assert result.physeval(interp=True)[0].shape == flux.shape
+    # A later fitter updates the original model and its components.
+    fitted_flux = np.asarray(result.eval())
+    fitted_c0 = result.parameters.c0.value
+    model.update([1.05, *result.fit_params[1:]])
+    assert result.parameters.c0.value == fitted_c0
+    np.testing.assert_allclose(result.eval(), fitted_flux)
 
 
 def test_jaxopt_does_not_save_after_reaching_iteration_limit(tmp_path):

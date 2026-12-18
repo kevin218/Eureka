@@ -26,6 +26,17 @@ PROFILES = ['uniform', 'linear', 'quadratic',
 FILTERS = svo.filters()
 
 
+def find_model_component(model, name):
+    """Return the first matching component in a nested model tree."""
+    if model.name == name:
+        return model
+    for child in model.components:
+        found = find_model_component(child, name)
+        if found is not None:
+            return found
+    return None
+
+
 def load_spot_contrasts(model, path, log=None, *, contrast_names=('spotcon',)):
     """Set a transit model's spot contrasts from a wavelength table.
 

@@ -143,6 +143,7 @@ def evaluate_fleck_transit_model_jax(
     spot_bases: List[str],
     *,
     pid: Optional[int] = None,
+    valid_time: Optional[ArrayLike] = None,
 ) -> ArrayLike:
     """Evaluate the fleck-based starspot + transit model in a JAX-pure way.
 
@@ -168,6 +169,9 @@ def evaluate_fleck_transit_model_jax(
         Base names for starspot radii (e.g. ``['spotrad', 'spotrad1', ...]``).
     pid : int, optional
         Index of the planet to evaluate. Defaults to all planets.
+    valid_time : array-like, optional
+        Validity of the original timestamps if invalid entries have been
+        replaced with finite values for inference.
 
     Returns
     -------
@@ -175,15 +179,21 @@ def evaluate_fleck_transit_model_jax(
         The model light curve concatenated across all selected channels.
     """
     time_global = jnp.array(time_global)
+    if valid_time is None:
+        valid_time = jnp.isfinite(time_global)
+    else:
+        valid_time = jnp.asarray(valid_time, dtype=bool)
     light_curves: List[ArrayLike] = []
     planet_ids = range(num_planets) if pid is None else (pid,)
 
     for chan in fitted_channels:
         # Per-channel time array
         if multwhite:
-            time_chan = split([time_global], nints, chan)[0]
+            time_chan, valid_chan = split([time_global, valid_time],
+                                          nints, chan)
         else:
             time_chan = time_global
+            valid_chan = valid_time
 
         time_chan = jnp.array(time_chan)
         lc_chan = jnp.ones(time_chan.shape[0])
@@ -243,10 +253,12 @@ def evaluate_fleck_transit_model_jax(
                     lc_raw = lc_raw[..., 0]
                 lc_raw = lc_raw.reshape(-1)
 
-            # Normalize to the first finite model flux for the fitted c0.
-            first_finite = jnp.argmax(jnp.isfinite(lc_raw))
+            # Ignore substituted timestamps when selecting the reference
+            # exposure so the likelihood and saved predictions agree.
+            valid_flux = valid_chan & jnp.isfinite(lc_raw)
+            first_finite = jnp.argmax(valid_flux)
             scale = lc_raw[first_finite]
-            lc_raw /= jnp.where(jnp.isfinite(scale) & (scale != 0.), scale, 1.)
+            lc_raw /= jnp.where(jnp.any(valid_flux) & (scale != 0.), scale, 1.)
 
             # Invert if rp < 0
             lc_planet = jnp.where(inverse, 2. - lc_raw, lc_raw)
@@ -355,4 +367,5 @@ class FleckTransitModel(JaxModel):
             param_dict=param_dict,
             spot_bases=self.spot_bases,
             pid=pid,
+            valid_time=kwargs.get('valid_time'),
         )

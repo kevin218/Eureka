@@ -475,6 +475,38 @@ class JaxoplanetStarryModel(JaxModel):
         self.default_spotnpts = getattr(self, 'spotnpts', 300)
         self.default_spotfac = getattr(self, 'spotfac', 300)
 
+    def compute_fp(self, theta=0, channel=None, pid=0):
+        """Evaluate the unobscured disk-integrated planetary flux.
+
+        Parameters
+        ----------
+        theta : scalar or array-like, optional
+            Orbital phase in degrees relative to mid-eclipse (zero).
+        channel : int, optional
+            Evaluate only this channel. Defaults to all fitted channels.
+        pid : int, optional
+            Index of the planet to evaluate. Defaults to the first planet.
+
+        Returns
+        -------
+        jnp.ndarray
+            Planetary flux in stellar-flux units, with the shape of theta
+            and a leading channel axis when evaluating multiple channels.
+        """
+        if not 0 <= pid < self.num_planets:
+            raise ValueError(f'Planet index {pid} is out of range.')
+        angles = jnp.deg2rad(jnp.asarray(theta, dtype=float))
+        params = self._prepare_param_dict()
+        fluxes = []
+        for chan in self._channels(channel)[1]:
+            astro = compute_astroparams(params, channel=chan, pid=pid)
+            surface = build_planet_body(astro).surface
+            flux = jax.vmap(
+                lambda angle: surface_light_curve(surface, theta=angle)
+            )(angles.ravel()).reshape(angles.shape)
+            fluxes.append(flux)
+        return fluxes[0] if len(fluxes) == 1 else jnp.stack(fluxes)
+
     def eval(
         self,
         param_dict: Optional[Dict[str, Any]] = None,
