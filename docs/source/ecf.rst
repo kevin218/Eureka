@@ -216,7 +216,7 @@ See Stage 3 inputs
 
 isplots_S1
 ''''''''''
-Sets how many plots should be saved when running Stage 1. A full description of these outputs is available here: :ref:`Stage 3 Output <s3-out>`
+Sets how many plots should be saved when running Stage 1. Values of 1 and 2 make no plots, 3 makes a limited set, and all values of 4 and above make the same (maximum) set. A full description of these outputs is available here: :ref:`Stage 1 Output <s1-out>`
 
 nplots
 ''''''
