@@ -127,7 +127,7 @@ def plot_fit(lc, model, meta, fitter, isTitle=True):
         ax[1].errorbar(binned_time, binned_normflux, yerr=binned_unc, fmt='.',
                        color='w', ecolor=color, mec=color)
         ax[1].plot(new_timet, model_phys, color='0.3', zorder=10)
-        ax[1].set_ylabel('Calibrated Flux', size=14)
+        ax[1].set_ylabel('Cleaned Flux', size=14)
         ax[1].set_xticks([])
 
         ax[2].errorbar(binned_time, binned_res*1e6, yerr=binned_unc*1e6,

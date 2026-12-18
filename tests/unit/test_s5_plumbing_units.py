@@ -539,14 +539,14 @@ def test_save_fit_writes_fitparams_and_stage5_table(monkeypatch, tmp_path):
     captured = {}
 
     def fake_savetable(filename, meta_arg, time, wavelength, bin_width,
-                       lcdata, lcdata_cal, lcerr, individual_models,
+                       lcdata, lcdata_cleaned, lcerr, individual_models,
                        model_lc, residuals):
         captured['filename'] = filename
         captured['time'] = np.array(time)
         captured['wavelength'] = np.array(wavelength)
         captured['bin_width'] = np.array(bin_width)
         captured['lcdata'] = np.array(lcdata)
-        captured['lcdata_cal'] = np.array(lcdata_cal)
+        captured['lcdata_cleaned'] = np.array(lcdata_cleaned)
         captured['lcerr'] = np.array(lcerr)
         captured['individual_models'] = individual_models
         captured['model_lc'] = np.array(model_lc)
