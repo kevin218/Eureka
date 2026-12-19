@@ -11,7 +11,8 @@ from ..lib import manageevent as me
 from . import combine_segments
 from .ramp_fitting import Eureka_RampFitStep
 from .rscd import Eureka_RscdStep
-from .s1_meta import S1MetaClass
+from .s1_meta import (SAVE_STEPS_COMMON, SAVE_STEPS_MIRI, SAVE_STEPS_NIR,
+                      S1MetaClass)
 from .superbias import Eureka_SuperBiasStep
 
 
@@ -261,10 +262,18 @@ class EurekaS1Pipeline(Detector1Pipeline):
         self.clean_flicker_noise.skip = meta.skip_clean_flicker_noise
         self.gain_scale.skip = meta.skip_gain_scale
 
+        # Optionally save the intermediate output of each step
+        for name in SAVE_STEPS_COMMON:
+            getattr(self, name).save_results = getattr(meta, 'save_' + name)
+        self.save_calibrated_ramp = meta.save_calibrated_ramp
+
         # Instrument Specific Steps
         if meta.inst in ['nircam', 'niriss', 'nirspec']:
             self.persistence.skip = meta.skip_persistence
             self.superbias.skip = meta.skip_superbias
+            for name in SAVE_STEPS_NIR:
+                getattr(self, name).save_results = getattr(
+                    meta, 'save_' + name)
             if meta.custom_bias:
                 self.superbias.override_superbias = meta.superbias_file
         elif meta.inst in ['miri']:
@@ -341,3 +350,5 @@ class EurekaS1Pipeline(Detector1Pipeline):
         self.reset.skip = meta.skip_reset
         self.emicorr.skip = meta.skip_emicorr
         self.emicorr.algorithm = meta.emicorr_algorithm
+        for name in SAVE_STEPS_MIRI:
+            getattr(self, name).save_results = getattr(meta, 'save_' + name)

@@ -57,6 +57,10 @@ def test_miri_pipeline_disables_firstframe_and_defers_group_flags():
         skip_rscd=False,
         skip_reset=False,
         skip_emicorr=True,
+        save_emicorr=False,
+        save_reset=False,
+        save_lastframe=False,
+        save_rscd=False,
         emicorr_algorithm='joint',
         rscd_group_skip1=1,
         rscd_group_skip=2,
@@ -80,6 +84,10 @@ def test_miri_pipeline_runs_rscd_normally_without_390hz_removal():
         skip_rscd=False,
         skip_reset=False,
         skip_emicorr=True,
+        save_emicorr=False,
+        save_reset=False,
+        save_lastframe=False,
+        save_rscd=False,
         emicorr_algorithm='joint',
         rscd_group_skip1=None,
         rscd_group_skip=None,
@@ -97,8 +105,7 @@ def test_pipeline_configuration_preserves_custom_steps(monkeypatch, tmp_path):
     pipeline = EurekaS1Pipeline(
         config_file=str(tmp_path / 'pipeline.cfg'),
         steps={
-            'rscd': {'override_rscd': str(tmp_path / 'rscd.fits'),
-                     'save_results': True},
+            'rscd': {'override_rscd': str(tmp_path / 'rscd.fits')},
             'ramp_fit': {'override_gain': str(tmp_path / 'gain.fits'),
                          'save_opt': True},
         })
@@ -121,7 +128,6 @@ def test_pipeline_configuration_preserves_custom_steps(monkeypatch, tmp_path):
         assert step.config_file == pipeline.config_file
         assert step.search_attr('output_dir') == meta.outputdir
     assert rscd_step.override_rscd == str(tmp_path / 'rscd.fits')
-    assert rscd_step.save_results is True
     assert ramp_step.override_gain == str(tmp_path / 'gain.fits')
     assert ramp_step.save_opt is True
 
