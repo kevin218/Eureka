@@ -1,17 +1,19 @@
 
+import json
 import os
 import re
 import time as time_pkg
-from contextlib import nullcontext
 from copy import copy, deepcopy
 from glob import glob
 from types import SimpleNamespace
 
+import jax
 import numpy as np
 import pandas as pd
 from astraeus import xarrayIO as xrio
 from astropy import constants, units
 from matplotlib.pyplot import rcParams
+from scipy.special import ndtr
 from tqdm import tqdm
 
 try:
@@ -22,11 +24,22 @@ except ModuleNotFoundError:
 
 from ..lib import astropytable, logedit, util
 from ..lib import manageevent as me
+from ..lib.readEPF import Parameters
+from ..S5_lightcurve_fitting.jax_models.AstroModel import (
+    eclipse_midpoint_jax, orbital_phase_jax)
+from ..S5_lightcurve_fitting.jax_models.JaxoplanetStarryModels import (
+    build_planet_surface, planet_surface_flux)
+from ..S5_lightcurve_fitting.jax_models.QuasiLambertianPhaseCurve import (
+    quasi_lambertian_flux)
+from ..S5_lightcurve_fitting.jax_models.SinusoidPhaseCurve import (
+    sinusoidal_flux)
+from ..S5_lightcurve_fitting.models.PoetModels import poet_phase_flux
 from ..version import version
 from . import plots_s6 as plots
 from .s6_meta import S6MetaClass
 
 POSTERIOR_SAMPLERS = ('dynamicdynesty', 'dynesty', 'jaxns', 'emcee', 'nuts')
+THREE_SIGMA_QUANTILE = ndtr(3.)
 
 
 def plot_spectra(eventlabel, ecf_path=None, s5_meta=None, input_meta=None):
@@ -753,203 +766,140 @@ def convert_s5_LC(meta, log):
 
 
 def load_s5_saves(meta, log, fit_methods, n_samples=1):
-    """Load saved draws or point estimates for one fitted parameter.
-
-    Parameters
-    ----------
-    meta : eureka.lib.readECF.MetaClass
-        Stage 6 metadata with the saved outputs' directory, parameter name,
-        and channel layout. This function sets ``meta.fitter``.
-    log : eureka.lib.logedit.Logedit
-        Open log used when reading point-fit summaries.
-    fit_methods : sequence of str
-        Stage 5 fitters that were run.
-    n_samples : int, optional
-        Initial length of the zero-filled array for a missing sampled
-        parameter. If the first file contains the parameter, its draw count
-        is used for missing values in subsequent files.
-
-    Returns
-    -------
-    samples : list of numpy.ndarray or numpy.ndarray
-        For a sampling fitter, a list of arrays in file order with one
-        entry per unshared channel or one entry for a shared fit. For a
-        point fitter, an array of estimates, with a zero-filled column when
-        the parameter is absent from every channel.
-
-    Raises
-    ------
-    ValueError
-        None of the supplied fitters has a supported save format.
-    """
-    fitter = _select_s5_fitter(meta, fit_methods)
-    meta.fitter = fitter
-
-    if fitter in POSTERIOR_SAMPLERS:
-        if meta.sharedp:
-            niter = 1
+    """Load a parameter's per-channel draws, using NaNs for absent results."""
+    meta.fitter = _select_s5_fitter(meta, fit_methods)
+    draws = [None] * meta.nspecchan
+    name = util.canonical_harmonic_name(meta.y_param)
+    for channel, parameters in _iter_fit_parameters(meta):
+        if re.search(r'_(?:ch|wl)\d+$', name):
+            key = name
         else:
-            niter = meta.nspecchan
-        samples = []
-        for ch in range(niter):
-            # Get the channel key
-            if meta.sharedp:
-                channel_key = 'shared'
-            else:
-                nzfill = int(np.floor(np.log10(meta.nspecchan))+1)
-                channel_key = 'ch'+str(ch).zfill(nzfill)
+            groups = getattr(meta, 'wl_groups', None)
+            wl = groups[channel] if groups is not None else 0
+            key = util.resolve_param_key(
+                name, SimpleNamespace(dict=parameters), channel=channel, wl=wl)
+        draws[channel] = _broadcast_parameter(parameters,
+                                              parameters.get(key, np.nan))
+    if meta.fitter not in POSTERIOR_SAMPLERS:
+        return np.asarray([np.full(1, np.nan) if value is None else value
+                           for value in draws])
+    return [np.full(n_samples, np.nan) if value is None else value
+            for value in draws]
 
-            fname = f'S5_{fitter}_samples_{channel_key}'
 
-            # Load HDF5 files
-            full_fname = meta.inputdir+fname+'.h5'
-            dataset = xrio.readXR(full_fname, verbose=False)
-            # readXR returns None when a channel's file cannot be read.
-            with (nullcontext() if dataset is None else dataset) as ds:
-                key = (_saved_parameter_key(meta.y_param, ds.variables)
-                       if ds is not None else None)
-                if key is not None:
-                    sample = ds[key].values
-                    if ch == 0:
-                        n_samples = len(sample)
-                else:
-                    sample = np.zeros(n_samples)
-            samples.append(sample)
-    else:
-        # Use one point estimate per channel in place of posterior draws.
-        meta.spectrum_median = None
-        meta.spectrum_err = None
-        if meta.sharedp:
-            meta = parse_s5_saves(meta, log, fit_methods, 'shared')
+def _read_fixed_parameters(meta, key, epf):
+    """Load the fit's constants, with the archived EPF as a legacy fallback."""
+    path = os.path.join(meta.inputdir, f'S5_{meta.fitter}_fixed_{key}.json')
+    try:
+        with open(path) as fd:
+            return json.load(fd)
+    except FileNotFoundError:
+        return epf
+
+
+def _iter_fit_parameters(meta):
+    """Yield saved parameter mappings in spectral channel order."""
+    epf = {}
+    filename = getattr(meta, 'fit_par', None)
+    if filename:
+        try:
+            parameters = Parameters(meta.inputdir, os.path.basename(filename))
+        except FileNotFoundError:
+            pass
         else:
-            meta = parse_unshared_saves(meta, log, fit_methods)
-        medians = meta.spectrum_median
-        if medians is None or all(x is None for x in medians):
-            samples = np.zeros((meta.nspecchan, 1))
-        else:
-            samples = np.asarray(medians)[:, np.newaxis]
+            epf = {name: entry[0] for name, entry in parameters.dict.items()
+                   if entry[1] in ('fixed', 'independent')}
 
-    return samples
-
-
-def _iter_harmonica_parameters(meta):
-    """Iterate over the Stage 5 parameters available for Harmonica spectra.
-
-    Parameters
-    ----------
-    meta : eureka.lib.readECF.MetaClass
-        Stage 6 metadata with the input directory, selected fitter, number
-        of spectral channels, and shared-fit flag.
-
-    Yields
-    ------
-    channel : int
-        Zero-based spectral channel index. Missing files are skipped.
-    parameters : mapping or pandas.Series
-        Mapping from saved parameter names to posterior draws or point
-        estimates. Consume sampled values before advancing the iterator
-        because the dataset closes when processing of that file finishes.
-    """
     if meta.sharedp:
         files = [('shared', range(meta.nspecchan))]
     else:
-        # Match the channel number padding used in Stage 5 filenames.
         digits = len(str(meta.nspecchan))
         files = [(f'ch{channel:0{digits}d}', [channel])
                  for channel in range(meta.nspecchan)]
 
     for key, channels in files:
+        fixed = _read_fixed_parameters(meta, key, epf)
+        stem = os.path.join(meta.inputdir, f'S5_{meta.fitter}')
         if meta.fitter in POSTERIOR_SAMPLERS:
-            path = os.path.join(meta.inputdir,
-                                f'S5_{meta.fitter}_samples_{key}.h5')
-            dataset = xrio.readXR(path, verbose=False)
+            dataset = xrio.readXR(f'{stem}_samples_{key}.h5', verbose=False)
             if dataset is not None:
-                # Keep the file open while its channels read the lazy draws.
                 with dataset as ds:
+                    # Build the mapping while the dataset is open. The channel
+                    # calculation consumes any lazy draws before advancing.
+                    variables = getattr(ds, 'data_vars', ds.variables)
+                    saved = {name: ds[name] for name in variables}
+                    parameters = util.canonicalize_harmonic_parameters(fixed)
+                    parameters.update(util.canonicalize_harmonic_parameters(
+                        saved))
                     for channel in channels:
-                        yield channel, ds.data_vars
+                        yield channel, parameters
         else:
-            path = os.path.join(meta.inputdir,
-                                f'S5_{meta.fitter}_fitparams_{key}.csv')
             try:
-                table = pd.read_csv(path, escapechar='#',
-                                    skipinitialspace=True,
+                table = pd.read_csv(f'{stem}_fitparams_{key}.csv',
+                                    escapechar='#', skipinitialspace=True,
                                     index_col='Parameter')
             except FileNotFoundError:
                 continue
-            values = table['50th' if '50th' in table else 'Mean']
+            saved = table['50th' if '50th' in table else 'Mean'].to_dict()
+            parameters = (util.canonicalize_harmonic_parameters(fixed) |
+                          util.canonicalize_harmonic_parameters(saved))
             for channel in channels:
-                yield channel, values
+                yield channel, parameters
+
+
+def _broadcast_parameter(parameters, value):
+    """Expand a fixed value onto the joint draws of its fit."""
+    values = np.asarray(value, dtype=float)
+    if values.ndim:
+        return values
+    size = next((np.shape(draw)[0] for draw in parameters.values()
+                 if np.ndim(draw)), 1)
+    return np.full(size, values)
+
+
+def _channel_suffixes(meta, channel):
+    groups = getattr(meta, 'wl_groups', None)
+    wl = groups[channel] if groups is not None else 0
+    return util.orbital_parameter_suffixes(getattr(meta, 'planetNumber', 0),
+                                           getattr(meta, 'channelNumber', 0)
+                                           or channel, wl)
+
+
+def _parameter_values(parameters, name, suffixes, default=None):
+    value = next((parameters[name + suffix] for suffix in suffixes
+                  if name + suffix in parameters), default)
+    if value is None:
+        return None
+    return _broadcast_parameter(parameters, value)
+
+
+def _resolved_draws(parameters, names, suffixes):
+    group = util.resolve_parameter_group(parameters, names, suffixes)
+    values = (value for value in group.values() if value is not None)
+    value = next(values, None)
+    return None if value is None else _broadcast_parameter(parameters, value)
 
 
 def _harmonica_draws(meta, channel, parameters):
-    """Build the aligned radius and Fourier draws for one spectral channel.
-
-    Parameters
-    ----------
-    meta : eureka.lib.readECF.MetaClass
-        Stage 6 metadata describing the shared-fit setting, selected planet
-        and channel, and any wavelength groups used for parameter lookup.
-    channel : int
-        Zero-based spectral channel index for this spectrum bin.
-    parameters : mapping or pandas.Series
-        Saved parameter names mapped to one-dimensional posterior arrays or
-        scalar estimates from a point fit.
-
-    Returns
-    -------
-    draws : numpy.ndarray
-        Array with columns ``rp``, ``a1``, ``b1``, ``a2``, ``b2``, ``a3``,
-        and ``b3``. Missing Fourier coefficients are zero and rows with any
-        nonfinite value are discarded together. The result has zero rows
-        when the radius is absent or there are no finite draws.
-
-    Raises
-    ------
-    ValueError
-        A saved Fourier coefficient and the radius have different draw
-        shapes in this channel.
-    """
-    names = ('rp', 'a1', 'b1', 'a2', 'b2', 'a3', 'b3')
-    if meta.sharedp:
-        # Expose saved names through the Stage 5 resolver's dict interface
-        # to preserve the fit's suffix precedence.
-        groups = getattr(meta, 'wl_groups', None)
-        wl = 0 if groups is None else groups[channel]
-        saved = SimpleNamespace(dict=parameters)
-        keys = [util.resolve_param_key(name, saved, pid=meta.planetNumber,
-                                       channel=meta.channelNumber or channel,
-                                       wl=wl) for name in names]
-    else:
-        suffix = f'_pl{meta.planetNumber}' if meta.planetNumber else ''
-        if meta.channelNumber:
-            suffix += f'_ch{meta.channelNumber}'
-        keys = [name + suffix for name in names]
-
-    if keys[0] not in parameters:
-        return np.empty((0, len(names)))
-    rp = np.atleast_1d(np.asarray(parameters[keys[0]], dtype=float))
-    draws = [rp]
-    for key in keys[1:]:
-        if key in parameters:
-            coeff = np.atleast_1d(np.asarray(parameters[key], dtype=float))
-            if coeff.shape != rp.shape:
-                raise ValueError(f'Harmonica channel {channel} has unaligned '
-                                 f'posterior draws for {keys[0]} and {key}.')
-        else:
-            # Each channel can have a different number of radius draws.
-            coeff = np.zeros_like(rp)
-        draws.append(coeff)
-    aligned = np.column_stack(draws)
-    # Drop whole draws to preserve the pairing of radius and coefficients.
-    return aligned[np.isfinite(aligned).all(axis=1)]
+    """Load aligned radius and Fourier draws with the Stage 5 precedence."""
+    suffixes = _channel_suffixes(meta, channel)
+    rp = _resolved_draws(parameters, ('rp', 'rprs'), suffixes)
+    names = ('a1', 'b1', 'a2', 'b2', 'a3', 'b3')
+    if rp is None:
+        return np.empty((0, len(names) + 1))
+    columns = [rp] + [_parameter_values(parameters, name, suffixes, 0.)
+                      for name in names]
+    if any(column.shape != rp.shape for column in columns):
+        raise ValueError(f'Harmonica channel {channel} has unaligned draws.')
+    draws = np.column_stack(columns)
+    return draws[np.isfinite(draws).all(axis=1)]
 
 
 def compute_strings(meta, log, fit_methods, limb):
     """Compute a morning- or evening-limb transit depth spectrum.
 
     Evaluate the saved Harmonica draws on the selected angular interval,
-    square the radii, and average the depth percentiles over angle. Each
+    square the radii, and take percentiles of the mean depth of each draw. Each
     wavelength channel is evaluated with its own draws.
 
     Parameters
@@ -999,20 +949,18 @@ def compute_strings(meta, log, fit_methods, limb):
         theta = np.linspace(np.pi-rad, np.pi+rad, 100)
 
     ht = HarmonicaTransit()
-    for channel, parameters in tqdm(_iter_harmonica_parameters(meta),
+    for channel, parameters in tqdm(_iter_fit_parameters(meta),
                                     total=meta.nspecchan):
         draws = _harmonica_draws(meta, channel, parameters)
-        if not np.any(draws[:, 0]):
+        if not len(draws):
             continue
         ht.set_planet_transmission_string(draws[::meta.strings_stepsize])
         samples = ht.get_planet_transmission_string(theta)
-        sm_16, sm_50, sm_84 = np.percentile(samples**2, [16., 50., 84.],
-                                            axis=0)
-        sm_mean = np.mean(sm_50)
-        medians[channel] = sm_mean
+        depth = np.mean(samples**2, axis=1)
+        lower, median, upper = np.percentile(depth, [16., 50., 84.])
+        medians[channel] = median
         if meta.fitter in POSTERIOR_SAMPLERS:
-            errors[:, channel] = [np.mean(sm_84)-sm_mean,
-                                  sm_mean-np.mean(sm_16)]
+            errors[:, channel] = [median - lower, upper - median]
 
     if np.all(np.isnan(medians)):
         meta.spectrum_median = None
@@ -1025,730 +973,243 @@ def compute_strings(meta, log, fit_methods, limb):
     return meta
 
 
-def compute_offset(meta, log, fit_methods):
-    # Save meta.y_param
-    y_param = meta.y_param
+def _summarize_observable(meta, log, draws, *, limits=False, circular_order=0):
+    """Reduce draws to per-channel medians and lower and upper errors."""
+    median = np.full(meta.nspecchan, np.nan)
+    errors = np.full((2, meta.nspecchan), np.nan)
+    meta.upper_limits_3sig = np.full(meta.nspecchan, np.nan)
+    meta.upper_limits_bool = np.zeros(meta.nspecchan, dtype=bool)
+    for channel, values in draws:
+        values = np.asarray(values)
+        values = values[np.isfinite(values)]
+        if not len(values):
+            continue
+        if circular_order:
+            period = 360. / circular_order
+            center = np.angle(np.mean(np.exp(2j * np.pi * values / period)))
+            center *= period / (2. * np.pi)
+            half_period = period / 2.
+            values = center + (values - center + half_period) % period
+            values -= half_period
+        lower, middle, upper = np.percentile(values, [16., 50., 84.])
+        median[channel] = (middle + period/2.) % period - period/2. \
+            if circular_order else middle
+        if meta.fitter in POSTERIOR_SAMPLERS:
+            errors[:, channel] = [middle - lower, upper - middle]
+            if limits:
+                meta.upper_limits_bool[channel] = middle - 3*(middle-lower) < 0
+                meta.upper_limits_3sig[channel] = np.quantile(
+                    values, THREE_SIGMA_QUANTILE)
 
-    # Figure out the desired order
-    orderSuffix = meta.y_param[-1]
-    if not orderSuffix.isnumeric():
-        # First order doesn't have a numeric suffix
-        orderSuffix = '1'
-
-    suffix = ''
-    if meta.planetNumber > 0:
-        suffix += f'_pl{meta.planetNumber}'
-    if meta.channelNumber > 0:
-        suffix += f'_ch{meta.channelNumber}'
-
-    # Load sine amplitude
-    meta.y_param = 'AmpSin'+orderSuffix+suffix
-    ampsin = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in ampsin):
-        meta.y_param = f'Y{orderSuffix}1{suffix}'
-        ampsin = [-1*i for i in load_s5_saves(meta, log, fit_methods)]
-        if all(np.all(v == 0) for v in ampsin):
-            # The parameter could not be found - skip it
-            log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                         'fitted parameters')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
-
-    # Load cosine amplitude
-    meta.y_param = 'AmpCos'+orderSuffix+suffix
-    ampcos = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in ampcos):
-        meta.y_param = f'Y{orderSuffix}0{suffix}'
-        ampcos = load_s5_saves(meta, log, fit_methods)
-        if all(np.all(v == 0) for v in ampcos):
-            # The parameter could not be found - skip it
-            log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                         'fitted parameters')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
-
-    # Reset meta.y_param
-    meta.y_param = y_param
-
-    meta.spectrum_median = []
-    meta.spectrum_err = []
-
-    for i in range(meta.nspecchan):
-        offsets = -np.arctan2(ampsin[i], ampcos[i])*180/np.pi
-        if orderSuffix == '2':
-            offsets /= 2
-        offset = np.percentile(np.array(offsets), [16, 50, 84])[[1, 2, 0]]
-        offset[1] -= offset[0]
-        offset[2] = offset[0]-offset[2]
-        meta.spectrum_median.append(offset[0])
-        meta.spectrum_err.append(offset[1:])
-
-    # Convert the lists to an array
-    meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_SAMPLERS:
-        meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
-    else:
-        meta.spectrum_err = np.array(meta.spectrum_err).T
-
+    meta.spectrum_median = median if np.any(np.isfinite(median)) else None
+    meta.spectrum_err = errors if meta.spectrum_median is not None else None
+    meta.upper_limits_ind = np.flatnonzero(meta.upper_limits_bool).tolist()
+    meta.upper_limits = bool(meta.upper_limits_ind)
+    if meta.upper_limits:
+        log.writelog(f'  Upper limits reported for {meta.y_param} in channels '
+                     f'{meta.upper_limits_ind}')
+    if meta.spectrum_median is None:
+        log.writelog(f'  No usable Stage 5 draws for {meta.y_param}.')
     return meta
 
 
-def compute_amp(meta, log, fit_methods):
-    # Save meta.y_param
-    y_param = meta.y_param
-
-    # Figure out the desired order
-    orderSuffix = meta.y_param[-1]
-    if not orderSuffix.isnumeric():
-        # First order doesn't have a numeric suffix
-        orderSuffix = '1'
-
-    suffix = ''
-    if meta.planetNumber > 0:
-        suffix += f'_pl{meta.planetNumber}'
-    if meta.channelNumber > 0:
-        suffix += f'_ch{meta.channelNumber}'
-
-    # Load eclipse depth
-    meta.y_param = 'fp'+suffix
-    fp = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in fp):
-        meta.y_param = 'fpfs'+suffix
-        fp = load_s5_saves(meta, log, fit_methods)
-        if all(np.all(v == 0) for v in fp):
-            # The parameter could not be found - skip it
-            log.writelog('  Planet flux (fp or fpfs) was not in the list of '
-                         'fitted parameters')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
-
-    # Load sine amplitude
-    meta.y_param = 'AmpSin'+orderSuffix+suffix
-    ampsin = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in ampsin):
-        meta.y_param = f'Y{orderSuffix}1{suffix}'
-        ampsin = [-1*i for i in load_s5_saves(meta, log, fit_methods)]
-        if all(np.all(v == 0) for v in ampsin):
-            # The parameter could not be found - skip it
-            log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                         'fitted parameters')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
-
-    # Load cosine amplitude
-    meta.y_param = 'AmpCos'+orderSuffix+suffix
-    ampcos = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in ampcos):
-        meta.y_param = f'Y{orderSuffix}0{suffix}'
-        ampcos = load_s5_saves(meta, log, fit_methods)
-        if all(np.all(v == 0) for v in ampcos):
-            # The parameter could not be found - skip it
-            log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                         'fitted parameters')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
-
-    # Reset meta.y_param
-    meta.y_param = y_param
-
-    meta.spectrum_median = []
-    meta.spectrum_err = []
-
-    for i in range(meta.nspecchan):
-        amps = fp[i]*np.sqrt(ampcos[i]**2+ampsin[i]**2)*2
-        amp = np.percentile(np.array(amps), [16, 50, 84])[[1, 2, 0]]
-        amp[1] -= amp[0]
-        amp[2] = amp[0]-amp[2]
-        meta.spectrum_median.append(amp[0])
-        meta.spectrum_err.append(amp[1:])
-
-    # Convert the lists to an array
-    meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_SAMPLERS:
-        meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
-    else:
-        meta.spectrum_err = np.array(meta.spectrum_err).T
-
-    return meta
-
-
-def compute_pc_offset_poet(meta, log, fit_methods):
-    # Save meta.y_param
-    y_param = meta.y_param
-
-    suffix = ''
-    if meta.planetNumber > 0:
-        suffix += f'_pl{meta.planetNumber}'
-    if meta.channelNumber > 0:
-        suffix += f'_ch{meta.channelNumber}'
-
-    # Load cosine offset terms
-    meta.y_param = 'cos2_off'+suffix
-    cos2_off = load_s5_saves(meta, log, fit_methods)
-    meta.y_param = 'cos1_off'+suffix
-    cos1_off = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in cos1_off):
-        # The parameter could not be found - skip it
-        log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                     'fitted parameters.')
-        log.writelog(f'  Skipping {y_param}')
-        return meta
-
-    # Load cosine amplitude terms
-    meta.y_param = 'cos2_amp'+suffix
-    cos2_amp = load_s5_saves(meta, log, fit_methods)
-    meta.y_param = 'cos1_amp'+suffix
-    cos1_amp = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in cos1_amp):
-        # The parameter could not be found - skip it
-        log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                     'fitted parameters.')
-        log.writelog(f'  Skipping {y_param}')
-        return meta
-
-    # Reset meta.y_param
-    meta.y_param = y_param
-
-    meta.spectrum_median = []
-    meta.spectrum_err = []
-    deg = np.linspace(180, -180, meta.pc_nstep)
-    ss = meta.pc_stepsize
-    for i in tqdm(range(meta.nspecchan)):
-        # Compute phase curve
-        phaseVars = (cos1_amp[i][::ss, np.newaxis]/2 *
-                     np.cos(2*np.pi/360*(deg-cos1_off[i][::ss, np.newaxis])) +
-                     cos2_amp[i][::ss, np.newaxis]/2 *
-                     np.cos(4*np.pi/360*(deg-cos2_off[i][::ss, np.newaxis])))
-        # Compute offsets in degrees
-        offset_deg = deg[np.argmax(phaseVars, axis=1)]
-        offset = np.percentile(np.array(offset_deg), [16, 50, 84])[[1, 2, 0]]
-        offset[1] -= offset[0]
-        offset[2] = offset[0]-offset[2]
-        meta.spectrum_median.append(offset[0])
-        meta.spectrum_err.append(offset[1:])
-
-    # Convert the lists to an array
-    meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_SAMPLERS:
-        meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
-    else:
-        meta.spectrum_err = np.array(meta.spectrum_err).T
-
-    return meta
-
-
-def compute_pc_offset(meta, log, fit_methods):
-    if ('poet_pc' in meta.run_myfuncs and
-            'sinusoid_pc' not in meta.run_myfuncs):
-        return compute_pc_offset_poet(meta, log, fit_methods)
-
-    # Save meta.y_param
-    y_param = meta.y_param
-
-    suffix = ''
-    if meta.planetNumber > 0:
-        suffix += f'_pl{meta.planetNumber}'
-    if meta.channelNumber > 0:
-        suffix += f'_ch{meta.channelNumber}'
-
-    # Load sine amplitude
-    meta.y_param = 'AmpSin2'+suffix
-    ampsin2 = load_s5_saves(meta, log, fit_methods)
-    meta.y_param = 'AmpSin1'+suffix
-    ampsin1 = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in ampsin1):
-        # The parameter could not be found - try a different one
-        log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                     'fitted parameters.  Attempting to load Y11.')
-        meta.y_param = f'Y21{suffix}'
-        ampsin2 = [-1*i for i in load_s5_saves(meta, log, fit_methods)]
-        meta.y_param = f'Y11{suffix}'
-        ampsin1 = [-1*i for i in load_s5_saves(meta, log, fit_methods)]
-        if all(np.all(v == 0) for v in ampsin1):
-            # The parameter could not be found - skip it
-            log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                         'fitted parameters.')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
-
-    # Load cosine amplitude
-    meta.y_param = 'AmpCos2'+suffix
-    ampcos2 = load_s5_saves(meta, log, fit_methods)
-    meta.y_param = 'AmpCos1'+suffix
-    ampcos1 = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in ampcos1):
-        # The parameter could not be found - try a different one
-        log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                     'fitted parameters.  Attempting to load Y10.')
-        meta.y_param = f'Y20{suffix}'
-        ampcos2 = load_s5_saves(meta, log, fit_methods)
-        meta.y_param = f'Y10{suffix}'
-        ampcos1 = load_s5_saves(meta, log, fit_methods)
-        if all(np.all(v == 0) for v in ampcos1):
-            # The parameter could not be found - skip it
-            log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                         'fitted parameters.')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
-
-    # Reset meta.y_param
-    meta.y_param = y_param
-
-    meta.spectrum_median = []
-    meta.spectrum_err = []
-    phi = np.linspace(-np.pi, np.pi, meta.pc_nstep)[np.newaxis]
-    deg = np.linspace(180, -180, meta.pc_nstep)
-    ss = meta.pc_stepsize
-    for i in tqdm(range(meta.nspecchan)):
-        # Compute phase curve
-        phaseVars = (1. + ampcos1[i][::ss, np.newaxis]*(np.cos(phi)-1.) +
-                     ampsin1[i][::ss, np.newaxis]*np.sin(phi) +
-                     ampcos2[i][::ss, np.newaxis]*(np.ma.cos(2.*phi)-1.) +
-                     ampsin2[i][::ss, np.newaxis]*np.ma.sin(2.*phi))
-        # Compute offsets in degrees
-        offset_deg = deg[np.argmax(phaseVars, axis=1)]
-        offset = np.percentile(np.array(offset_deg), [16, 50, 84])[[1, 2, 0]]
-        offset[1] -= offset[0]
-        offset[2] = offset[0]-offset[2]
-        meta.spectrum_median.append(offset[0])
-        meta.spectrum_err.append(offset[1:])
-
-    # Convert the lists to an array
-    meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_SAMPLERS:
-        meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
-    else:
-        meta.spectrum_err = np.array(meta.spectrum_err).T
-
-    return meta
-
-
-def compute_pc_amp_poet(meta, log, fit_methods):
-    # Save meta.y_param
-    y_param = meta.y_param
-
-    suffix = ''
-    if meta.planetNumber > 0:
-        suffix += f'_pl{meta.planetNumber}'
-    if meta.channelNumber > 0:
-        suffix += f'_ch{meta.channelNumber}'
-
-    # Load eclipse depth
-    meta.y_param = 'fp'+suffix
-    fp = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in fp):
-        meta.y_param = 'fpfs'+suffix
-        fp = load_s5_saves(meta, log, fit_methods)
-        if all(np.all(v == 0) for v in fp):
-            # The parameter could not be found - skip it
-            log.writelog('  Planet flux (fp or fpfs) was not in the list of '
-                         'fitted parameters')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
-
-    # Load cosine offset terms
-    meta.y_param = 'cos2_off'+suffix
-    cos2_off = load_s5_saves(meta, log, fit_methods)
-    meta.y_param = 'cos1_off'+suffix
-    cos1_off = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in cos1_off):
-        # The parameter could not be found - skip it
-        log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                     'fitted parameters.')
-        log.writelog(f'  Skipping {y_param}')
-        return meta
-
-    # Load cosine amplitude terms
-    meta.y_param = 'cos2_amp'+suffix
-    cos2_amp = load_s5_saves(meta, log, fit_methods)
-    meta.y_param = 'cos1_amp'+suffix
-    cos1_amp = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in cos1_amp):
-        # The parameter could not be found - skip it
-        log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                     'fitted parameters.')
-        log.writelog(f'  Skipping {y_param}')
-        return meta
-
-    # Reset meta.y_param
-    meta.y_param = y_param
-
-    meta.spectrum_median = []
-    meta.spectrum_err = []
-    deg = np.linspace(180, -180, meta.pc_nstep)
-    ss = meta.pc_stepsize
-    for i in tqdm(range(meta.nspecchan)):
-        # Compute phase curve
-        phaseVars = (cos1_amp[i][::ss, np.newaxis]/2 *
-                     np.cos(2*np.pi/360*(deg-cos1_off[i][::ss, np.newaxis])) +
-                     cos2_amp[i][::ss, np.newaxis]/2 *
-                     np.cos(4*np.pi/360*(deg-cos2_off[i][::ss, np.newaxis])))
-        # Compute PC amplitude
-        amps = fp[i][::ss]*(np.max(phaseVars, axis=1) -
-                            np.min(phaseVars, axis=1))
-        amp = np.percentile(np.array(amps), [16, 50, 84])[[1, 2, 0]]
-        amp[1] -= amp[0]
-        amp[2] = amp[0]-amp[2]
-        meta.spectrum_median.append(amp[0])
-        meta.spectrum_err.append(amp[1:])
-
-    # Convert the lists to an array
-    meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_SAMPLERS:
-        meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
-    else:
-        meta.spectrum_err = np.array(meta.spectrum_err).T
-
-    return meta
-
-
-def compute_pc_amp(meta, log, fit_methods):
-    if ('poet_pc' in meta.run_myfuncs and
-            'sinusoid_pc' not in meta.run_myfuncs):
-        return compute_pc_amp_poet(meta, log, fit_methods)
-
-    # Save meta.y_param
-    y_param = meta.y_param
-
-    suffix = ''
-    if meta.planetNumber > 0:
-        suffix += f'_pl{meta.planetNumber}'
-    if meta.channelNumber > 0:
-        suffix += f'_ch{meta.channelNumber}'
-
-    # Load eclipse depth
-    meta.y_param = 'fp'+suffix
-    fp = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in fp):
-        meta.y_param = 'fpfs'+suffix
-        fp = load_s5_saves(meta, log, fit_methods)
-        if all(np.all(v == 0) for v in fp):
-            # The parameter could not be found - skip it
-            log.writelog('  Planet flux (fp or fpfs) was not in the list of '
-                         'fitted parameters')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
-
-    # Load sine amplitude
-    meta.y_param = 'AmpSin2'+suffix
-    ampsin2 = load_s5_saves(meta, log, fit_methods)
-    meta.y_param = 'AmpSin1'+suffix
-    ampsin1 = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in ampsin1):
-        # The parameter could not be found - try a different one
-        log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                     'fitted parameters.  Attempting to load Y11.')
-        meta.y_param = f'Y21{suffix}'
-        ampsin2 = [-1*i for i in load_s5_saves(meta, log, fit_methods)]
-        meta.y_param = f'Y11{suffix}'
-        ampsin1 = [-1*i for i in load_s5_saves(meta, log, fit_methods)]
-        if all(np.all(v == 0) for v in ampsin1):
-            # The parameter could not be found - skip it
-            log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                         'fitted parameters.')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
-
-    # Load cosine amplitude
-    meta.y_param = 'AmpCos2'+suffix
-    ampcos2 = load_s5_saves(meta, log, fit_methods)
-    meta.y_param = 'AmpCos1'+suffix
-    ampcos1 = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in ampcos1):
-        # The parameter could not be found - try a different one
-        log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                     'fitted parameters.  Attempting to load Y10.')
-        meta.y_param = f'Y20{suffix}'
-        ampcos2 = load_s5_saves(meta, log, fit_methods)
-        meta.y_param = f'Y10{suffix}'
-        ampcos1 = load_s5_saves(meta, log, fit_methods)
-        if all(np.all(v == 0) for v in ampcos1):
-            # The parameter could not be found - skip it
-            log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                         'fitted parameters.')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
-
-    # Reset meta.y_param
-    meta.y_param = y_param
-
-    meta.spectrum_median = []
-    meta.spectrum_err = []
-    phi = np.linspace(-np.pi, np.pi, meta.pc_nstep)[np.newaxis]
-    ss = meta.pc_stepsize
-    for i in tqdm(range(meta.nspecchan)):
-        # Compute phase curve
-        phaseVars = (1. + ampcos1[i][::ss, np.newaxis]*(np.cos(phi)-1.) +
-                     ampsin1[i][::ss, np.newaxis]*np.sin(phi) +
-                     ampcos2[i][::ss, np.newaxis]*(np.ma.cos(2.*phi)-1.) +
-                     ampsin2[i][::ss, np.newaxis]*np.ma.sin(2.*phi))
-        # Compute PC amplitude
-        amps = fp[i][::ss]*(np.max(phaseVars, axis=1) -
-                            np.min(phaseVars, axis=1))
-        amp = np.percentile(np.array(amps), [16, 50, 84])[[1, 2, 0]]
-        amp[1] -= amp[0]
-        amp[2] = amp[0]-amp[2]
-        meta.spectrum_median.append(amp[0])
-        meta.spectrum_err.append(amp[1:])
-
-    # Convert the lists to an array
-    meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_SAMPLERS:
-        meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
-    else:
-        meta.spectrum_err = np.array(meta.spectrum_err).T
-
-    return meta
+def _planet_flux_draws(meta):
+    for channel, parameters in _iter_fit_parameters(meta):
+        flux = _resolved_draws(parameters, ('fp', 'fpfs'),
+                               _channel_suffixes(meta, channel))
+        if flux is not None:
+            yield channel, flux
 
 
 def compute_fp(meta, log, fit_methods):
-    # Save meta.y_param
-    y_param = meta.y_param
+    """Summarize the fitted eclipse flux for each spectral channel."""
+    meta.fitter = _select_s5_fitter(meta, fit_methods)
+    return _summarize_observable(meta, log, _planet_flux_draws(meta),
+                                 limits=True)
 
-    suffix = ''
-    if meta.planetNumber > 0:
-        suffix += f'_pl{meta.planetNumber}'
-    if meta.channelNumber > 0:
-        suffix += f'_ch{meta.channelNumber}'
 
-    # Load eclipse depth
-    meta.y_param = 'fp'+suffix
-    fp = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in fp):
-        # The parameter could not be found - try fpfs
-        meta.y_param = 'fpfs'+suffix
-        fp = load_s5_saves(meta, log, fit_methods)
-        if all(np.all(v == 0) for v in fp):
-            log.writelog('  Planet flux (fp or fpfs) was not in the list of '
-                         'fitted parameters')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
+@jax.jit
+def _starry_flux(harmonics, flux, theta):
+    """Evaluate an unocculted starry map for each aligned posterior draw."""
+    def evaluate(coeffs, fp, angles):
+        return planet_surface_flux(build_planet_surface(coeffs, fp), angles)
 
-    # Reset meta.y_param
-    meta.y_param = y_param
+    return jax.vmap(evaluate)(harmonics, flux, theta)
 
-    meta.spectrum_median = []
-    meta.spectrum_err = []
-    meta.upper_limits_3sig = np.full(meta.nspecchan, np.nan)
-    meta.upper_limits_bool = np.zeros(meta.nspecchan, dtype=bool)
-    meta.upper_limits_ind = []
-    for i in range(meta.nspecchan):
-        # Compute distribution of fp values
-        flux = np.percentile(np.array(fp[i]), [16, 50, 84])[[1, 2, 0]]
-        # Convert percentiles to upper and lower uncertainties
-        flux[1] -= flux[0]
-        flux[2] = flux[0]-flux[2]
-        meta.spectrum_median.append(flux[0])
-        meta.spectrum_err.append(flux[1:])
-        if meta.fitter in POSTERIOR_SAMPLERS:
-            if (flux[0] - 3*flux[2]) < 0:
-                meta.upper_limits_ind.append(i)
-            # Use the one-sided 99.7th percentile for the upper limit.
-            meta.upper_limits_3sig[i] = np.percentile(fp[i], 99.7)
-    if len(meta.upper_limits_ind) > 0:
-        meta.upper_limits = True
-        meta.upper_limits_bool[meta.upper_limits_ind] = True
-        log.writelog("  The following channels have < 3-sigma detection" +
-                     " significances and should have their dayside" +
-                     " fluxes (fp) reported as upper limits:\n" +
-                     f"  {meta.upper_limits_ind}")
 
-    # Convert the lists to an array
-    meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_SAMPLERS:
-        meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
+def _phase_curve(parameters, suffixes, models, phase_grid, stride=1):
+    """Return disk-integrated flux at transit or over a full orbit."""
+    def get(name, default=None):
+        values = _parameter_values(parameters, name, suffixes, default)
+        return values[::stride] if values is not None else None
+
+    starry = 'starry' in models
+    sinusoid = 'sinusoid_pc' in models
+    quasi = 'quasilambert_pc' in models
+    poet = 'poet_pc' in models
+    fp = _resolved_draws(parameters, ('fp', 'fpfs'), suffixes)
+    if fp is None:
+        # Match the Stage 5 normalization for phase-only models.
+        if not (sinusoid or quasi or poet) or starry:
+            return None
+        fp = _broadcast_parameter(parameters, 1.)
+    fp = fp[::stride]
+    if not (starry or sinusoid or quasi or poet):
+        return None
+
+    ecc_group = util.resolve_parameter_group(
+        parameters, ('ecc', 'ecosw', 'esinw'), suffixes)
+    if ecc_group['ecc'] is None:
+        # A more specific vector component may inherit its companion.
+        vector = [
+            _broadcast_parameter(parameters, value)[::stride]
+            if value is not None else get(name, 0.)
+            for name, value in ecc_group.items() if name != 'ecc']
+        ecc = np.hypot(*vector)
+        omega = np.arctan2(vector[1], vector[0])
     else:
-        meta.spectrum_err = np.array(meta.spectrum_err).T
+        ecc = _broadcast_parameter(parameters, ecc_group['ecc'])[::stride]
+        omega = np.deg2rad(get('w', 90.))
 
-    return meta
+    orbit = dict(ecc=ecc[:, None], w_rad=omega[:, None],
+                 per=get('per', 1.)[:, None], t0=get('t0', 0.)[:, None])
+    epoch = get('t_secondary')
+    if epoch is not None:
+        orbit['t_secondary'] = epoch[:, None]
+    eclipse = eclipse_midpoint_jax(orbit)
+
+    if phase_grid is None:
+        mean_phase = 2. * np.pi * (orbit['t0'] - eclipse) / orbit['per']
+        true_phase = orbital_phase_jax(orbit, orbit['t0'])
+    else:
+        mean_phase = np.broadcast_to(phase_grid, (len(fp), len(phase_grid)))
+        # Starry rotates uniformly in time. Any additional phase function
+        # must be evaluated at the same time as the rotating map.
+        true_phase = (orbital_phase_jax(
+            orbit, eclipse + orbit['per'] * mean_phase / (2. * np.pi))
+                      if starry else mean_phase)
+
+    if starry:
+        harmonics = {}
+        bases = {re.sub(r'(?:_(?:pl|ch|wl)\d+)+$', '', key)
+                 for key in parameters}
+        for name in sorted(bases):
+            match = re.fullmatch(r'Y(\d+)_(-?\d+)', name)
+            if match:
+                value = get(name)
+                if value is not None:
+                    harmonics[tuple(map(int, match.groups()))] = value
+        # Limit device memory for long posterior chains and fine phase grids.
+        blocks = []
+        for start in range(0, len(fp), 256):
+            sl = slice(start, start + 256)
+            coeffs = {key: value[sl] for key, value in harmonics.items()}
+            blocks.append(np.asarray(_starry_flux(
+                coeffs, fp[sl], mean_phase[sl])))
+        flux = np.concatenate(blocks, axis=0)
+    else:
+        flux = fp[:, None]
+
+    if sinusoid:
+        coefficients = [get(name, 0.)[:, None] for name in
+                        ('AmpCos1', 'AmpSin1', 'AmpCos2', 'AmpSin2')]
+        flux = flux * sinusoidal_flux(true_phase, *coefficients)
+    if quasi:
+        flux = flux * quasi_lambertian_flux(
+            true_phase, get('quasi_gamma', 0.)[:, None],
+            get('quasi_offset', 0.)[:, None])
+    if poet:
+        coefficients = [get(name, 0.)[:, None] for name in
+                        ('cos1_amp', 'cos1_off', 'cos2_amp', 'cos2_off')]
+        flux = flux * np.asarray(poet_phase_flux(mean_phase, *coefficients))
+    return np.asarray(flux)
+
+
+def _phase_observable_draws(meta, models, observable, order):
+    if observable == 'nightside':
+        grid, stride = None, 1
+    else:
+        grid = np.linspace(-np.pi, np.pi, meta.pc_nstep, endpoint=False)
+        stride = meta.pc_stepsize
+    for channel, parameters in _iter_fit_parameters(meta):
+        flux = _phase_curve(parameters, _channel_suffixes(meta, channel),
+                            models, grid, stride)
+        if flux is None:
+            continue
+        if observable == 'nightside':
+            values = flux[:, 0]
+        elif order:
+            cos = 2. * np.mean(flux * np.cos(order * grid), axis=1)
+            sin = 2. * np.mean(flux * np.sin(order * grid), axis=1)
+            amp = 2. * np.hypot(cos, sin)
+            values = amp
+            if observable == 'offset':
+                threshold = 1e-12 * np.max(np.abs(flux), axis=1)
+                values = np.where(amp > threshold,
+                                  -np.rad2deg(np.arctan2(sin, cos))/order,
+                                  np.nan)
+        elif observable == 'amplitude':
+            values = np.ptp(flux, axis=1)
+        else:
+            threshold = 1e-12 * np.max(np.abs(flux), axis=1)
+            values = np.where(np.ptp(flux, axis=1) > threshold,
+                              -np.rad2deg(grid[np.argmax(flux, axis=1)]),
+                              np.nan)
+        yield channel, values
+
+
+def _summarize_phase(meta, log, fit_methods, observable, *, order=0,
+                     models=None):
+    meta.fitter = _select_s5_fitter(meta, fit_methods)
+    if models is None:
+        models = getattr(meta, 'run_myfuncs', ())
+    return _summarize_observable(
+        meta, log, _phase_observable_draws(meta, models, observable, order),
+        limits=observable == 'nightside' and
+        getattr(meta, 'force_positivity', False),
+        circular_order=(order or 1) if observable == 'offset' else 0)
 
 
 def compute_fn(meta, log, fit_methods):
-    if ('poet_pc' in meta.run_myfuncs and
-            'sinusoid_pc' not in meta.run_myfuncs):
-        return compute_fn_poet(meta, log, fit_methods)
-    elif ('quasilambert_pc' in meta.run_myfuncs):
-        meta.spectrum_median = np.zeros(meta.nspecchan)
-        meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
-        return meta
+    """Report the unocculted planet flux at inferior conjunction."""
+    return _summarize_phase(meta, log, fit_methods, 'nightside')
 
-    # Save meta.y_param
-    y_param = meta.y_param
 
-    suffix = ''
-    if meta.planetNumber > 0:
-        suffix += f'_pl{meta.planetNumber}'
-    if meta.channelNumber > 0:
-        suffix += f'_ch{meta.channelNumber}'
+def compute_offset(meta, log, fit_methods):
+    """Report the peak offset of the requested phase-curve harmonic."""
+    order = 2 if 'offset_order2' in meta.y_param else 1
+    return _summarize_phase(meta, log, fit_methods, 'offset', order=order)
 
-    # Load eclipse depth
-    meta.y_param = 'fp'+suffix
-    fp = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in fp):
-        # The parameter could not be found - try fpfs
-        meta.y_param = 'fpfs'+suffix
-        fp = load_s5_saves(meta, log, fit_methods)
-        if all(np.all(v == 0) for v in fp):
-            log.writelog('  Planet flux (fp or fpfs) was not in the list of '
-                         'fitted parameters')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
 
-    # Load cosine amplitude
-    meta.y_param = 'AmpCos1'+suffix
-    ampcos = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in ampcos):
-        # FINDME: The following only works if the model does not include any
-        # terms other than Y10, Y11, Y20, Y22 (or other higher order terms
-        # which evaluate to zero at the anti-stellar point). In general, should
-        # use the compute_fp function.
-        # FINDME: This is also not the nightside flux for starry models - just
-        # the anti-stellar point flux. Really do need to use compute_fp instead
-        meta.y_param = 'Y10'+suffix
-        ampcos = load_s5_saves(meta, log, fit_methods)
-        if all(np.all(v == 0) for v in ampcos):
-            # The parameter could not be found - skip it
-            log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                         'fitted parameters')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
+def compute_amp(meta, log, fit_methods):
+    """Report the peak-to-peak amplitude of the requested harmonic."""
+    order = 2 if 'amp_order2' in meta.y_param else 1
+    return _summarize_phase(meta, log, fit_methods, 'amplitude', order=order)
 
-    # Reset meta.y_param
-    meta.y_param = y_param
 
-    meta.spectrum_median = []
-    meta.spectrum_err = []
-    meta.upper_limits_3sig = np.full(meta.nspecchan, np.nan)
-    meta.upper_limits_bool = np.zeros(meta.nspecchan, dtype=bool)
-    meta.upper_limits_ind = []
-    for i in range(meta.nspecchan):
-        # Compute distribution of fn values
-        fluxes = fp[i]*(1-2*ampcos[i])
-        flux = np.percentile(np.array(fluxes), [16, 50, 84])[[1, 2, 0]]
-        # Convert percentiles to upper and lower uncertainties
-        flux[1] -= flux[0]
-        flux[2] = flux[0]-flux[2]
-        meta.spectrum_median.append(flux[0])
-        meta.spectrum_err.append(flux[1:])
-        if meta.fitter in POSTERIOR_SAMPLERS:
-            if meta.force_positivity and (flux[0] - 3*flux[2]) < 0:
-                meta.upper_limits_ind.append(i)
-            # Use the one-sided 99.7th percentile for the upper limit.
-            meta.upper_limits_3sig[i] = np.percentile(fluxes, 99.7)
-    if len(meta.upper_limits_ind) > 0:
-        meta.upper_limits = True
-        meta.upper_limits_bool[meta.upper_limits_ind] = True
-        log.writelog("  The following channels have < 3-sigma detection" +
-                     " significances and should have their nightside" +
-                     " fluxes (fn) reported as upper limits:\n" +
-                     f"  {meta.upper_limits_ind}")
+def compute_pc_offset(meta, log, fit_methods):
+    """Report the fitted phase curve's peak offset before eclipse."""
+    return _summarize_phase(meta, log, fit_methods, 'offset')
 
-    # Convert the lists to an array
-    meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_SAMPLERS:
-        meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
-    else:
-        meta.spectrum_err = np.array(meta.spectrum_err).T
 
-    return meta
+def compute_pc_amp(meta, log, fit_methods):
+    """Report the fitted phase curve's maximum minus minimum flux."""
+    return _summarize_phase(meta, log, fit_methods, 'amplitude')
+
+
+def compute_pc_offset_poet(meta, log, fit_methods):
+    return _summarize_phase(meta, log, fit_methods, 'offset',
+                            models=('poet_pc',))
+
+
+def compute_pc_amp_poet(meta, log, fit_methods):
+    return _summarize_phase(meta, log, fit_methods, 'amplitude',
+                            models=('poet_pc',))
 
 
 def compute_fn_poet(meta, log, fit_methods):
-
-    # Save meta.y_param
-    y_param = meta.y_param
-
-    suffix = ''
-    if meta.planetNumber > 0:
-        suffix += f'_pl{meta.planetNumber}'
-    if meta.channelNumber > 0:
-        suffix += f'_ch{meta.channelNumber}'
-
-    # Load eclipse depth
-    meta.y_param = 'fp'+suffix
-    fp = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in fp):
-        # The parameter could not be found - try fpfs
-        meta.y_param = 'fpfs'+suffix
-        fp = load_s5_saves(meta, log, fit_methods)
-        if all(np.all(v == 0) for v in fp):
-            log.writelog('  Planet flux (fp or fpfs) was not in the list of '
-                         'fitted parameters')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
-
-    # Load cosine offset terms
-    meta.y_param = 'cos2_off'+suffix
-    cos2_off = load_s5_saves(meta, log, fit_methods)
-    meta.y_param = 'cos1_off'+suffix
-    cos1_off = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in cos1_off):
-        # The parameter could not be found - skip it
-        log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                     'fitted parameters.')
-        log.writelog(f'  Skipping {y_param}')
-        return meta
-
-    # Load cosine amplitude terms
-    meta.y_param = 'cos2_amp'+suffix
-    cos2_amp = load_s5_saves(meta, log, fit_methods)
-    meta.y_param = 'cos1_amp'+suffix
-    cos1_amp = load_s5_saves(meta, log, fit_methods)
-    if all(np.all(v == 0) for v in cos1_amp):
-        # The parameter could not be found - skip it
-        log.writelog(f'  Parameter {meta.y_param} was not in the list of '
-                     'fitted parameters.')
-        log.writelog(f'  Skipping {y_param}')
-        return meta
-
-    # Reset meta.y_param
-    meta.y_param = y_param
-
-    meta.spectrum_median = []
-    meta.spectrum_err = []
-    meta.upper_limits_3sig = np.full(meta.nspecchan, np.nan)
-    meta.upper_limits_bool = np.zeros(meta.nspecchan, dtype=bool)
-    meta.upper_limits_ind = []
-    # Only need to calculate the flux at two points,
-    # anti-stellar (180 deg) and sub-stellar (0 deg)
-    deg = np.array([180, 0])
-    ieclipse = 1
-    for i in range(meta.nspecchan):
-        # Compute phase curve
-        phaseVars = (cos1_amp[i][:, np.newaxis]/2 *
-                     np.cos(2*np.pi/360*(deg-cos1_off[i][:, np.newaxis])) +
-                     cos2_amp[i][:, np.newaxis]/2 *
-                     np.cos(4*np.pi/360*(deg-cos2_off[i][:, np.newaxis])))
-        # Apply normalizing offset
-        phaseVars += 1 - (phaseVars[:, ieclipse])[:, np.newaxis]
-        # Compute nightside flux (at deg = 180)
-        fluxes = fp[i]*phaseVars[:, 0]
-        flux = np.percentile(fluxes, [16, 50, 84])[[1, 2, 0]]
-        flux[1] -= flux[0]
-        flux[2] = flux[0]-flux[2]
-        meta.spectrum_median.append(flux[0])
-        meta.spectrum_err.append(flux[1:])
-        if meta.fitter in POSTERIOR_SAMPLERS:
-            if meta.force_positivity and (flux[0] - 3*flux[2]) < 0:
-                meta.upper_limits_ind.append(i)
-            # Use the one-sided 99.7th percentile for the upper limit.
-            meta.upper_limits_3sig[i] = np.percentile(fluxes, 99.7)
-    if len(meta.upper_limits_ind) > 0:
-        meta.upper_limits = True
-        meta.upper_limits_bool[meta.upper_limits_ind] = True
-        log.writelog("  The following channels have < 3-sigma detection" +
-                     " significances and should have their nightside" +
-                     " fluxes (fn) reported as upper limits:\n" +
-                     f"  {meta.upper_limits_ind}")
-
-    # Convert the lists to an array
-    meta.spectrum_median = np.array(meta.spectrum_median)
-    if meta.fitter not in POSTERIOR_SAMPLERS:
-        meta.spectrum_err = np.ones((2, meta.nspecchan))*np.nan
-    else:
-        meta.spectrum_err = np.array(meta.spectrum_err).T
-
-    return meta
+    return _summarize_phase(meta, log, fit_methods, 'nightside',
+                            models=('poet_pc',))
 
 
 def compute_scale_height(meta, log):

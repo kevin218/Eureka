@@ -1405,7 +1405,7 @@ compute_ltt
 '''''''''''
 Optional. Determines whether to correct the astrophysical model for the light travel time effect (True) or to ignore the effect (False).
 The light travel time effect is caused by the finite speed of light which means that the signal from a secondary eclipse (which occurs on the far side of the orbit) arrive later than would be expected if the speed of light were infinite.
-Unless specified, compute_ltt is set to True for batman_ecl and starry models but set to False for batman_tr models (since the light travel time is insignificant during transit).
+With the default setting, batman_ecl applies this correction when its required orbital and stellar parameters are available. The correction is unavailable in the JAX models. Set this option to False or omit it when using starry.
 
 num_planets
 '''''''''''
@@ -1413,7 +1413,7 @@ Optional. By default, the code will assume that you are only fitting for a singl
 
 force_positivity
 ''''''''''''''''
-Optional boolean. Used by the sinusoid_pc and poet_pc models. If True, force positive phase variations (phase variations that never go below the bottom of the eclipse). Physically speaking, a negative phase curve is impossible, but strictly enforcing this can hide issues with the decorrelation or potentially bias your measured minimum flux level. Either way, use caution when choosing the value of this parameter.
+Optional boolean. Used by the sinusoid_pc and poet_pc models. If True, enforce nonnegative planet flux. The sinusoid_pc likelihood rejects proposals with a negative phase curve. Physically speaking, a negative phase curve is impossible, but strictly enforcing this can hide issues with the decorrelation or potentially bias your measured minimum flux level. Either way, use caution when choosing the value of this parameter.
 
 common_mode_file
 ''''''''''''''''
@@ -1810,12 +1810,12 @@ Available fitting parameters are:
       - ``time_offset`` - (optional), the absolute time offset of your time-series data (in days)
       - ``inc`` - orbital inclination (in degrees)
 
-        - OR, ``b`` - orbital impact parameter (unitless)
+        - OR, ``b`` - projected planet-star separation at inferior conjunction in units of the stellar radius. For an eccentric orbit, ``b = (a/Rs)*cos(inc)*(1-ecc**2)/(1+ecc*sin(w))``.
       - ``a`` or ``ars`` - a/R*, the ratio of the semimajor axis to the stellar radius
       - ``ecc`` and ``w`` - orbital eccentricity (unitless) and argument of periapsis (degrees)
 
-        - OR, ``ecosw`` and ``esinw`` - the orbital eccentricity and argument of periapsis converted into a basis in which you can apply [0,1] uniform priors without biasing your results away from ``ecc ~ 0``.
-      - ``t_secondary`` - (optional) time of secondary eclipse. If not provided, it is computed from ``t0``, ``per``, and the orbital eccentricity. With ``starry``, the transit remains at ``t0`` and each planet's emission (eclipse and phase variation) is shifted in time so that mid-eclipse occurs at ``t_secondary``; the eclipse duration still follows from the orbital parameters.
+        - OR, ``ecosw`` and ``esinw`` - the signed components ``ecc*cos(w)`` and ``ecc*sin(w)``. Their squared sum must be below one for a bound orbit. Independent uniform component priors in the unit disk induce a radial density proportional to eccentricity. To specify independent uniform priors in eccentricity and argument of periapsis, use ``ecc`` and ``w`` directly.
+      - ``t_secondary`` - (optional) time of secondary eclipse. If not provided, it is computed from ``t0``, ``per``, and the orbital eccentricity. With ``starry``, the transit remains at ``t0`` and each planet's emission (eclipse and phase variation) is shifted in time so that mid-eclipse occurs at ``t_secondary``; the eclipse duration still follows from the orbital parameters. The sinusoidal and quasi-Lambertian phase curves also use this eclipse time as their phase reference for eccentric orbits.
       - ``Rs`` - the host star's radius in units of solar radii.
 
          This parameter is recommended for batman_ecl and poet_ecl fits as it allows for a conversion of a/R* to physical units in order to account for light travel time.
@@ -2033,6 +2033,8 @@ The number of time steps used to sample the phase variation when computing the p
 
 pc_stepsize
 '''''''''''
+Stage 6 derives phase observables from the unocculted model evaluated for each posterior draw. The nightside flux is evaluated at the reference transit time. For starry maps, phase offsets are measured in degrees of elapsed orbital period before eclipse. Derived uncertainties are reported in lower, upper order. Columns labeled three-sigma upper limits use the one-sided Gaussian probability at three sigma (approximately 99.865%).
+
 Computing uncertainties on the phase curve amplitude and offset can be slow; however, thinning the number of MCMC samples will speed up the calculation.  Increasing ``pc_stepsize`` to larger integer values will steadily decrease the computation time at the cost of accuracy.  Defaults to 50.  Use 1 for no thinning.
 
 strings_stepsize

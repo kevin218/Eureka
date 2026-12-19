@@ -1,4 +1,5 @@
 """Resource handling when loading Stage 5 posterior samples."""
+import json
 import os
 from types import SimpleNamespace
 
@@ -32,14 +33,14 @@ def test_load_s5_saves_releases_files(tmp_path):
     for path in paths:
         path.rename(path.with_suffix('.closed.h5'))
     np.testing.assert_array_equal(samples[0], values)
-    np.testing.assert_array_equal(samples[1], np.zeros(len(values)))
+    np.testing.assert_array_equal(samples[1], np.full(len(values), np.nan))
 
 
 def test_load_s5_saves_missing_file(tmp_path):
     samples = s6_spectra.load_s5_saves(
         sample_meta(tmp_path), None, ['emcee'], n_samples=3
     )
-    np.testing.assert_array_equal(samples[0], np.zeros(3))
+    np.testing.assert_array_equal(samples[0], np.full(3, np.nan))
 
 
 def test_load_s5_saves_closes_on_error(tmp_path, monkeypatch):
@@ -169,3 +170,89 @@ def test_shared_harmonic_spectrum_uses_wavelength_and_channel_overrides(
     np.testing.assert_allclose(meta.spectrum_median, [0.6, 0.4, 0.2])
     np.testing.assert_allclose(meta.spectrum_err,
                                [[0.1, 0.2, 0.1], [0.2, 0.1, 0.1]])
+
+
+def test_shared_flux_posterior_wavelength_aliases_and_limits(tmp_path):
+    from astropy.table import Table
+    from scipy.special import ndtr
+
+    from eureka.lib.astropytable import savetable_S6_ul
+
+    meta = sample_meta(tmp_path, 3)
+    meta.sharedp = True
+    meta.y_param = 'fp'
+    meta.wl_groups = [2, 0, 0]
+    values = np.linspace(0., 1., 1001)**3 / 1000.
+    xr.Dataset({'fp': ('sample', np.zeros_like(values)),
+                'fpfs_wl2': ('sample', values),
+                'fp_ch1': ('sample', values + .001)}).to_netcdf(
+        tmp_path / 'S5_nuts_samples_shared.h5', engine='h5netcdf')
+    s6_spectra.compute_fp(meta, RecordingLog(), ['lsq', 'nuts'])
+    lo, median, hi = np.percentile(values, [16., 50., 84.])
+    np.testing.assert_allclose(meta.spectrum_median,
+                               [median, median + .001, 0.])
+    np.testing.assert_allclose(meta.spectrum_err[:, 0],
+                               [median - lo, hi - median])
+    assert meta.upper_limits_3sig[0] == pytest.approx(
+        np.quantile(values, ndtr(3.)))
+    filename = tmp_path / 'spectrum.ecsv'
+    savetable_S6_ul(filename, 'fp', np.arange(3.), np.full(3, .1),
+                    meta.spectrum_median, meta.spectrum_err,
+                    meta.upper_limits_3sig, meta.upper_limits_bool)
+    table = Table.read(filename, format='ascii.ecsv')
+    assert table['fp_errorneg'][0] == pytest.approx(median - lo)
+    assert table['fp_errorpos'][0] == pytest.approx(hi - median)
+
+
+def test_harmonica_averages_each_draw_before_calculating_errors(tmp_path):
+    meta = sample_meta(tmp_path)
+    meta.y_param = 'morning_limb'
+    meta.strings_angle = 120
+    meta.strings_stepsize = 1
+    xr.Dataset({'rprs': ('sample', [.1, .1]),
+                'b1': ('sample', [-.03, .03])}).to_netcdf(
+        tmp_path / 'S5_nuts_samples_ch0.h5', engine='h5netcdf')
+    s6_spectra.compute_strings(meta, RecordingLog(), ['nuts'], 'morning')
+    theta = np.linspace(-np.pi/3, np.pi/3, 100)
+    np.testing.assert_allclose(meta.spectrum_median,
+                               [np.mean((.1 + .03*np.sin(theta))**2)])
+    np.testing.assert_allclose(meta.spectrum_err, 0., atol=1e-16)
+
+
+@pytest.mark.parametrize('model', ['starry', 'quasilambert_pc'])
+def test_phase_products_use_fitted_model_and_fixed_parameters(tmp_path, model):
+    from tests.test_jax_models import config, jm, orbit
+
+    meta = sample_meta(tmp_path)
+    meta.y_param = 'fn'
+    meta.run_myfuncs = [model]
+    meta.pc_nstep = 720
+    meta.pc_stepsize = 1
+    drawn = dict(fp=.002, Y1_0=.3) if model == 'starry' else dict(fp=.002)
+    fixed = dict(Y2_2=.2) if model == 'starry' else dict(
+        quasi_offset=30., quasi_gamma=2.)
+    xr.Dataset({name: ('sample', [value, value])
+                for name, value in drawn.items()}).to_netcdf(
+        tmp_path / 'S5_nuts_samples_ch0.h5', engine='h5netcdf')
+    (tmp_path / 'S5_nuts_fixed_ch0.json').write_text(json.dumps(fixed))
+
+    fit_methods = ['nuts']
+    angles = np.linspace(-np.pi, np.pi, meta.pc_nstep, endpoint=False)
+    pars = orbit(**(drawn | fixed))
+    if model == 'starry':
+        forward = jm.JaxoplanetStarryModel(**config(pars))
+        expected = np.asarray(forward.compute_fp(theta=np.rad2deg(angles)))
+        nightside = float(forward.compute_fp(theta=180.))
+    else:
+        forward = jm.QuasiLambertianPhaseCurve(**config(
+            pars, time=.5 + angles / (2. * np.pi)))
+        expected = .002 * np.asarray(forward.eval())
+        nightside = expected[0]
+    log = RecordingLog()
+    s6_spectra.compute_fn(meta, log, fit_methods)
+    np.testing.assert_allclose(meta.spectrum_median, [nightside], atol=1e-14)
+    s6_spectra.compute_pc_amp(meta, log, fit_methods)
+    np.testing.assert_allclose(meta.spectrum_median, [np.ptp(expected)])
+    s6_spectra.compute_pc_offset(meta, log, fit_methods)
+    np.testing.assert_allclose(meta.spectrum_median,
+                               [-np.rad2deg(angles[np.argmax(expected)])])
