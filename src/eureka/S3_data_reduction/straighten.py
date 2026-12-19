@@ -65,7 +65,8 @@ def _fit_calibrated_trace(data, pix_centers):
     return centers, has_signal
 
 
-def find_column_median_shifts(data, meta, m, return_trace=False):
+def find_column_median_shifts(data, meta, m, return_trace=False,
+                              plot_3308=False):
     '''Measure the spectral trace and compute integer column shifts.
 
     Calibrated spectra use independent Gaussian fits to the unmasked pixels
@@ -86,12 +87,20 @@ def find_column_median_shifts(data, meta, m, return_trace=False):
     return_trace : bool, optional
         If True, also return the effective integer trace used to construct
         the shifts.
+    plot_3308 : bool, optional
+        If True, this method is being called to get the smoothed spectral
+        trace to plot over Fig. 3308, so only the trace and new center are
+        returned and the curvature figure is not made. Default is False.
 
     Returns
     -------
     shifts : numpy.ndarray of int
         A one-dimensional array of row shifts, in pixels, to apply to the
         detector columns. Empty or flat calibrated columns have zero shift.
+        Not returned if ``plot_3308`` is True.
+    smooth_coms : numpy.ndarray
+        The y positions of the smoothed trace. Only returned (in place of
+        ``shifts``) if ``plot_3308`` is True.
     new_center : int
         Zero-based detector row to which the trace is aligned.
     trace_y : numpy.ndarray of int
@@ -138,7 +147,8 @@ def find_column_median_shifts(data, meta, m, return_trace=False):
     # Convert to integer pixels
     int_coms = np.round(smooth_coms).astype(int)
 
-    if meta.isplots_S3 >= 1:
+    # Only make the curvature figure during the straightening step
+    if meta.isplots_S3 >= 1 and not plot_3308:
         plots_s3.curvature(meta, column_coms, smooth_coms, int_coms, m)
 
     # define the new center (where we will align the trace) in the
@@ -154,6 +164,10 @@ def find_column_median_shifts(data, meta, m, return_trace=False):
     shifts[column_coms > nb_rows] = 0
     if meta.calibrated_spectra:
         shifts[~has_signal] = 0
+
+    if plot_3308:
+        # Return the empirical smoothed trace instead of the shifts
+        return smooth_coms, new_center
 
     if return_trace:
         # For invalid/empty columns the applied shift is deliberately zero;

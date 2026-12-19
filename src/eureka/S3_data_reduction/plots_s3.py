@@ -18,6 +18,7 @@ warnings.filterwarnings("ignore", message='Ignoring specified arguments in '
 
 from ..lib import plots, util
 from .source_pos import gauss
+from .straighten import find_column_median_shifts
 
 
 @plots.apply_style
@@ -713,9 +714,8 @@ def median_frame(data, meta, m, medflux, order=None):
                vmin=vmin, vmax=vmax, interpolation='nearest',
                extent=[xmin, xmax, ymin, ymax], cmap=cmap)
 
-    # Overplot nominal spectral trace for NIRISS SOSS
-    # (TODO: Probably also useful for NIRSpec, etc.)
-    if meta.inst == "niriss":
+    # Plot spectral traces over median frame
+    if meta.inst == "niriss":  # nominal trace for NIRISS/SOSS
         fmt = ["--", ":", "-."]
         for trace_order in meta.orders:
             x = data.flux.x.values
@@ -726,6 +726,23 @@ def median_frame(data, meta, m, medflux, order=None):
             plt.plot(x, trace_plot, c="white", lw=2)
             plt.plot(x, trace_plot, fmt[trace_order-1], color='k', lw=1,
                      label=f"Trace Order {trace_order}")
+    else:  # NIRSpec, NIRCam, MIRI
+        try:
+            # identify empirical smoothed center-of-mass trace
+            smooth_coms, new_center = find_column_median_shifts(
+                data.medflux, meta, m, plot_3308=True)
+        except ValueError as e:
+            # Don't let a failed trace fit stop the reduction just because of
+            # this diagnostic overplot
+            warnings.warn(f'Could not overplot the spectral trace on Fig '
+                          f'3308: {e}')
+        else:
+            # overplot empirical trace
+            plt.plot(data.x.values, smooth_coms+meta.ywindow[0], c="white",
+                     lw=2)
+            plt.plot(data.x.values, smooth_coms+meta.ywindow[0], "--k", lw=1,
+                     label="Spectral Trace")
+    if plt.gca().get_legend_handles_labels()[0]:
         plt.legend()
     plt.xlim(xmin, xmax)
     plt.ylim(ymin, ymax)
