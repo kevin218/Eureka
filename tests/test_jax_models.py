@@ -1647,7 +1647,9 @@ def test_phase_variation_plots_skip_masked_exposures(tmp_path, nbin_plot,
         hide_plots=True,
         verbose=False,
         ncpu=1,
-        lsq_method="BFGS",
+        # A gradient-free method avoids platform-dependent BFGS precision
+        # loss at the optimum of this noise-free, one-parameter fit.
+        lsq_method="Powell",
     )
     meta.set_defaults()
     (tmp_path / "figs").mkdir()
