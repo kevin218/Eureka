@@ -14,6 +14,7 @@ Eureka! currently defines optional dependency groups including:
 
 - `jwst`
 - `hst`
+- `jaxns`
 - `docs`
 - `test`
 - `jupyter`
@@ -112,6 +113,35 @@ that the same NumPy version can be used with every optional dependency group.
 NumPy has no package-wide upper bound. The maintained fleck fork extracts
 scalar spot coordinates explicitly and supports NumPy 2.4 in both transit
 modes and plotting.
+
+## ArviZ compatibility
+
+Stage 5 NUTS diagnostics currently require `arviz>=0.21,<1`. ArviZ 1.0
+replaced `InferenceData` and changed the trace-plotting API, so allowing that
+major release requires a separate migration of the diagnostics code.
+
+## JAX compatibility
+
+Stage 5 uses the maintained Harmonica fork pinned in `pyproject.toml` for
+JAX-compatible custom-call lowering. Upstream Harmonica's `main` branch
+still uses removed JAX/XLA interfaces, so substituting that branch breaks
+imports in a fresh environment. The oldest-practical constraints record
+the tested JAX 0.5 / NumPyro 0.19 stack; the latest-dependency lane can use
+newer releases without a package-wide JAX upper bound.
+
+The optional `jaxns` extra enables Stage 5 nested sampling with JAXNS 3.
+It also requires NumPyro 0.21 or later for compatibility with newer JAX
+releases. The latest-dependency pytest job installs this extra. The
+oldest-practical job uses JAX 0.5 for the other fitters.
+
+The generated environment targets `linux-64`, `osx-arm64`, and `osx-64`,
+and installs JAX and CPU jaxlib from conda-forge. Upstream JAX stopped
+publishing Intel macOS wheels with version 0.5. The Intel installation
+helper uses the generated environment, installing celerite2 from
+conda-forge and building Batman and Catwoman against the environment's
+NumPy before installing the remaining pip dependencies. The Intel CI
+job validates this full environment with Python 3.12 and exercises the
+Stage 5 fitter dispatch tests.
 
 ## CI expectations
 

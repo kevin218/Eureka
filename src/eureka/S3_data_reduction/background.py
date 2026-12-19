@@ -40,9 +40,9 @@ def BGsubtraction(data, meta, log, m, isplots=0, group=None):
     if meta.bg_deg is None or meta.skip_bg:
         # Need to skip doing background subtraction
         log.writelog('  Skipping background subtraction...',
-                     mute=(not meta.verbose))
-        data['bg'] = (list(data.coords.keys()), np.zeros_like(data.flux))
-        data['bg'].attrs['flux_units'] = data['flux'].attrs['flux_units']
+                     mute=not meta.verbose)
+        data['bg'] = (data.flux.dims, np.zeros_like(data.flux))
+        data.bg.attrs['flux_units'] = data.flux.attrs['flux_units']
         return data
 
     # Load instrument module

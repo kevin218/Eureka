@@ -41,7 +41,8 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "License :: OSI Approved :: MIT License",
-    "Operating System :: OS Independent",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: POSIX :: Linux",
 ]
 dynamic = ["version", "dependencies", "optional-dependencies"]
 
@@ -113,6 +114,8 @@ platforms = ["linux-64", "osx-64", "osx-arm64"]
 dependencies = [
     { conda = "python>=3.11,<3.15" },
     { conda = "pip" },
+    { conda = "setuptools" }, # Needed for Intel transit extension builds
+    { conda = "wheel" },
     { conda = "libopenblas=*=openmp*" },
     { conda = "libblas=*=*openblas*" },
     { conda = "liblapack=*=*openblas*" },
@@ -137,15 +140,24 @@ dependencies = [
     "shapely",
     "tqdm",
 
+    { pip = "arviz>=0.21,<1" }, # NUTS diagnostics use the pre-1.0 InferenceData and plotting APIs
     { pip = "astraeus-io" },
     { pip = "batman-package" },
     { pip = "catwoman>=1.1.0" }, # Fixes incompatible C pointers rejected by modern GCC
-    { pip = "celerite2" }, # Needed for GP
+    { pip = "celerite2" }, # GP dependency; Intel installer uses conda-forge
     { pip = "crds" },
     { pip = "exotic-ld @ git+https://github.com/Exo-TiC/ExoTiC-LD.git@8dad8db" }, # Pin needed for pkg_resources deprecation
     { pip = "fleck @ git+https://github.com/taylorbell57/fleck.git@numpy_v2" }, # NumPy 2 compatibility fixes
     { pip = "george" }, # Needed for GP
-    { pip = "planet-harmonica @ git+https://github.com/Exo-TiC/harmonica@main" }, # PyPI build currently only supports for python 3.8 -- 3.10
+    "jax>=0.5", # Use conda-forge JAX in the generated environment
+    { conda = "jaxlib=*=cpu*" },
+    { pip = "jaxoplanet>=0.1.0" },
+    { pip = "numpyro>=0.19" },
+    { pip = "optimistix>=0.1.0" },
+    { pip = "specutils>=1.20" },
+    { pip = "tinygp" },
+    { pip = "pastasoss>=1.2.4" }, # Lower limit needed for numpy>=2
+    { pip = "planet-harmonica @ git+https://github.com/Exo-TiC/harmonica@f764a7c8f5b173661cab722aeebdbfa98c4e0487" }, # JAX-compatible lowering and radius handling
     { pip = "setuptools_scm>=6.2" }, # Needed when importing from a source tree without generated version.py
     { pip = "stdatamodels>=5.0.2" },
     { pip = "svo_filters>=0.5.3" }, # Lower limit needed for pkg_resources deprecation
@@ -153,7 +165,12 @@ dependencies = [
 ]
 
 [tool.unidep.optional_dependencies]
+jaxns = [
+    { pip = "jaxns>=3,<4" }, # Stage 5 JAX nested sampling uses the v3 API
+    { pip = "numpyro>=0.21" }, # Older NumPyro cannot import with current JAX
+]
 jwst = [
+    { conda = "numpy>=2" }, # JWST 3 requires NumPy 2
     { pip = "jwst==3.0.0" }, # Pinned due to CRDS/stcal compatibility requirements
     { pip = "stcal>=1.19.1" }, # Lower limit implied by jwst 3.0.0
 ]
