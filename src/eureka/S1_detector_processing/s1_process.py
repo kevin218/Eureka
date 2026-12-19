@@ -58,6 +58,10 @@ def rampfitJWST(eventlabel, ecf_path=None, input_meta=None):
     # Create list of file segments
     meta = util.readfiles(meta)
 
+    # Note whether NIRISS GLBS was requested, since it will be overridden
+    niriss_glbs = (meta.inst == 'niriss' and
+                   bool(getattr(meta, 'grouplevel_bg', False)))
+
     # First apply any instrument-specific defaults
     if meta.inst == 'miri':
         meta.set_MIRI_defaults()
@@ -77,6 +81,13 @@ def rampfitJWST(eventlabel, ecf_path=None, input_meta=None):
     log.writelog(f'  Found {meta.num_data_files} data file(s) ending '
                  f'in {meta.suffix}.fits', mute=(not meta.verbose))
     log.writelog(f"Output directory: {meta.outputdir}")
+
+    if niriss_glbs:
+        # Make sure this override is recorded in the log, not only in stderr
+        log.writelog('WARNING: grouplevel_bg = True is not supported for '
+                     'NIRISS in Stage 1 and has been set to False. Standard '
+                     'background subtraction is performed in Stage 3 '
+                     'instead.')
 
     # Copy ecf
     log.writelog('Copying S1 control file')
