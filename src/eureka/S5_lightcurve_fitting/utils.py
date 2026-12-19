@@ -92,16 +92,10 @@ def load_spot_contrasts(model, path, log=None, *, contrast_names=('spotcon',)):
         raise ValueError(f'The spot contrast file must have {expected}.')
 
     updates = {}
-    for position, chan in enumerate(model.fitted_channels):
-        if model.paramtitles is not None and model.longparamlist is not None:
-            keys = dict(zip(model.paramtitles, model.longparamlist[position]))
-        else:
-            wl = model.wl_groups[position]
-            keys = {name: resolve_param_key(name, model.parameters,
-                                            channel=chan, wl=wl)
-                    for name in columns}
+    for chan, wl in zip(model.fitted_channels, model.wl_groups):
         for name, col in columns.items():
-            key = keys.get(name)
+            key = resolve_param_key(name, model.parameters, channel=chan,
+                                    wl=wl)
             if key in model.parameters.dict:
                 updates[key] = values[chan, col]
             elif ncolumns > 1:

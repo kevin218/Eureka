@@ -84,7 +84,8 @@ class GPModel(Model):
         # Inherit from Model class
         super().update(newparams, **kwargs)
         self.unc_fit = update_uncertainty(newparams, self.nints, self.unc,
-                                          self.freenames, self.nchannel_fitted)
+                                          self.freenames, self.nchannel_fitted,
+                                          model=self)
 
     def eval(self, fit_lc, channel=None, gp=None, **kwargs):
         """Compute the GP predictive mean of residuals.

@@ -198,31 +198,16 @@ def build_planet_body(
     #   phi(t_ecl) = 0  -> phase0 = -2*pi*t_ecl/P
     phase0 = -2. * jnp.pi * (t_ecl / per)
 
-    # Gather the resolved Yl_m coefficients.
-    planet_Ylm_dict: Dict[tuple[int, int], jnp.ndarray] = {
-        (0, 0): jnp.array(1.)}
-    planet_Ylm_temp: Dict[tuple[int, int], jnp.ndarray] = {
-        (0, 0): jnp.array(1.)}
-
+    harmonics = {}
     for key, val in astro.items():
         match = re.fullmatch(r'Y(\d+)_(-?\d+)(?:_pl\d+)?(?:_ch\d+)?',
                              canonical_harmonic_name(key))
         if match:
             ell = int(match.group(1))
             mm = int(match.group(2))
-            planet_Ylm_dict[(ell, mm)] = jnp.asarray(val)
-            planet_Ylm_temp[(ell, mm)] = jnp.asarray(val)
+            harmonics[(ell, mm)] = jnp.asarray(val)
 
-    # Normalize Y_00 so that the phase-curve amplitude matches fp
-    planet_Ylm_temp_obj = Ylm(planet_Ylm_temp)
-    planet_surface_temp = Surface(y=planet_Ylm_temp_obj,
-                                  period=per, phase=phase0)
-    scale = astro['fp'] / surface_light_curve(planet_surface_temp,
-                                              theta=0.)
-
-    planet_Ylm_obj = Ylm(planet_Ylm_dict)
-    planet_surface = Surface(y=planet_Ylm_obj, period=per, phase=phase0,
-                             amplitude=scale, normalize=False)
+    planet_surface = build_planet_surface(harmonics, astro['fp'], per, phase0)
 
     # Solve Keplerian equation for the system mass, as in the transit model
     a_m = astro['a'] * astro['Rs'] * jnp_Rsun
@@ -244,6 +229,22 @@ def build_planet_body(
         omega_peri=astro['w_rad'],
     )
     return planet
+
+
+def build_planet_surface(harmonics, fp, period=None, phase=0.):
+    """Construct a surface with disk-integrated flux fp at eclipse."""
+    coefficients = Ylm({(0, 0): jnp.array(1.), **harmonics})
+    reference = Surface(y=coefficients, period=period, phase=phase)
+    scale = fp / surface_light_curve(reference, theta=0.)
+    return Surface(y=coefficients, period=period, phase=phase,
+                   amplitude=scale, normalize=False)
+
+
+def planet_surface_flux(surface, theta):
+    """Evaluate the unocculted disk-integrated flux at rotation angles."""
+    theta = jnp.asarray(theta)
+    return jax.vmap(lambda angle: surface_light_curve(surface, theta=angle))(
+        theta.ravel()).reshape(theta.shape)
 
 
 def evaluate_starry_model_jax(
@@ -512,10 +513,7 @@ class JaxoplanetStarryModel(JaxModel):
             astro = compute_astroparams(params, channel=chan, pid=pid,
                                         wl=self._wl_for_chan(chan))
             surface = build_planet_body(astro).surface
-            flux = jax.vmap(
-                lambda angle: surface_light_curve(surface, theta=angle)
-            )(angles.ravel()).reshape(angles.shape)
-            fluxes.append(flux)
+            fluxes.append(planet_surface_flux(surface, angles))
         return fluxes[0] if len(fluxes) == 1 else jnp.stack(fluxes)
 
     def eval(

@@ -1,10 +1,23 @@
+from types import SimpleNamespace
+
 import numpy as np
 from scipy.stats import norm
 
 from ..lib.split_channels import get_trim
+from ..lib.util import resolve_param_key
 
 
-def update_uncertainty(theta, nints, unc, freenames, nchannel_fitted):
+def scatter_keys(parameters, channel, wl=0):
+    """Return the configured absolute and multiplicative scatter keys."""
+    keys = []
+    for name in ('scatter_ppm', 'scatter_mult'):
+        key = resolve_param_key(name, parameters, channel=channel, wl=wl)
+        keys.append(key if key in parameters.dict else None)
+    return tuple(keys)
+
+
+def update_uncertainty(theta, nints, unc, freenames, nchannel_fitted, *,
+                       model=None):
     """Compute updated uncertainty array when inflating errors during fitting.
 
     Parameters
@@ -19,6 +32,8 @@ def update_uncertainty(theta, nints, unc, freenames, nchannel_fitted):
         The names of the fitted parameters.
     nchannel_fitted : int
         The total number of fitted channels.
+    model : Model, optional
+        Updated model supplying the complete EPF and fitted wavelength groups.
 
     Returns
     -------
@@ -26,16 +41,25 @@ def update_uncertainty(theta, nints, unc, freenames, nchannel_fitted):
         The updated values for the uncertainty array.
     """
     unc_fit = np.ma.copy(unc) if np.ma.isMaskedArray(unc) else np.copy(unc)
-    values = dict(zip(freenames, theta))
-    for chan in range(nchannel_fitted):
-        trim1, trim2 = get_trim(nints, chan)
-        suffix = '' if chan == 0 else f'_ch{chan}'
-        mult = values.get(f'scatter_mult{suffix}', values.get('scatter_mult'))
-        ppm = values.get(f'scatter_ppm{suffix}', values.get('scatter_ppm'))
+    if model is None:
+        parameters = SimpleNamespace(dict=dict(zip(freenames, theta)))
+        channels = range(nchannel_fitted)
+        groups = [0] * nchannel_fitted
+        values = parameters.dict
+    else:
+        parameters = model.parameters
+        channels = model.fitted_channels
+        groups = model.wl_groups
+        values = {key: entry[0] for key, entry in parameters.dict.items()
+                  if key.startswith(('scatter_ppm', 'scatter_mult'))}
+    for chan, wl in zip(channels, groups):
+        indices = (slice(None) if nchannel_fitted == 1 else
+                   slice(*get_trim(nints, chan)))
+        ppm, mult = scatter_keys(parameters, chan, wl)
         if ppm is not None:
-            unc_fit[trim1:trim2] = ppm * 1e-6
+            unc_fit[indices] = values[ppm] * 1e-6
         elif mult is not None:
-            unc_fit[trim1:trim2] *= mult
+            unc_fit[indices] *= values[mult]
 
     return unc_fit
 
@@ -61,15 +85,8 @@ def ln_like(theta, lc, model, freenames):
     """
     model.update(theta)
     model_lc = np.asarray(model.eval())
-    if hasattr(model, '_prepare_param_dict'):
-        from .jax_models.JaxModel import build_scatter_array_jax
-        lc.unc_fit = np.asarray(build_scatter_array_jax(
-            lc.unc, lc.time, lc.nints, model.fitted_channels,
-            model.nchannel_fitted, model.multwhite,
-            model._prepare_param_dict()))
-    else:
-        lc.unc_fit = update_uncertainty(theta, lc.nints, lc.unc, freenames,
-                                        lc.nchannel_fitted)
+    lc.unc_fit = update_uncertainty(theta, lc.nints, lc.unc, freenames,
+                                   lc.nchannel_fitted, model=model)
 
     if model.GP:
         ln_like_val = 0

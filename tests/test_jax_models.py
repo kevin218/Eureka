@@ -761,8 +761,13 @@ def test_starry_rejects_spot_column_without_epf_parameter(tmp_path):
     assert pars.spotcon.value == 0.95
 
 
-def test_stage5_rejects_starry_with_numpy_phase_curve(tmp_path):
-    """Check that starry is not mixed with NumPy-only planet models.
+@pytest.mark.parametrize('components, message', [
+    ('[starry,poet_pc]', "starry.*'poet_pc'"),
+    ('[starry,jaxoplanet]', 'Select one transit model'),
+])
+def test_stage5_rejects_incompatible_starry_components(tmp_path, components,
+                                                       message):
+    """Reject incompatible or duplicated physical components.
 
     Parameters
     ----------
@@ -777,12 +782,12 @@ def test_stage5_rejects_starry_with_numpy_phase_curve(tmp_path):
     log = SimpleNamespace(writelog=lambda *args, **kwargs: None)
     meta = S5MetaClass(
         spec_hw=1, bg_hw=2, fit_par='', fit_method='[lsq]',
-        eventlabel='synthetic', run_myfuncs='[starry,poet_pc]',
+        eventlabel='synthetic', run_myfuncs=components,
         sharedp=False, whitep=False, nints=[len(time)], isplots_S5=0,
         ydeg=2, topdir=str(tmp_path))
     meta.set_defaults()
     longnames, titles, names, pars = s5_fit.make_longparamlist(meta, pars, 1)
-    with pytest.raises(ValueError, match="starry.*'poet_pc'"):
+    with pytest.raises(ValueError, match=message):
         s5_fit.fit_channel(
             meta, np.ma.asarray(time), np.ma.ones(len(time)), 0,
             np.ma.asarray(np.full(len(time), 0.001)), 'synthetic', pars, log,
@@ -2071,3 +2076,102 @@ def test_mixed_stage5_transit_uses_wavelength_groups(tmp_path, monkeypatch):
                        pars, log, longnames, 'BJD', titles, names, 2,
                        None, None, None, None, None)
     assert checked == [True]
+
+
+def test_scoped_orbit_alias_does_not_shift_calibration_keys(tmp_path):
+    from eureka.S5_lightcurve_fitting.s5_fit import make_longparamlist
+
+    pars = parameters(rp=0.1, rprs_wl1=0.15, u1=0.2, u2=0.1, t0=0.,
+                      per=1., a=8., inc=87., Rs=1., limb_dark='quadratic',
+                      spotrad=0.1, spotcon=0.8, spotlat=12.)
+    meta = SimpleNamespace(multwhite=False, sharedp=True, wl_groups=[0, 1],
+                           run_myfuncs=['starry'])
+    names, titles, free, pars = make_longparamlist(meta, pars, 2)
+    contrasts = tmp_path / 'contrasts.txt'
+    np.savetxt(contrasts, [0.61, 0.73])
+    jm.JaxoplanetStarryModel(**config(
+        pars, nchannel_fitted=2, fitted_channels=[0, 1], wl_groups=[0, 1],
+        nints=[11, 11], paramtitles=titles, longparamlist=names,
+        freenames=free,
+        ld_from_file='ld.csv', ld_coeffs=np.array([[.31, .19], [.28, .14]]),
+        ydeg=1, spotcon_file=contrasts))
+    assert pars.t0.value == 0.
+    assert pars.u1.value == 0.31
+    assert pars.u2.value == 0.19
+    assert pars.spotlat.value == 12.
+    assert pars.spotcon.value == 0.61
+    assert pars.spotcon_ch1.value == 0.73
+
+
+@pytest.mark.parametrize('b', [0.4, 1.02])
+def test_eccentric_impact_parameter_matches_explicit_inclination(b):
+    cosi = b / 8. * (1. + .4) / (1. - .4**2)
+    inc = np.rad2deg(np.arccos(cosi))
+    common = dict(ecc=.4, w=90., a=8., rp=.1, t0=0., per=1., Rs=1.,
+                  limb_dark='uniform')
+    time = np.linspace(-.04, .04, 103)
+    cfg_b = config(parameters(b=b, **common), time=time)
+    model_b = jm.JaxoplanetModel(**cfg_b)
+    cfg_inc = config(orbit(inc=inc, **common), time=time)
+    model_inc = jm.JaxoplanetModel(**cfg_inc)
+    np.testing.assert_allclose(model_b.eval(), model_inc.eval(), atol=1e-12)
+    astro = compute_astroparams(model_inc._prepare_param_dict())
+    np.testing.assert_allclose(astro['b'], b, atol=1e-14)
+
+
+@pytest.mark.parametrize('ecc', [0., 1e-8, .25])
+def test_phase_curve_uses_fitted_eclipse_at_any_eccentricity(ecc):
+    pars = orbit(ecc=ecc, w=35., t_secondary=.6, AmpSin1=.15)
+    model = jm.SinusoidPhaseCurveModel(**config(pars, time=np.array([.6])))
+    np.testing.assert_allclose(model.eval(), [1.], atol=1e-12)
+
+
+@pytest.mark.parametrize('gp', [False, True])
+def test_phase_positivity_rejects_unphysical_draw(gp):
+    time = np.linspace(-.13, .13, 31)
+    flux = np.full(time.shape, 1.002)
+    unc = np.full_like(time, .0001)
+    pars = orbit(A=-15., m=-2.)
+    pars.AmpCos1 = .1, 'free', 0., 1., 'U'
+    cfg = config(pars, time=time, nints=[len(time)], freenames=['AmpCos1'],
+                 force_positivity=True)
+    phase = jm.SinusoidPhaseCurveModel(**cfg)
+    components = [jm.AstroModel([phase], **cfg)]
+    if gp:
+        lc = SimpleNamespace(flux=flux, unc=unc, unc_fit=unc)
+        components.append(jm.GPModel(['Matern32'], ['time'], lc, **cfg))
+    model = jm.CompositeJaxModel(components, **cfg, flux=flux, lc_unc=unc)
+    density = make_numpyro_composite_model(model)
+    data = (time, flux, unc)
+    # This proposal returned a flat curve of one under the former penalty.
+    old_grid = np.linspace(0., 2. * np.pi, 1000)
+    invalid = (1. + 1e-6) / (1. - np.min(np.cos(old_grid)))
+    assert np.isfinite(log_density(density, data, {}, {'AmpCos1': 0.})[0])
+    assert np.isfinite(log_density(density, data, {}, {'AmpCos1': .5})[0])
+    assert log_density(density, data, {}, {'AmpCos1': invalid})[0] == -np.inf
+    # This narrower negative interval falls between samples of the old grid.
+    near_boundary = log_density(density, data, {}, {'AmpCos1': .500000001})[0]
+    assert near_boundary == -np.inf
+
+
+def test_ordinary_tinygp_uses_fixed_and_group_scatter():
+    from eureka.S5_lightcurve_fitting.likelihood import ln_like
+
+    time = np.linspace(0., .1, 6)
+    unc = np.full(12, .001)
+    flux = np.r_[np.ones(6), 1. + .002 * np.array([1, -1] * 3)]
+    pars = parameters(A=-15., m=-2., c0=1., scatter_mult=2.)
+    pars.scatter_mult_wl2 = 1., 'free', .1, 10., 'U'
+    cfg = config(pars, time=time, nints=[6, 6], fitted_channels=[0, 1],
+                 nchannel_fitted=2, freenames=['scatter_mult_wl2'],
+                 wl_groups=[0, 2])
+    lc = SimpleNamespace(flux=flux, unc=unc, unc_fit=unc.copy(), time=time,
+                         nints=[6, 6], nchannel_fitted=2)
+    gp = models.GPModel(['Matern32'], ['time'], lc, gp_code_name='tinygp',
+                        **cfg)
+    model = models.CompositeModel([jm.PolynomialModel(**cfg), gp], **cfg)
+    values = [ln_like([mult], lc, model, cfg['freenames'])
+              for mult in (1., 4.)]
+    assert values[0] != pytest.approx(values[1])
+    np.testing.assert_allclose(lc.unc_fit, np.repeat([.002, .004], 6))
+    np.testing.assert_allclose(gp.unc_fit, lc.unc_fit)

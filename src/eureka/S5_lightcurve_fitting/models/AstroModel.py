@@ -185,33 +185,6 @@ class PlanetParams():
             if val is not None:
                 self.a = val
 
-        # b from inc (only if inc and a exist; validate inc range)
-        if self.b is None:
-            inc_value = _get_param('inc')
-            a_value = self.a
-            if (inc_value is not None) and (a_value is not None):
-                if not (0.0 <= inc_value <= 180.0):
-                    raise AssertionError(
-                        f"inc={inc_value}° is outside [0, 180]."
-                    )
-                self.b = a_value * lib.cos(inc_value * np.pi / 180.0)
-        # inc from b (domain-safe; clamp only tiny roundoff)
-        if self.inc is None:
-            b_value = _get_param('b')
-            a_value = self.a
-            if (b_value is not None and a_value is not None
-                    and a_value != 0):
-                tol = 1e-12
-                ratio = b_value / a_value
-                if not lib.isfinite(ratio):
-                    raise AssertionError('Invalid b/a: non-finite value.')
-                if ratio < -1.0 - tol or ratio > 1.0 + tol:
-                    raise AssertionError(
-                        'Inconsistent geometry: b/a outside [-1, 1].'
-                    )
-                ratio = min(1.0, max(-1.0, ratio))
-                self.inc = lib.arccos(ratio) * 180.0 / np.pi
-
         # Allow for (ecc, w) or (ecosw, esinw)
         if (self.ecosw is None) and self.ecc == 0:
             self.ecosw = 0.
@@ -231,6 +204,40 @@ class PlanetParams():
             if ecosw_val is not None and esinw_val is not None:
                 self.ecc = lib.sqrt(ecosw_val**2 + esinw_val**2)
                 self.w = lib.arctan2(esinw_val, ecosw_val) * 180.0 / np.pi
+
+        # Project the separation at inferior conjunction onto the sky.
+        ecc = 0. if self.ecc is None else self.ecc
+        w = 90. if self.w is None else self.w
+        distance = (self.a * (1. - ecc**2) /
+                    (1. + ecc * lib.sin(w * np.pi / 180.))
+                    if self.a is not None else None)
+
+        # b from inc (only if inc and a exist; validate inc range)
+        if self.b is None:
+            inc_value = _get_param('inc')
+            a_value = distance
+            if (inc_value is not None) and (a_value is not None):
+                if not (0.0 <= inc_value <= 180.0):
+                    raise AssertionError(
+                        f"inc={inc_value}° is outside [0, 180]."
+                    )
+                self.b = a_value * lib.cos(inc_value * np.pi / 180.0)
+        # inc from b (domain-safe; clamp only tiny roundoff)
+        if self.inc is None:
+            b_value = _get_param('b')
+            a_value = distance
+            if (b_value is not None and a_value is not None
+                    and a_value != 0):
+                tol = 1e-12
+                ratio = b_value / a_value
+                if not lib.isfinite(ratio):
+                    raise AssertionError('Invalid projected impact parameter.')
+                if ratio < -1.0 - tol or ratio > 1.0 + tol:
+                    raise AssertionError(
+                        'Impact parameter exceeds the conjunction distance.'
+                    )
+                ratio = min(1.0, max(-1.0, ratio))
+                self.inc = lib.arccos(ratio) * 180.0 / np.pi
 
         # Allow for fp or fpfs
         if self.fpfs is None:

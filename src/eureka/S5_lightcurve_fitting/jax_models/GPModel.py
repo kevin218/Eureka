@@ -193,8 +193,11 @@ class GPModel(JaxModel):
                 continue
             gp, indices = self._channel_gp(chan, param_dict, time, scatter)
             observed = jnp.asarray(self._data_for_channel(flux, chan))
-            residual = (observed[indices]
-                        - self._data_for_channel(fit_lc, chan)[indices])
+            predicted = self._data_for_channel(fit_lc, chan)[indices]
+            valid = jnp.isfinite(predicted)
+            numpyro.factor(f'valid_prediction_{chan}',
+                           jnp.where(jnp.all(valid), 0., -jnp.inf))
+            residual = observed[indices] - jnp.where(valid, predicted, 0.)
             if self.kernel_name == 'SHO':
                 quality = _gp_parameter(param_dict, 'Q', chan)
                 support = jnp.where(_valid_quality(quality), 0., -jnp.inf)

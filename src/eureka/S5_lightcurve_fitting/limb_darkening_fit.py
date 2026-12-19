@@ -7,6 +7,8 @@ import inspect
 
 import numpy as np
 
+from ..lib.util import resolve_param_key
+
 
 def ld_profile(name='quadratic', latex=False, use_gen_ld='batman'):
     """Define the function to fit the limb darkening profile.
@@ -126,15 +128,14 @@ def configure_limb_darkening(model, *, ld_from_S4=None, ld_from_file=None,
 
     model.ld_array = ld_coeffs
     values = ld_coeffs[ncoeffs - 1] if ld_from_S4 else ld_coeffs
-    parameter_indices = {name: index
-                         for index, name in enumerate(model.paramtitles)}
     if log is not None:
         log.writelog('Using the following limb-darkening values:')
-    for position, chan in enumerate(model.fitted_channels):
+    for chan, wl in zip(model.fitted_channels, model.wl_groups):
         for index, name in enumerate(model.coeffs):
-            if name not in parameter_indices:
+            key = resolve_param_key(name, model.parameters, channel=chan,
+                                    wl=wl)
+            if key not in model.parameters.dict:
                 continue
-            key = model.longparamlist[position][parameter_indices[name]]
             value = values[chan][index]
             if log is not None:
                 log.writelog(f'{key}: {value}')

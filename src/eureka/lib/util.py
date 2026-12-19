@@ -1263,6 +1263,24 @@ def canonicalize_harmonic_parameters(params):
     return result
 
 
+def orbital_parameter_suffixes(pid=0, channel=0, wl=0):
+    """Order planet-specific and system fallbacks for orbital parameters."""
+    planet = f'_pl{pid}' if pid else ''
+    channel = f'_ch{channel}' if channel else ''
+    wavelength = f'_wl{wl}' if wl else channel
+    return tuple(dict.fromkeys((planet + wavelength, planet + channel,
+                               planet, wavelength, channel, '')))
+
+
+def resolve_parameter_group(params, names, suffixes):
+    """Select the most specific scope with an orbital parameterization."""
+    for suffix in suffixes:
+        values = {name: params.get(name + suffix) for name in names}
+        if any(value is not None for value in values.values()):
+            return values
+    return dict.fromkeys(names)
+
+
 def resolve_param_key(base, params, pid=0, channel=0, wl=0):
     """Resolve a parameter key with consistent suffix precedence.
 

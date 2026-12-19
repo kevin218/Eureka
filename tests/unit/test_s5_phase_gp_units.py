@@ -21,7 +21,7 @@ def test_sinusoid_phase_curve_matches_circular_orbit_formula():
     np.testing.assert_allclose(result, expected)
 
 
-def test_sinusoid_phase_curve_force_positivity_penalty():
+def test_sinusoid_phase_curve_rejects_negative_intrinsic_flux():
     """Physically invalid negative phase curves should return fit penalties."""
     params = _params(per=2.0, t0=0.0, t_secondary=0.0, inc=89.0, a=10.0,
                      ecc=0.0, w=90.0, AmpCos1=2.0, AmpSin1=0.0,
@@ -32,8 +32,7 @@ def test_sinusoid_phase_curve_force_positivity_penalty():
 
     result = model.eval()
 
-    assert np.all(result > 1e6)
-    np.testing.assert_allclose(result[0], result[1])
+    assert np.isnan(result).all()
 
 
 def test_sinusoid_phase_curve_matches_eccentric_true_anomaly_formula():
@@ -88,7 +87,7 @@ def test_poet_phase_curve_matches_cosine_terms_and_eclipse_normalization():
                      ecc=0.0, w=90.0, cos1_amp=0.2, cos1_off=90.0,
                      cos2_amp=0.1, cos2_off=180.0)
     model = models.PoetPCModel(parameters=params, num_planets=1)
-    model.time = np.array([0.0, 0.5, 1.0])
+    model.time = np.array([0.0, 0.4, 1.0])
 
     result = model.eval()
 
@@ -97,5 +96,5 @@ def test_poet_phase_curve_matches_cosine_terms_and_eclipse_normalization():
     t2 = 180*p/360 - 0.5
     expected = (0.2/2*np.cos(2*np.pi*(model.time+t1)/p) +
                 0.1/2*np.cos(4*np.pi*(model.time+t2)/p))
-    expected += 1 - expected[np.argmin(np.abs(model.time-0.5))]
+    expected += 1 - (0.2/2*np.cos(np.pi/2) + 0.1/2*np.cos(2*np.pi))
     np.testing.assert_allclose(result, expected)

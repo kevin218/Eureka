@@ -1,11 +1,68 @@
 from typing import Any, Dict, List, Optional
 
+import jax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
 from ...lib.split_channels import split
 from .AstroModel import compute_astroparams, orbital_phase_jax
 from .JaxModel import JaxModel
+
+
+def sinusoidal_flux(phi, cos1, sin1, cos2, sin2):
+    """Return the phase curve normalized to one at superior conjunction."""
+    return (1. + cos1 * (jnp.cos(phi) - 1.) + sin1 * jnp.sin(phi)
+            + cos2 * (jnp.cos(2. * phi) - 1.) + sin2 * jnp.sin(2. * phi))
+
+
+def _nonnegative_phase_curve(amps):
+    # With t = tan(phi/2), multiplying the phase curve by (1+t**2)**2
+    # gives a quartic. Two charts cover the full orbit with |t| <= 1.
+    c1, s1, c2, s2 = amps
+    first = jnp.array([1., 2.*s1 + 4.*s2, 2. - 2.*c1 - 8.*c2,
+                       2.*s1 - 4.*s2, 1. - 2.*c1])
+    second = first[::-1] * jnp.array([1., -1., 1., -1., 1.])
+
+    def minimum(coefficients):
+        p0, p1, p2, p3, p4 = coefficients
+
+        def derivative(t):
+            return ((4.*p4*t + 3.*p3)*t + 2.*p2)*t + p1
+
+        # The second derivative partitions the interval into monotonic
+        # pieces of the first derivative, each with at most one root.
+        a, b, c = 12.*p4, 6.*p3, 2.*p2
+        discriminant = b*b - 4.*a*c
+        q = -0.5 * (b + jnp.copysign(jnp.sqrt(jnp.maximum(discriminant, 0.)),
+                                     b))
+        linear_root = -c / jnp.where(b != 0., b, 1.)
+        quadratic = jnp.array([q / jnp.where(a != 0., a, 1.),
+                               c / jnp.where(q != 0., q, 1.)])
+        roots = jnp.where(
+            a != 0.,
+            jnp.where(discriminant >= 0., quadratic, 1.),
+            jnp.array([jnp.where(b != 0., linear_root, 1.), 1.]))
+        edges = jnp.concatenate((jnp.array([-1.]),
+                                 jnp.sort(jnp.clip(roots, -1., 1.)),
+                                 jnp.array([1.])))
+        sign = derivative(edges[:-1]) < 0.
+
+        def bisect(_, bounds):
+            left, right = bounds
+            middle = (left + right) / 2.
+            same_sign = (derivative(middle) < 0.) == sign
+            return (jnp.where(same_sign, middle, left),
+                    jnp.where(same_sign, right, middle))
+
+        left, right = jax.lax.fori_loop(0, 32, bisect,
+                                       (edges[:-1], edges[1:]))
+        points = jnp.concatenate((edges, (left + right) / 2.))
+        flux = (((p4*points + p3)*points + p2)*points + p1)*points + p0
+        tolerance = 8. * jnp.finfo(flux.dtype).eps * jnp.sum(
+            jnp.abs(coefficients))
+        return jnp.min(flux) >= -tolerance
+
+    return minimum(first) & minimum(second)
 
 
 def evaluate_sinusoid_phase_curve_jax(
@@ -81,22 +138,10 @@ def evaluate_sinusoid_phase_curve_jax(
 
             phi = orbital_phase_jax(astro, time)
 
-            phase_vars = (
-                1.
-                + amps[0] * (jnp.cos(phi) - 1.)
-                + amps[1] * jnp.sin(phi)
-                + amps[2] * (jnp.cos(2. * phi) - 1.)
-                + amps[3] * jnp.sin(2. * phi)
-            )
+            phase_vars = sinusoidal_flux(phi, *amps)
             if force_positivity:
-                grid = jnp.linspace(0., 2. * jnp.pi, 1000)
-                minimum = jnp.min(
-                    1. + amps[0] * (jnp.cos(grid) - 1.)
-                    + amps[1] * jnp.sin(grid)
-                    + amps[2] * (jnp.cos(2. * grid) - 1.)
-                    + amps[3] * jnp.sin(2. * grid))
-                phase_vars = jnp.where(minimum < 0.,
-                                       1e6 * jnp.abs(minimum), phase_vars)
+                phase_vars = jnp.where(_nonnegative_phase_curve(amps),
+                                       phase_vars, jnp.nan)
             lcpiece = lcpiece * phase_vars
 
         lcfinal = lcfinal.at[offset:offset + len(lcpiece)].set(lcpiece)

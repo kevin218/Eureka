@@ -5,7 +5,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from ..lib import plots, util
-from ..lib.split_channels import get_trim, split
+from ..lib.split_channels import split
+from .likelihood import update_uncertainty
 # from . import gradient_fitters
 from . import fitters, jax_fitters
 from .models import Model
@@ -59,7 +60,11 @@ class LightCurve(Model):
             which is required for multiprocessing.
         """
         # Initialize the model
-        Model.__init__(self, **kwargs)
+        fitted_channels = (np.arange(nchannel) if share or multwhite
+                           else [channel])
+        Model.__init__(self, parameters=parameters,
+                       fitted_channels=fitted_channels,
+                       nchannel_fitted=len(fitted_channels), **kwargs)
 
         self.name = name
         self.share = share
@@ -69,13 +74,6 @@ class LightCurve(Model):
         self.multwhite = multwhite
         self.nints = nints
         self.freenames = freenames
-        if self.share or self.multwhite:
-            self.nchannel_fitted = self.nchannel
-            self.fitted_channels = np.arange(self.nchannel)
-        else:
-            self.nchannel_fitted = 1
-            self.fitted_channels = np.array([self.channel])
-
         # Check data
         if len(time)*self.nchannel_fitted != len(flux) and not self.multwhite:
             raise ValueError('Time and flux axes must be the same length.')
@@ -98,23 +96,8 @@ class LightCurve(Model):
             self.unc = unc
         else:
             self.unc = np.array([np.nan]*len(self.time))
-        self.unc_fit = deepcopy(self.unc)
-
-        if hasattr(parameters, 'scatter_mult'):
-            for chan in range(self.nchannel_fitted):
-                trim1, trim2 = get_trim(nints, chan)
-                name = 'scatter_mult'
-                if chan > 0:
-                    name += f'_ch{chan}'
-                self.unc_fit[trim1:trim2] *= getattr(parameters, name).value
-        elif hasattr(parameters, 'scatter_ppm'):
-            for chan in range(self.nchannel_fitted):
-                trim1, trim2 = get_trim(nints, chan)
-                name = 'scatter_ppm'
-                if chan > 0:
-                    name += f'_ch{chan}'
-                self.unc_fit[trim1:trim2] *= \
-                    getattr(parameters, name).value/1e6
+        self.unc_fit = update_uncertainty(None, nints, self.unc, freenames,
+                                         self.nchannel_fitted, model=self)
 
         # Place to save the fit results
         self.results = []

@@ -10,6 +10,11 @@ from .AstroModel import compute_astroparams, orbital_phase_jax
 from .JaxModel import JaxModel
 
 
+def quasi_lambertian_flux(phi, gamma, offset_deg):
+    """Evaluate the quasi-Lambertian phase function in radians."""
+    return jnp.abs(jnp.cos(0.5 * (phi + jnp.deg2rad(offset_deg)))) ** gamma
+
+
 def evaluate_quasi_lambertian_phase_curve_jax(
     time_global: ArrayLike,
     nints: List[int],
@@ -82,8 +87,7 @@ def evaluate_quasi_lambertian_phase_curve_jax(
 
             phi = orbital_phase_jax(astro, time)
 
-            phase = 0.5 * (phi + offset_deg * jnp.pi / 180.)
-            phase_vars = jnp.abs(jnp.cos(phase)) ** gamma
+            phase_vars = quasi_lambertian_flux(phi, gamma, offset_deg)
 
             lcpiece = lcpiece * phase_vars
 

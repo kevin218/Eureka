@@ -1,4 +1,5 @@
 import copy
+import json
 import os
 import sys
 import time as time_pkg
@@ -200,7 +201,7 @@ def lsqfitter(lc, model, meta, log, calling_function='lsq', **kwargs):
 
     model.update(fit_params)
     lc.unc_fit = update_uncertainty(fit_params, lc.nints, lc.unc, freenames,
-                                    lc.nchannel_fitted)
+                                    lc.nchannel_fitted, model=model)
 
     # Save the fit ASAP
     save_fit(meta, lc, model, calling_function, t_results, freenames)
@@ -456,7 +457,7 @@ def emceefitter(lc, model, meta, log, **kwargs):
     model.update(fit_params)
     model.errs = dict(zip(freenames, errs))
     lc.unc_fit = update_uncertainty(fit_params, lc.nints, lc.unc, freenames,
-                                    lc.nchannel_fitted)
+                                    lc.nchannel_fitted, model=model)
 
     # Save the fit ASAP so plotting errors don't make you lose everything
     save_fit(meta, lc, model, 'emcee', t_results, freenames, samples)
@@ -1179,7 +1180,7 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
     model.update(fit_params)
     model.errs = dict(zip(freenames, errs))
     lc.unc_fit = update_uncertainty(fit_params, lc.nints, lc.unc, freenames,
-                                    lc.nchannel_fitted)
+                                    lc.nchannel_fitted, model=model)
 
     # Save the fit ASAP so plotting errors don't make you lose everything
     save_fit(meta, lc, model, fittername, t_results, freenames, samples)
@@ -1316,7 +1317,7 @@ def lmfitter(lc, model, meta, log, **kwargs):
 
     model.update(fit_params)
     lc.unc_fit = update_uncertainty(fit_params, lc.nints, lc.unc, freenames,
-                                    lc.nchannel_fitted)
+                                    lc.nchannel_fitted, model=model)
 
     # Save the fit ASAP
     save_fit(meta, lc, model, 'lmfitter', t_results, freenames)
@@ -1566,6 +1567,16 @@ def save_fit(meta, lc, model, fitter, results_table, freenames, samples=[],
     fname = f'S5_{fitter}_fitparams{channel_tag}'
     results_table.write(meta.outputdir+fname+'.csv', format='csv',
                         overwrite=False)
+
+    # Record the actual constants used by this fit, including values set by
+    # white-light propagation and channel-dependent calibration.
+    fixed = {name: np.asarray(entry[0]).item()
+             for name, entry in model.parameters.dict.items()
+             if entry[1] in ('fixed', 'independent') and
+             np.ndim(entry[0]) == 0}
+    fixed_path = meta.outputdir+f'S5_{fitter}_fixed{channel_tag}.json'
+    with open(fixed_path, 'w') as fd:
+        json.dump(fixed, fd)
 
     # Save the chain from the sampler using Astraeus (if a chain was provided)
     if len(samples) != 0:

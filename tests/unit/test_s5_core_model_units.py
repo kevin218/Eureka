@@ -96,7 +96,8 @@ def test_planet_params_resolves_aliases_geometry_and_limb_darkening():
 
     assert planet.rp == pytest.approx(0.11)
     assert planet.a == pytest.approx(15.0)
-    assert planet.inc == pytest.approx(np.degrees(np.arccos(0.3/15.0)))
+    cosi = 0.3 / 15.0 * (1. + 0.04) / (1. - 0.05**2)
+    assert planet.inc == pytest.approx(np.degrees(np.arccos(cosi)))
     assert planet.ecc == pytest.approx(0.05)
     assert planet.w == pytest.approx(np.degrees(np.arctan2(0.04, 0.03)))
     assert planet.fp == pytest.approx(0.001)

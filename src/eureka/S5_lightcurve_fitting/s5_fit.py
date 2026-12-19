@@ -551,6 +551,11 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
         return meta, params
 
     numpy_only = sorted(set(meta.run_myfuncs) & NUMPY_ONLY_ASTRO_MODELS)
+    transit_models = {'starry', 'jaxoplanet', 'batman_tr', 'catwoman_tr',
+                      'harmonica_tr', 'fleck_tr', 'poet_tr'}
+    transits = sorted(transit_models.intersection(meta.run_myfuncs))
+    if len(transits) > 1:
+        raise ValueError(f'Select one transit model, found {transits}.')
     if any(f in meta.fit_method for f in JAX_FITTERS):
         if numpy_only:
             raise ValueError(
@@ -622,7 +627,7 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
                           unc=flux_err, time_units=time_units,
                           name=eventlabel, share=meta.sharedp,
                           white=white, multwhite=meta.multwhite,
-                          nints=meta.nints)
+                          nints=meta.nints, wl_groups=meta.wl_groups)
 
     nchannel_fitted = lc_model.nchannel_fitted
     fitted_channels = lc_model.fitted_channels

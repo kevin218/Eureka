@@ -7,6 +7,14 @@ from .BatmanModels import BatmanEclipseModel, BatmanTransitModel
 from .Model import Model
 
 
+def poet_phase_flux(phi, amp1, offset1, amp2, offset2):
+    """Evaluate the POET phase curve normalized at the eclipse center."""
+    offset1 = np.deg2rad(offset1)
+    offset2 = 2. * np.deg2rad(offset2)
+    return (1. + amp1 / 2. * (np.ma.cos(phi + offset1) - np.cos(offset1))
+            + amp2 / 2. * (np.ma.cos(2. * phi + offset2) - np.cos(offset2)))
+
+
 class PoetTransitModel(BatmanTransitModel):
     """Transit Model"""
     def __init__(self, **kwargs):
@@ -118,16 +126,11 @@ class PoetPCModel(Model):
                     poet_params.t_secondary = get_ecl_midpt(poet_params)
 
                 # calculate the phase variations
-                p = poet_params.per
-                t1 = poet_params.cos1_off*p/360. - poet_params.t_secondary
-                t2 = poet_params.cos2_off*p/360. - poet_params.t_secondary
-                phaseVars = (poet_params.cos1_amp/2 *
-                             np.cos(2*np.pi*(time+t1)/p) +
-                             poet_params.cos2_amp/2 *
-                             np.cos(4*np.pi*(time+t2)/p))
-                # Apply normalizing offset
-                ieclipse = np.argmin(np.abs(time-poet_params.t_secondary))
-                phaseVars += 1 - phaseVars[ieclipse]
+                phi = 2. * np.pi * (time - poet_params.t_secondary)
+                phi /= poet_params.per
+                phaseVars = poet_phase_flux(
+                    phi, poet_params.cos1_amp, poet_params.cos1_off,
+                    poet_params.cos2_amp, poet_params.cos2_off)
 
                 # If requested, force positive phase variations
                 if self.force_positivity and np.ma.any(phaseVars < 0):

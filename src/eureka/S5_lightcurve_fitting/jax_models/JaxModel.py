@@ -1,5 +1,6 @@
 import re
 from copy import copy, deepcopy
+from types import SimpleNamespace
 
 import jax.numpy as jnp
 import numpy as np
@@ -11,6 +12,7 @@ from numpyro.distributions import (ImproperUniform, LogNormal, LogUniform,
 from ...lib.readEPF import Parameters
 from ...lib.split_channels import split
 from ...lib.util import canonicalize_harmonic_parameters
+from ..likelihood import scatter_keys
 from ..models.Model import CompositeModel, Model
 from ..utils import find_model_component
 
@@ -107,12 +109,7 @@ def channel_parameters(param_dict, fitted_channels, wl_groups):
 
 def scatter_ppm_key(param_dict, channel):
     """Return the configured absolute scatter parameter for a channel."""
-    key = 'scatter_ppm' if channel == 0 else f'scatter_ppm_ch{channel}'
-    if key in param_dict:
-        return key
-    if 'scatter_ppm' in param_dict:
-        return 'scatter_ppm'
-    return None
+    return scatter_keys(SimpleNamespace(dict=param_dict), channel)[0]
 
 
 def valid_uncertainties(unc, nints, fitted_channels, param_dict):
@@ -168,18 +165,14 @@ def build_scatter_array_jax(
     time = jnp.array(time)
 
     scatter_list = []
-    model_attrs = param_dict
+    parameters = SimpleNamespace(dict=param_dict)
 
     for c in range(nchannel_fitted):
         chan = fitted_channels[c]
         size = nints[chan] if multwhite and len(nints) > 1 else (
             nints[0] if multwhite else time.size)
 
-        suffix = '' if chan == 0 else f'_ch{chan}'
-        pname_ppm = scatter_ppm_key(model_attrs, chan)
-        pname_mult = f'scatter_mult{suffix}'
-        if pname_mult not in model_attrs:
-            pname_mult = 'scatter_mult'
+        pname_ppm, pname_mult = scatter_keys(parameters, chan)
 
         if nchannel_fitted == 1:
             unc = lc_unc
@@ -187,12 +180,12 @@ def build_scatter_array_jax(
             unc = split([lc_unc], nints, chan)[0]
 
         if pname_ppm is not None:
-            scatter = model_attrs[pname_ppm] * jnp.ones(size) / 1e6
-        elif pname_mult in model_attrs:
+            scatter = param_dict[pname_ppm] * jnp.ones(size) / 1e6
+        elif pname_mult is not None:
             good_unc = jnp.isfinite(unc)
             safe_unc = jnp.where(good_unc, unc, 0.)
             scatter = jnp.where(good_unc,
-                                safe_unc * model_attrs[pname_mult], jnp.nan)
+                                safe_unc * param_dict[pname_mult], jnp.nan)
         else:
             scatter = unc
 
@@ -625,8 +618,12 @@ def make_numpyro_composite_model(composite_model, time=None, flux=None,
             good = (valid_time & valid_covariates & jnp.isfinite(flux)
                     & good_unc)
             # Finite substitutes avoid NaNs in masked distribution operations.
-            mean = jnp.where(good, fit_lc, 0.)
-            scale = jnp.where(good, scatter, 1.)
+            valid = (jnp.isfinite(fit_lc) & jnp.isfinite(scatter)
+                     & (scatter > 0))
+            numpyro.factor('valid_prediction',
+                           jnp.where(jnp.all(~good | valid), 0., -jnp.inf))
+            mean = jnp.where(good & valid, fit_lc, 0.)
+            scale = jnp.where(good & valid, scatter, 1.)
             observed = jnp.where(good, flux, 0.)
             numpyro.sample('obs', Normal(mean, scale).mask(good), obs=observed)
 

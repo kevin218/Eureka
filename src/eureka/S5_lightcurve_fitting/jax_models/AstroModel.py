@@ -7,7 +7,8 @@ from jax.typing import ArrayLike
 from jaxoplanet.core.kepler import kepler
 
 from ...lib.split_channels import split
-from ...lib.util import canonicalize_harmonic_parameters
+from ...lib.util import (canonicalize_harmonic_parameters,
+                         orbital_parameter_suffixes, resolve_parameter_group)
 from ..limb_darkening_fit import ld_profile
 # Importing these here to give access to other differentiable models
 from ..models.AstroModel import get_ecl_midpt, true_anomaly  # NOQA: F401, E501
@@ -56,13 +57,8 @@ def compute_astroparams(
     param_dict = canonicalize_harmonic_parameters(param_dict)
     astro: Dict[str, Any] = {}
 
-    pid_suffix = f"_pl{pid}" if pid != 0 else ""
-    ch_suffix = f"_ch{channel}" if channel != 0 else ""
-
-    suffixes = (pid_suffix + ch_suffix, pid_suffix, ch_suffix, '')
-    wl_suffix = f'_wl{wl}' if wl else ch_suffix
-    group_suffixes = (pid_suffix + wl_suffix, pid_suffix + ch_suffix,
-                      pid_suffix, wl_suffix, ch_suffix, '')
+    suffixes = orbital_parameter_suffixes(pid, channel)
+    group_suffixes = orbital_parameter_suffixes(pid, channel, wl)
 
     def get_param(base_name: str, default: float = None, *,
                   candidates=suffixes) -> Any:
@@ -73,19 +69,12 @@ def compute_astroparams(
                 return param_dict[key]
         return default
 
-    def get_group(*names):
-        """Resolve competing parameterizations at the same specificity."""
-        for suffix in group_suffixes:
-            values = {name: param_dict.get(name + suffix) for name in names}
-            if any(value is not None for value in values.values()):
-                return values
-        return dict.fromkeys(names)
-
     # Core orbital and eclipse parameters
     for name in ('t0', 'per', 'w', 't_secondary'):
         astro[name] = get_param(name)
     for names in ASTRO_PARAMETER_GROUPS:
-        astro.update(get_group(*names))
+        values = resolve_parameter_group(param_dict, names, group_suffixes)
+        astro.update(values)
 
     # Limb-darkening
     for i in range(1, 5):
@@ -189,7 +178,6 @@ def compute_astroparams(
         esinw = esinw + jnp.where(circular, CIRCULAR_ESINW_SHIFT, 0.)
         astro["ecc"] = jnp.sqrt(ecosw**2 + esinw**2)
         astro["w"] = jnp.arctan2(esinw, ecosw) * 180. / jnp.pi
-        astro["circular"] = circular
     elif astro.get("ecc") is not None:
         if astro['w'] is None:
             astro['w'] = 90.
@@ -197,29 +185,29 @@ def compute_astroparams(
         w_rad = astro["w"] * jnp.pi / 180.
         astro["ecosw"] = ecc * jnp.cos(w_rad)
         astro["esinw"] = ecc * jnp.sin(w_rad)
-        astro["circular"] = ecc == 0.
     elif astro.get("ecc") is None:
         # Default to circular orbit
         astro["ecc"] = 0.
         astro["w"] = 90.
         astro["ecosw"] = 0.
         astro["esinw"] = 0.
-        astro["circular"] = True
 
     # Impact parameter / inclination conversion
+    distance = (astro['a'] * (1. - astro['ecc']**2) / (1. + astro['esinw'])
+                if astro['a'] is not None else None)
     if (
         astro.get("b") is None
         and astro.get("a") is not None
         and astro.get("inc") is not None
     ):
-        astro["b"] = astro["a"] * jnp.cos(astro["inc"] * jnp.pi / 180.)
+        astro["b"] = distance * jnp.cos(astro["inc"] * jnp.pi / 180.)
     elif (
         astro.get("inc") is None
         and astro.get("a") is not None
         and astro.get("b") is not None
     ):
         astro["inc"] = (
-            jnp.arccos(astro["b"] / astro["a"]) * 180. / jnp.pi
+            jnp.arccos(astro["b"] / distance) * 180. / jnp.pi
         )
     elif (
         astro.get("inc") is None and
@@ -299,23 +287,22 @@ def orbital_phase_jax(astro, time):
     """Phase relative to eclipse, including eccentric Keplerian motion."""
     ecc = astro['ecc']
     omega = astro['w_rad']
-    f_transit = jnp.pi / 2. - omega
-    e_transit = 2. * jnp.arctan2(
-        jnp.sqrt(1. - ecc) * jnp.sin(f_transit / 2.),
-        jnp.sqrt(1. + ecc) * jnp.cos(f_transit / 2.))
-    m_transit = e_transit - ecc * jnp.sin(e_transit)
-    mean_anomaly = m_transit + 2. * jnp.pi * \
-        (time - astro['t0']) / astro['per']
+    epoch = astro.get('t_secondary')
+    reference_anomaly = 3. * jnp.pi / 2. - omega
+    if epoch is None:
+        epoch = astro['t0']
+        reference_anomaly -= jnp.pi
+    mean_anomaly = (_mean_anomaly(reference_anomaly, ecc) +
+                    2. * jnp.pi * (time - epoch) / astro['per'])
     sin_f, cos_f = kepler(mean_anomaly, ecc)
-    eccentric_phase = jnp.arctan2(sin_f, cos_f) + omega + jnp.pi / 2.
-    t_secondary = astro.get('t_secondary')
-    if t_secondary is None:
-        # For circular orbits this matches the linear phase modulo 2 pi and
-        # keeps eccentricity-vector derivatives at the circular point.
-        return eccentric_phase
-    circular_phase = 2. * jnp.pi * (time - t_secondary) / astro['per']
-    return jnp.where(astro.get('circular', ecc == 0.), circular_phase,
-                     eccentric_phase)
+    return jnp.arctan2(sin_f, cos_f) + omega + jnp.pi / 2.
+
+
+def _mean_anomaly(anomaly, ecc):
+    eccentric_anomaly = 2. * jnp.arctan2(
+        jnp.sqrt(1. - ecc) * jnp.sin(anomaly / 2.),
+        jnp.sqrt(1. + ecc) * jnp.cos(anomaly / 2.))
+    return eccentric_anomaly - ecc * jnp.sin(eccentric_anomaly)
 
 
 def eclipse_midpoint_jax(astro, use_t_secondary=True):
@@ -339,14 +326,8 @@ def eclipse_midpoint_jax(astro, use_t_secondary=True):
     ecc = astro['ecc']
     omega = astro['w_rad']
 
-    def mean_anomaly(anomaly):
-        eccentric_anomaly = 2. * jnp.arctan2(
-            jnp.sqrt(1. - ecc) * jnp.sin(anomaly / 2.),
-            jnp.sqrt(1. + ecc) * jnp.cos(anomaly / 2.))
-        return eccentric_anomaly - ecc * jnp.sin(eccentric_anomaly)
-
-    transit = mean_anomaly(jnp.pi / 2. - omega)
-    eclipse = mean_anomaly(3. * jnp.pi / 2. - omega)
+    transit = _mean_anomaly(jnp.pi / 2. - omega, ecc)
+    eclipse = _mean_anomaly(3. * jnp.pi / 2. - omega, ecc)
     phase = jnp.mod(eclipse - transit, 2. * jnp.pi) / (2. * jnp.pi)
     return astro['t0'] + astro['per'] * phase
 
