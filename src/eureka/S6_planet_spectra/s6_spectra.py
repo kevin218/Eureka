@@ -463,6 +463,25 @@ def _saved_parameter_key(name, keys):
                  if util.canonical_harmonic_name(key) == canonical), None)
 
 
+def _spectrum_parameter_keys(name, full_keys, meta, channel_key):
+    """Resolve saved names in spectral channel order."""
+    canonical = util.canonical_harmonic_name(name)
+    if (channel_key == 'shared' and
+            re.fullmatch(r'Y\d+_-?\d+(?:_pl\d+)?', canonical)):
+        saved = SimpleNamespace(dict=util.canonicalize_harmonic_parameters(
+            dict.fromkeys(full_keys)))
+        groups = getattr(meta, 'wl_groups', None)
+        return [_saved_parameter_key(util.resolve_param_key(
+            canonical, saved, channel=channel,
+            wl=groups[channel] if groups is not None else 0), full_keys)
+                for channel in range(meta.nspecchan)]
+
+    candidates = [f'{name}_ch{c}' if c else name
+                  for c in range(meta.nspecchan)]
+    keys = [_saved_parameter_key(key, full_keys) for key in candidates]
+    return [key for key in keys if key is not None]
+
+
 def parse_s5_saves(meta, log, fit_methods, channel_key='shared'):
     """Read parameter estimates and errors from a Stage 5 fit summary CSV.
 
@@ -502,32 +521,30 @@ def parse_s5_saves(meta, log, fit_methods, channel_key='shared'):
 
     fitter = _select_s5_fitter(meta, fit_methods)
 
+    fname = f'S5_{fitter}_fitparams_{channel_key}.csv'
+    fitted_values = pd.read_csv(meta.inputdir+fname, escapechar='#',
+                                skipinitialspace=True)
+    full_keys = list(fitted_values['Parameter'])
+    keys = _spectrum_parameter_keys(y_param, full_keys, meta, channel_key)
+    if all(key is None for key in keys):
+        log.writelog(f'  Parameter {y_param} was not in the list of '
+                     'fitted parameters which includes:\n  ['
+                     + ', '.join(full_keys)+']')
+        log.writelog(f'  Skipping {y_param}')
+        return meta
+
     lowers = []
     uppers = []
     medians = []
-    errs = []
 
     if fitter in POSTERIOR_SAMPLERS:
-        fname = f'S5_{fitter}_fitparams_{channel_key}.csv'
-        fitted_values = pd.read_csv(meta.inputdir+fname, escapechar='#',
-                                    skipinitialspace=True)
-        full_keys = list(fitted_values["Parameter"])
-
-        fname = f'S5_{fitter}_samples_{channel_key}'
-
-        temp_keys = [y_param+f'_ch{c}' if c > 0 else y_param
-                     for c in range(meta.nspecchan)]
-        keys = [_saved_parameter_key(key, full_keys) for key in temp_keys]
-        keys = [key for key in keys if key is not None]
-        if len(keys) == 0:
-            log.writelog(f'  Parameter {y_param} was not in the list of '
-                         'fitted parameters which includes:\n  ['
-                         + ', '.join(full_keys)+']')
-            log.writelog(f'  Skipping {y_param}')
-            return meta
-
         for key in keys:
-            ind = np.where(fitted_values["Parameter"] == key)[0][0]
+            if key is None:
+                lowers.append(np.nan)
+                uppers.append(np.nan)
+                medians.append(np.nan)
+                continue
+            ind = full_keys.index(key)
             lowers.append(fitted_values["50th"][ind]
                           - fitted_values["16th"][ind])
             uppers.append(fitted_values["84th"][ind]
@@ -535,36 +552,14 @@ def parse_s5_saves(meta, log, fit_methods, channel_key='shared'):
             medians.append(fitted_values["50th"][ind])
 
         errs = np.array([lowers, uppers])
-        medians = np.array(medians)
     else:
-        fname = f'S5_{fitter}_fitparams_{channel_key}.csv'
-        fitted_values = pd.read_csv(meta.inputdir+fname, escapechar='#',
-                                    skipinitialspace=True)
-        full_keys = list(fitted_values["Parameter"])
-        temp_keys = [y_param+f'_ch{c}' if c > 0 else y_param
-                     for c in range(meta.nspecchan)]
-        keys = [_saved_parameter_key(key, full_keys) for key in temp_keys]
-        keys = [key for key in keys if key is not None]
-        if len(keys) == 0:
-            log.writelog(f'Parameter {y_param} was not in the list of '
-                         'fitted parameters which includes:\n['
-                         + ', '.join(full_keys)+']')
-            log.writelog(f'Skipping {y_param}')
-            return meta
-
-        medians = []
-        for key in keys:
-            ind = np.where(fitted_values["Parameter"] == key)[0][0]
-            if "50th" in fitted_values.keys():
-                medians.append(fitted_values["50th"][ind])
-            else:
-                medians.append(fitted_values["Mean"][ind])
-        medians = np.array(medians)
-
+        column = '50th' if '50th' in fitted_values else 'Mean'
+        medians = [np.nan if key is None else
+                   fitted_values[column][full_keys.index(key)] for key in keys]
         # Point estimates have no posterior uncertainties.
-        errs = np.ones((2, len(medians)))*np.nan
+        errs = np.full((2, len(medians)), np.nan)
 
-    meta.spectrum_median = medians
+    meta.spectrum_median = np.asarray(medians)
     meta.spectrum_err = errs
 
     return meta

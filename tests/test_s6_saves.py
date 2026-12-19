@@ -148,3 +148,24 @@ def test_harmonic_aliases_and_posterior_precedence(
     np.testing.assert_allclose(meta.spectrum_err, [[0.1], [0.1]])
     s6_spectra.parse_s5_saves(meta, RecordingLog(), ['lsq'], 'ch0')
     np.testing.assert_allclose(meta.spectrum_median, [0.9])
+
+
+def test_shared_harmonic_spectrum_uses_wavelength_and_channel_overrides(
+        tmp_path):
+    meta = sample_meta(tmp_path, 3)
+    meta.sharedp = True
+    meta.y_param = 'Y1_-1_pl1'
+    meta.y_param_basic = 'Y1_-1'
+    meta.wl_groups = [2, 0, 0]
+    (tmp_path / 'S5_nuts_fitparams_shared.csv').write_text(
+        'Parameter,16th,50th,84th\n'
+        'Y1_-1_pl1,0.1,0.2,0.3\n'
+        'Y1_-1_pl1_ch1,0.2,0.4,0.5\n'
+        'Y1-1_pl1_wl2,0.5,0.6,0.8\n'
+    )
+
+    s6_spectra.parse_s5_saves(meta, RecordingLog(), ['nuts'])
+
+    np.testing.assert_allclose(meta.spectrum_median, [0.6, 0.4, 0.2])
+    np.testing.assert_allclose(meta.spectrum_err,
+                               [[0.1, 0.2, 0.1], [0.2, 0.1, 0.1]])
