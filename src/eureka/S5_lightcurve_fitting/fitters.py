@@ -1583,12 +1583,20 @@ def save_fit(meta, lc, model, fitter, results_table, freenames, samples=[]):
             individual_models.append([comp.name, comp.eval(fit)])
     individual_models = np.array(individual_models, dtype=object)
 
-    model_lc = model.eval()
+    model_noGP = model.eval(incl_GP=False)
+    gp = model.GPeval(model_noGP)
+
+    model_sys = model.syseval()
+
+    # The GP is added to (phys*sys), so it must be removed before dividing
+    lcdata_cleaned = (lc.flux - gp)/model_sys
+
+    model_lc = model_noGP + gp
     residuals = lc.flux-model_lc
     astropytable.savetable_S5(meta.tab_filename_s5, meta, lc.time,
                               wavelengths[lc.fitted_channels],
                               wave_errs[lc.fitted_channels],
-                              lc.flux, lc.unc_fit, individual_models, model_lc,
-                              residuals)
+                              lc.flux, lcdata_cleaned, lc.unc_fit,
+                              individual_models, model_lc, residuals)
 
     return
