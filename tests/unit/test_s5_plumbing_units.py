@@ -663,7 +663,7 @@ def test_stage6_reads_saved_point_estimates(tmp_path, shared, fitter):
         component = _FlatModel(values=flux)
         model = models.CompositeModel(
             [component], time=time, nchannel_fitted=len(channels),
-            fitted_channels=channels)
+            fitted_channels=channels, parameters=_params(per=(2.5, 'fixed')))
         lc = SimpleNamespace(
             white=False, share=shared, channel=channels[0], nchannel=2,
             fitted_channels=channels, time=time, flux=flux, unc_fit=0.1*flux)
@@ -684,6 +684,9 @@ def test_stage6_reads_saved_point_estimates(tmp_path, shared, fitter):
     assert np.isnan(meta.spectrum_err).all()
     assert np.isnan(meta.upper_limits_3sig).all()
     assert not meta.upper_limits_bool.any()
+    meta.y_param = 'per'
+    np.testing.assert_allclose(
+        s6_spectra.load_s5_saves(meta, log, methods), [[2.5], [2.5]])
 
 
 def test_utils_rebin_spec_preserves_integrated_flux_for_constant_spectrum():
