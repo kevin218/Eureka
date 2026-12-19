@@ -2,6 +2,35 @@ import numpy as np
 
 from ..lib.readECF import MetaClass
 
+JAX_OPTIMIZERS = ('lsq_jax', 'optimistix')
+JAX_FITTERS = (*JAX_OPTIMIZERS, 'nuts', 'jaxns')
+
+
+def _parse_name_list(value):
+    """Return an ECF list of names as a list of complete strings.
+
+    MetaClass.read leaves unquoted lists such as ``[lsq_jax,nuts]`` as a
+    single string, which would otherwise make membership checks match
+    substrings or characters.
+
+    Parameters
+    ----------
+    value : str or iterable of str
+        The value read from the ECF.
+
+    Returns
+    -------
+    list of str
+        The individual names.
+    """
+    if isinstance(value, str):
+        value = value.strip()
+        if value.startswith('[') and value.endswith(']'):
+            value = value[1:-1]
+        value = value.split(',')
+    names = [str(name).strip().strip('\'"') for name in value]
+    return [name for name in names if name]
+
 
 class S5MetaClass(MetaClass):
     '''A class to hold Eureka! S5 metadata.
@@ -88,8 +117,8 @@ class S5MetaClass(MetaClass):
 
         # Fitted model details - must be passed in through the ECF
         self.fit_par = getattr(self, 'fit_par')
-        self.fit_method = getattr(self, 'fit_method')
-        self.run_myfuncs = getattr(self, 'run_myfuncs')
+        self.fit_method = _parse_name_list(getattr(self, 'fit_method'))
+        self.run_myfuncs = _parse_name_list(getattr(self, 'run_myfuncs'))
 
         # Fitted model details - can use some safe defaults
         self.num_planets = getattr(self, 'num_planets', 1)
@@ -140,6 +169,12 @@ class S5MetaClass(MetaClass):
         self.lsq_tol = getattr(self, 'lsq_tol', 1e-7)
         self.lsq_maxiter = getattr(self, 'lsq_maxiter', None)
 
+        # Optimistix inputs
+        self.optimistix_method = getattr(self, 'optimistix_method', 'BFGS')
+        self.optimistix_rtol = getattr(self, 'optimistix_rtol', 1e-7)
+        self.optimistix_atol = getattr(self, 'optimistix_atol', 1e-7)
+        self.optimistix_max_steps = getattr(self, 'optimistix_max_steps', 256)
+
         # emcee inputs
         self.old_chain = getattr(self, 'old_chain', None)
         self.lsq_first = getattr(self, 'lsq_first', False)
@@ -184,10 +219,63 @@ class S5MetaClass(MetaClass):
                 raise ValueError(
                     'run_pfrac must be between 0 and 1, exclusive.')
 
+        if 'jaxns' in self.fit_method:
+            self.jaxns_nlive = getattr(self, 'jaxns_nlive', None)
+            self.jaxns_max_samples = getattr(self, 'jaxns_max_samples', None)
+            self.jaxns_num_samples = getattr(self, 'jaxns_num_samples', 2000)
+            self.jaxns_seed = getattr(self, 'jaxns_seed', 1)
+            self.jaxns_remaining_evidence = getattr(
+                self, 'jaxns_remaining_evidence', 1e-3)
+            for setting in ('jaxns_nlive', 'jaxns_max_samples',
+                            'jaxns_num_samples'):
+                value = getattr(self, setting)
+                if value is None and setting != 'jaxns_num_samples':
+                    continue
+                if type(value) is not int or value <= 0:
+                    raise ValueError(f'{setting} must be a positive integer.')
+            if (type(self.jaxns_seed) is not int or
+                    not 0 <= self.jaxns_seed < 2**32):
+                raise ValueError('jaxns_seed must be an unsigned 32-bit '
+                                 'integer.')
+            if not 0 < self.jaxns_remaining_evidence < 1:
+                raise ValueError('jaxns_remaining_evidence must be between '
+                                 'zero and one, exclusive.')
+
+        # numpyro NUTS sampler settings
+        self.nuts_init_fitter = getattr(self, 'nuts_init_fitter', None)
+        if (self.nuts_init_fitter is not None and
+                self.nuts_init_fitter not in JAX_OPTIMIZERS):
+            raise ValueError(
+                "nuts_init_fitter must be None, 'lsq_jax', or 'optimistix'.")
+        self.chains = getattr(self, 'chains', 3)
+        self.dense_mass = getattr(self, 'dense_mass', False)
+        self.nuts_regularize_mass_matrix = getattr(
+            self, 'nuts_regularize_mass_matrix', True)
+        if 'nuts' in self.fit_method:
+            # Must be provided in the ECF if relevant
+            self.run_nsteps = getattr(self, 'run_nsteps')
+            self.run_nburn = getattr(self, 'run_nburn')
+
+        # Starry eclipse mapping pixel-sampling parameters
+        self.pixelsampling = getattr(self, 'pixelsampling', False)
+        self.oversample = getattr(self, 'oversample', 3)
+        if self.pixelsampling:
+            # Must be provided in the ECF if relevant
+            self.ydeg = getattr(self, 'ydeg')
+            # Compute the number of pixels used in sampling
+            raise NotImplementedError(
+                'Pixel sampling has not been ported to jaxoplanet. '
+                'Set pixelsampling=False and fit Ylm coefficients instead.')
+        else:
+            self.ydeg = getattr(self, 'ydeg', None)
+            self.npix = 0
+
         # GP inputs
         self.kernel_inputs = getattr(self, 'kernel_inputs', ['time'])
         self.kernel_class = getattr(self, 'kernel_class', ['Matern32'])
-        self.GP_package = getattr(self, 'GP_package', 'celerite')
+        use_jax = any(f in self.fit_method for f in JAX_FITTERS)
+        default_gp = 'tinygp' if use_jax else 'celerite'
+        self.GP_package = getattr(self, 'GP_package', default_gp)
         self.useHODLR = getattr(self, 'useHODLR', False)
 
         # Plotting controls

@@ -106,18 +106,19 @@ def test_harmonica_spectra_handle_unequal_chains(
     assert np.isnan(meta.spectrum_err[:, 2]).all()
 
 
-def test_harmonica_shared_lsq_uses_channel_parameters(tmp_path,
-                                                      harmonica_model):
+@pytest.mark.parametrize('fitter', ['lsq', 'lsq_jax', 'optimistix'])
+def test_harmonica_shared_point_fit_uses_channel_parameters(
+        tmp_path, harmonica_model, fitter):
     meta = sample_meta(tmp_path, 2)
     meta.sharedp = True
     meta.y_param = 'morning_limb'
     meta.planetNumber = meta.channelNumber = 0
     meta.strings_angle = 60
     meta.strings_stepsize = 1
-    (tmp_path / 'S5_lsq_fitparams_shared.csv').write_text(
+    (tmp_path / f'S5_{fitter}_fitparams_shared.csv').write_text(
         'Parameter,Mean\nrp,0.1\nrp_ch1,0.2\n')
 
-    s6_spectra.compute_strings(meta, RecordingLog(), ['lsq'], 'morning')
+    s6_spectra.compute_strings(meta, RecordingLog(), [fitter], 'morning')
 
     np.testing.assert_allclose(meta.spectrum_median, [0.01, 0.04])
     assert np.isnan(meta.spectrum_err).all()

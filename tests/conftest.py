@@ -114,32 +114,57 @@ def keep_s4_output(pytestconfig):
     return pytestconfig.getoption("--keep-s4-output")
 
 
-def is_unit_test(item):
-    """Return True for tests stored under tests/unit."""
-    return 'unit' in Path(str(item.fspath)).parts
+# Collection groups, run in this order so that ``pytest -x`` stops on a cheap
+# failure before the slow instrument end-to-end tests start.
+FIRST_FILES = ('test_general.py', 'test_lightcurve_fitting.py')
+JAX_FILES = ('test_jax_models.py', 'test_jax_compilation.py')
+# The NIRSpec-based tests share data directories, so keep this order fixed.
+END_TO_END_FILES = ('test_MIRI.py', 'test_NIRCam.py', 'test_NIRSpec.py',
+                    'test_Photometry_NIRCam.py', 'test_WFC3.py',
+                    'test_NIRISS.py', 'test_S3opt.py', 'test_S4cal.py')
 
 
-def pytest_collection_modifyitems(items):
-    """Run unit tests, other general tests, stage regressions, then
-    instrument end-to-end tests."""
-    instrument_order = [
-        "test_MIRI", "test_NIRCam", "test_NIRSpec",
-        "test_NIRCamPhotometry", "test_NIRCamPhotometry_hex",
-        "test_WFC3", "test_NIRISS", "test_S3opt", "test_S4cal",
-    ]
-    instrument_rank = {name: rank
-                       for rank, name in enumerate(instrument_order)}
+def collection_order_key(item):
+    """Return the sort key that places an item in its collection group.
 
-    def test_order(item):
-        if is_unit_test(item):
-            return (0, 0)
-        name = getattr(item, "originalname", None) or item.name
-        if name in instrument_rank:
-            return (3, instrument_rank[name])
-        if "RegressionTests" in item.path.parts:
-            return (2, 0)
-        return (1, 0)
+    Parameters
+    ----------
+    item : pytest.Item
+        A collected test item.
 
-    # Stable sorting preserves collection order within each group and keeps
-    # every parametrized case, even when multiple items share a test name.
-    items.sort(key=test_order)
+    Returns
+    -------
+    tuple of int
+        The group index followed by the item's position within the group:
+        unit tests, general and light-curve fitting tests, other fast tests,
+        JAX model and compilation tests, regression tests, and finally the
+        instrument end-to-end tests.
+    """
+    path = Path(str(item.fspath))
+    if 'unit' in path.parts:
+        return (0, 0)
+    if path.name in FIRST_FILES:
+        return (1, FIRST_FILES.index(path.name))
+    if path.name in JAX_FILES:
+        return (3, JAX_FILES.index(path.name))
+    if 'RegressionTests' in path.parts:
+        return (4, 0)
+    if path.name in END_TO_END_FILES:
+        return (5, END_TO_END_FILES.index(path.name))
+    return (2, 0)
+
+
+def pytest_collection_modifyitems(session, config, items):
+    """Run fast tests first and the instrument end-to-end tests last.
+
+    Parameters
+    ----------
+    session : pytest.Session
+        The pytest session object.
+    config : pytest.Config
+        The pytest config object.
+    items : List[pytest.Item]
+        List of item objects.
+    """
+    # The sort is stable, so tests keep their collection order in a group.
+    items.sort(key=collection_order_key)

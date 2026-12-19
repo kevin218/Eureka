@@ -160,7 +160,7 @@ def exotic_ld(meta, spec, log, white=False):
         throughput_wavelengths, throughput = sld._read_sensitivity_data(mode)
         throughput_edges = throughput_wavelengths[[0, -1]]
         if (mode == 'JWST_NIRCam_F444' and
-                wavelength_range[-1][-1] > throughput_edges[1]/1e4):
+                wavelength_range[:, 1].max() > throughput_edges[1]):
             # Extrapolate throughput to the red edge of the filter if needed
             log.writelog("WARNING: Extrapolating ExoTiC-LD throughput file to "
                          "get closer to the red edge of the filter. "
@@ -170,7 +170,9 @@ def exotic_ld(meta, spec, log, white=False):
             ind_use = throughput_wavelengths > 42000
             poly = np.polyfit(throughput_wavelengths[ind_use],
                               throughput[ind_use], deg=7)
-            wav_poly = np.linspace(throughput_wavelengths[-1], 50450, 1000)
+            # Skip the first point to avoid repeating the join wavelength
+            wav_poly = np.linspace(throughput_wavelengths[-1], 50450,
+                                   1001)[1:]
             throughput_poly = np.polyval(poly, wav_poly)
             # Make sure the throughput is always > 0
             throughput_poly[throughput_poly < 0] = 0
@@ -218,6 +220,27 @@ def exotic_ld(meta, spec, log, white=False):
             wav_poly = np.linspace(2.733*1e4, throughput_wavelengths[0],
                                    10000, endpoint=False)
             throughput_poly = np.polyval(poly, wav_poly) - 0.015
+            # Make sure the throughput is always > 0
+            throughput_poly[throughput_poly < 0] = 0
+            # Prepend extrapolated throughput and then switch to custom
+            # throughput mode
+            custom_wavelengths = np.append(wav_poly, throughput_wavelengths)
+            custom_throughput = np.append(throughput_poly, throughput)
+            old_mode = mode
+            mode = 'custom'
+        elif (mode == 'JWST_MIRI_LRS' and
+                wavelength_range[:, 0].min() < throughput_edges[0]):
+            # Extrapolate throughput to the blue edge of the filter if needed
+            log.writelog("WARNING: Extrapolating ExoTiC-LD throughput file to "
+                         "get closer to the blue edge of the filter.")
+
+            # The following polynomial was estimated by TJB on Dec 19, 2025
+            ind_use = throughput_wavelengths < 100000
+            poly = np.polyfit(throughput_wavelengths[ind_use],
+                              throughput[ind_use], deg=3)
+            wav_poly = np.linspace(4e4, throughput_wavelengths[0], 1000,
+                                   endpoint=False)
+            throughput_poly = np.polyval(poly, wav_poly)
             # Make sure the throughput is always > 0
             throughput_poly[throughput_poly < 0] = 0
             # Prepend extrapolated throughput and then switch to custom

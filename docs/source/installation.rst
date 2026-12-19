@@ -14,9 +14,16 @@ There are two supported installation routes:
 - Install directly from GitHub with ``pip``.
 - Create the repository-managed conda environment from the generated
   ``environment.yml`` file, then install ``Eureka!`` into that environment.
+  Intel Macs use the same generated file with an installation helper.
 
 The examples below use the ``v1.5`` tag. If you prefer a different branch or
 tag, substitute that ref in the Git URL shown below.
+
+On an Intel Mac, use the :ref:`Intel macOS installation <intel-macos-install>`
+below for versions that include JAX-based Stage 5 fitting. Conda-forge
+provides Intel builds of JAX and jaxlib, which are required because JAX
+stopped publishing Intel macOS wheels starting with version 0.5. See the
+`JAX 0.5.0 release notes <https://docs.jax.dev/en/latest/changelog.html#jax-0-5-0-jan-17-2025>`_.
 
 If you are using a macOS device with an Apple Silicon processor (for example,
 M1), you may need to use the ``environment.yml`` route below because some pip
@@ -72,6 +79,8 @@ Optional dependency groups
 
 - ``jwst`` installs the packages needed to run Stages 1 and 2 on JWST data.
 - ``hst`` installs the packages needed to run Stage 3 on HST/WFC3 data.
+- ``jaxns`` installs the dependencies needed for JAX-based nested sampling
+  in Stage 5.
 - ``docs`` installs the dependencies needed to build the documentation.
 - ``test`` installs the local test tooling.
 - ``jupyter`` installs Jupyter and notebook-related tooling.
@@ -93,7 +102,9 @@ Installing with the repository ``environment.yml``
 The repository also includes an ``environment.yml`` file for users who want the
 repository-managed conda environment. This file is generated from
 ``pyproject.toml`` and should not be edited manually. It currently constrains
-the repository-managed conda environment to Python 3.11-3.15.
+the repository-managed conda environment to Python 3.11-3.14 on
+``linux-64`` and native Apple Silicon (``osx-arm64``). Python 3.12 is
+tested on Intel macOS (``osx-64``) using the installation helper below.
 
 This route is especially useful for contributors and for users who want the
 repository-managed environment. To install this way:
@@ -106,6 +117,26 @@ repository-managed environment. To install this way:
 	conda activate eureka
 	python -m pip install --no-deps .
 
+.. _intel-macos-install:
+
+Installing on Intel macOS
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For Intel Macs (``osx-64``), the installation helper creates a Python 3.12
+environment using the same generated ``environment.yml``. It installs
+celerite2 from conda-forge, which provides Intel builds, and builds Batman
+and Catwoman against the environment's NumPy 2 with the compiler flag needed
+to link their C inline functions before installing the remaining pip
+dependencies. Install the Xcode Command Line Tools
+(``xcode-select --install``) if they are missing. With the desired version
+of the Eureka! repository cloned, run:
+
+.. code-block:: bash
+
+	conda activate base
+	python ci/install_osx64.py
+	conda activate eureka
+	python -m pip install --no-deps .
 
 Upgrading your Eureka! installation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -118,6 +149,9 @@ support for upgrades performed that way. Remove the old environment and create a
 
 	conda env remove --name eureka
 	conda env create --file environment.yml
+
+On Intel macOS, recreate the environment by following the Intel installation
+steps above.
 
 Additional ExoTiC-LD Downloads
 ------------------------------

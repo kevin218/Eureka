@@ -4,7 +4,7 @@ import sys
 import time as time_pkg
 from functools import partial
 from io import StringIO
-from multiprocessing import Pool
+from multiprocessing import get_context
 
 import emcee
 import h5py
@@ -391,7 +391,8 @@ def emceefitter(lc, model, meta, log, **kwargs):
 
     # Initialize tread pool
     if meta.ncpu > 1:
-        pool = Pool(meta.ncpu)
+        # Spawn (not fork): forking after JAX starts its threads can deadlock
+        pool = get_context('spawn').Pool(meta.ncpu)
     else:
         meta.ncpu = 1
         pool = None
@@ -810,6 +811,19 @@ def initialize_emcee_walkers(meta, log, ndim, lsq_sol, freepars, prior1,
     u = np.where(priortype == 'U')[0]
     lu = np.where(priortype == 'LU')[0]
     n = np.where(priortype == 'N')[0]
+    ln = np.where(priortype == 'LN')[0]
+    if np.any(freepars[ln] <= 0):
+        raise ValueError('Parameters with log-normal priors must start at '
+                         'positive values.')
+    # Log-normal parameters are perturbed multiplicatively so that every
+    # walker stays positive.
+    ln_step = 0.1*prior2[ln]
+
+    def perturb(count):
+        walkers = freepars + step_size*np.random.randn(count, ndim)
+        walkers[:, ln] = freepars[ln]*np.exp(
+            ln_step*np.random.randn(count, len(ln)))
+        return walkers
     if lsq_sol is not None and lsq_sol.cov_mat is not None:
         step_size = np.diag(lsq_sol.cov_mat)
         if np.any(step_size == 0.):
@@ -860,8 +874,7 @@ def initialize_emcee_walkers(meta, log, ndim, lsq_sol, freepars, prior1,
                                     np.exp(prior1[lu[ind_min_LU]]))/2.
 
     # Generate the walker positions
-    pos = np.array([freepars + step_size*np.random.randn(ndim)
-                    for i in range(nwalkers)])
+    pos = perturb(nwalkers)
 
     # Make sure the walker positions obey the priors
     in_range = np.array([((prior1[u] <= ii).all() and (ii <= prior2[u]).all())
@@ -894,10 +907,7 @@ def initialize_emcee_walkers(meta, log, ndim, lsq_sol, freepars, prior1,
         else:
             remove_zeroth = False
             new_nwalkers = nwalkers-len(pos)
-        pos = np.append(pos, np.array([freepars +
-                                       step_size*np.random.randn(ndim)
-                                       for i in range(new_nwalkers)
-                                       ]).reshape(-1, ndim), axis=0)
+        pos = np.append(pos, perturb(new_nwalkers), axis=0)
         if remove_zeroth:
             pos = pos[1:]
         in_range = np.array([((prior1[u] <= ii).all() and
@@ -1057,7 +1067,8 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
 
     # Set up multiprocessing if applicable
     if meta.ncpu > 1:
-        pool = Pool(meta.ncpu)
+        # Spawn (not fork): forking after JAX starts its threads can deadlock
+        pool = get_context('spawn').Pool(meta.ncpu)
         queue_size = meta.ncpu
     else:
         meta.ncpu = 1
@@ -1403,7 +1414,7 @@ def group_variables(model):
                 # If prior bounds are specified but not the prior type
                 raise IndexError("If you want to specify prior parameters, you"
                                  " must also specify the prior type: 'U', 'LU'"
-                                 ", or 'N'.")
+                                 ", 'N', or 'LN'.")
             else:
                 # If no prior is specified,
                 # assume uniform prior with infinite bounds.
@@ -1520,7 +1531,8 @@ def load_old_fitparams(lc, meta, log, freenames, fitter):
     return oldfitparam
 
 
-def save_fit(meta, lc, model, fitter, results_table, freenames, samples=[]):
+def save_fit(meta, lc, model, fitter, results_table, freenames, samples=[],
+             *, sample_attrs=None):
     """Save a fit as a txt file as well as the entire chain if provided.
 
     Parameters
@@ -1539,6 +1551,8 @@ def save_fit(meta, lc, model, fitter, results_table, freenames, samples=[]):
         The list of fitted parameter names.
     samples : ndarray; optional
         The full chain from a sampling method, by default [].
+    sample_attrs : dict, optional
+        Run statistics to store as attributes of the sample dataset.
     """
     if lc.white:
         channel_tag = '_white'
@@ -1560,6 +1574,8 @@ def save_fit(meta, lc, model, fitter, results_table, freenames, samples=[]):
                                                name=freenames[i]))
                    for i in range(len(freenames))])
         ds = xrio.makeDataset(ds)
+        if sample_attrs is not None:
+            ds.attrs.update(sample_attrs)
         xrio.writeXR(fname, ds)
 
     # Directory structure should not use expanded HW values
