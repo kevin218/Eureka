@@ -17,6 +17,8 @@ from ..utils import find_model_component
 ASTRO_PARAMETER_GROUPS = (('a', 'ars'), ('rp', 'rprs'), ('rp2', 'rprs2'),
                           ('inc', 'b'), ('ecc', 'ecosw', 'esinw'),
                           ('fp', 'fpfs'))
+ASTRO_GROUPED_PARAMETERS = frozenset(name for group in ASTRO_PARAMETER_GROUPS
+                                     for name in group)
 
 
 def get_param_names(model):
@@ -88,6 +90,10 @@ def channel_parameters(param_dict, fitted_channels, wl_groups):
     param_dict = canonicalize_harmonic_parameters(param_dict)
     result = dict(param_dict)
     roots = {re.sub(r'_(?:ch|wl)\d+$', '', key) for key in param_dict}
+    # Orbital parameterizations are resolved as groups by compute_astroparams.
+    # Keep their original keys so wavelength and channel aliases stay distinct.
+    roots = {root for root in roots
+             if re.sub(r'_pl\d+$', '', root) not in ASTRO_GROUPED_PARAMETERS}
     for chan, wl in zip(fitted_channels, wl_groups):
         for root in roots:
             wl_key = f'{root}_wl{wl}'
@@ -95,17 +101,7 @@ def channel_parameters(param_dict, fitted_channels, wl_groups):
             if wl and wl_key in param_dict:
                 result[ch_key] = param_dict[wl_key]
             elif ch_key not in param_dict and root in param_dict:
-                base = re.sub(r'_pl\d+$', '', root)
-                pid = root[len(base):]
-                group = next((group for group in ASTRO_PARAMETER_GROUPS
-                              if base in group), (base,))
-                # Preserve global values even if channel zero uses a
-                # wavelength override. Do not synthesize an alias that
-                # would compete with an explicitly selected parameterization.
-                if not any(f'{name}{pid}_ch{chan}' in param_dict or
-                           (wl and f'{name}{pid}_wl{wl}' in param_dict)
-                           for name in group):
-                    result[ch_key] = param_dict[root]
+                result[ch_key] = param_dict[root]
     return result
 
 

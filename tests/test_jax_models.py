@@ -1270,6 +1270,40 @@ def test_wavelength_alias_does_not_change_global_fallback():
     )
 
 
+@pytest.mark.parametrize('wl_groups, radii', [([1, 0], [0.2, 0.15]),
+                                             ([0, 1], [0.1, 0.2])])
+def test_transit_resolves_wavelength_alias_before_channel_or_global_radius(
+        wl_groups, radii):
+    from eureka.S5_lightcurve_fitting.s5_fit import make_longparamlist
+
+    pars = orbit(rp_ch1=0.15, rprs_wl1=0.2)
+    meta = SimpleNamespace(multwhite=False, sharedp=True, wl_groups=wl_groups,
+                           run_myfuncs=['jaxoplanet'])
+    _, _, _, pars = make_longparamlist(meta, pars, 2)
+    cfg = config(pars, nchannel_fitted=2, fitted_channels=[0, 1],
+                 wl_groups=wl_groups, nints=[11, 11])
+    transit = jm.JaxoplanetModel(**cfg)
+    astro = jm.AstroModel([transit], **cfg)
+    model = jm.CompositeJaxModel([astro], **cfg)
+    expected = np.concatenate([
+        np.asarray(jm.JaxoplanetModel(**config(orbit(rp=rp))).eval())
+        for rp in radii
+    ])
+    np.testing.assert_allclose(model.eval(), expected)
+
+
+def test_stage5_does_not_clone_an_orbit_parameter_over_a_channel_alias():
+    from eureka.S5_lightcurve_fitting.s5_fit import make_longparamlist
+
+    pars = orbit(rprs_ch1=0.2)
+    meta = SimpleNamespace(multwhite=False, sharedp=True, wl_groups=[0, 0],
+                           run_myfuncs=['jaxoplanet'])
+    parameter_lists, _, _, pars = make_longparamlist(meta, pars, 2)
+    assert 'rp' in parameter_lists[0]
+    assert 'rprs_ch1' in parameter_lists[1]
+    assert 'rp_ch1' not in pars.dict
+
+
 def test_static_configuration_not_sampled_when_unused():
     model, time, flux, unc = composite()
     model.parameters.unused = 0.5, "free", 0.0, 1.0, "U"
@@ -1882,8 +1916,8 @@ def test_planet_parameterizations_override_global_defaults():
     model = jm.JaxModel(**config(pars, nchannel_fitted=2,
                                  fitted_channels=[0, 1], wl_groups=[0, 2]))
     params = model._prepare_param_dict()
-    first = compute_astroparams(params, channel=1)
-    second = compute_astroparams(params, channel=1, pid=1)
+    first = compute_astroparams(params, channel=1, wl=2)
+    second = compute_astroparams(params, channel=1, pid=1, wl=2)
     np.testing.assert_allclose(first['rp'], 0.12)
     np.testing.assert_allclose(second['rp'], 0.07)
     np.testing.assert_allclose(second['a'], 9.0)

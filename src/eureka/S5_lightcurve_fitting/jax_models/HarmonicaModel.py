@@ -19,6 +19,7 @@ def evaluate_harmonica_transit_model_jax(
     param_dict: Dict[str, Any],
     max_fourier_term: int,
     limb_dark_name: str,
+    wl_groups: Optional[Dict[int, int]] = None,
 ) -> ArrayLike:
     """
     Evaluate the Harmonica transit model in a JAX-pure way.
@@ -47,6 +48,9 @@ def evaluate_harmonica_transit_model_jax(
         Name of the limb-darkening law ('uniform', 'linear', 'quadratic',
         'kipping2013', or 'nonlinear').
 
+    wl_groups : dict, optional
+        Wavelength group keyed by fitted channel.
+
     Returns
     -------
     jnp.ndarray
@@ -62,7 +66,9 @@ def evaluate_harmonica_transit_model_jax(
     time_global = jnp.array(time_global)
     light_curves: List[ArrayLike] = []
 
+    wl_groups = wl_groups or {}
     for chan in fitted_channels:
+        wl = wl_groups.get(chan, 0)
         if multwhite:
             # Split the arrays that have lengths of the original time axis
             time_chan = split([time_global], nints, chan)[0]
@@ -73,7 +79,8 @@ def evaluate_harmonica_transit_model_jax(
         lc_chan = jnp.ones(time_chan.shape[0])
 
         for pid in range(num_planets):
-            astro = compute_astroparams(param_dict, channel=chan, pid=pid)
+            astro = compute_astroparams(param_dict, channel=chan, pid=pid,
+                                        wl=wl)
 
             # `ab` is the Fourier coefficient vector; truncate to the
             # highest-order terms we actually want to use.
@@ -230,6 +237,7 @@ class HarmonicaTransitModel(JaxModel):
             nints=kwargs.get('nints', self.nints),
             multwhite=self.multwhite,
             fitted_channels=fitted_channels,
+            wl_groups=dict(zip(self.fitted_channels, self.wl_groups)),
             num_planets=self.num_planets,
             param_dict=param_dict,
             max_fourier_term=self.max_fourier_term,

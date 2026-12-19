@@ -258,6 +258,7 @@ def evaluate_starry_model_jax(
     default_spotnpts: int,
     default_spotfac: int,
     piecewise: bool = False,
+    wl_groups: Optional[Dict[int, int]] = None,
 ) -> Any:
     '''Evaluate the starry-based stellar+planetary model in a JAX-pure way.
 
@@ -291,6 +292,9 @@ def evaluate_starry_model_jax(
         If True, return per-body light curves per channel; otherwise return
         a single concatenated system light curve.
 
+    wl_groups : dict, optional
+        Wavelength group keyed by fitted channel.
+
     Returns
     -------
     list or jnp.ndarray
@@ -315,7 +319,9 @@ def evaluate_starry_model_jax(
         lcfinal = jnp.zeros(total_len)
         offset = 0
 
+    wl_groups = wl_groups or {}
     for chan in fitted_channels:
+        wl = wl_groups.get(chan, 0)
         # Per-channel time array
         if multwhite:
             time = split([time_global], nints, chan)[0]
@@ -323,7 +329,7 @@ def evaluate_starry_model_jax(
             time = time_global
 
         # Star astroparams and surface
-        astro_star = compute_astroparams(param_dict, channel=chan, pid=0)
+        astro_star = compute_astroparams(param_dict, channel=chan, wl=wl)
         star_surface = build_stellar_surface(
             astro_star=astro_star,
             param_dict=param_dict,
@@ -342,7 +348,8 @@ def evaluate_starry_model_jax(
         # be evaluated in its own system. The stellar flux deficits add.
         fplanets = []
         for pid in range(num_planets):
-            astro = compute_astroparams(param_dict, channel=chan, pid=pid)
+            astro = compute_astroparams(param_dict, channel=chan, pid=pid,
+                                        wl=wl)
             system = SurfaceSystem(star, star_surface).add_body(
                 build_planet_body(astro))
             system_flux = light_curve(system)
@@ -502,7 +509,8 @@ class JaxoplanetStarryModel(JaxModel):
         params = self._prepare_param_dict()
         fluxes = []
         for chan in self._channels(channel)[1]:
-            astro = compute_astroparams(params, channel=chan, pid=pid)
+            astro = compute_astroparams(params, channel=chan, pid=pid,
+                                        wl=self._wl_for_chan(chan))
             surface = build_planet_body(astro).surface
             flux = jax.vmap(
                 lambda angle: surface_light_curve(surface, theta=angle)
@@ -549,6 +557,7 @@ class JaxoplanetStarryModel(JaxModel):
             nints=kwargs.get('nints', self.nints),
             multwhite=self.multwhite,
             fitted_channels=fitted_channels,
+            wl_groups=dict(zip(self.fitted_channels, self.wl_groups)),
             num_planets=self.num_planets,
             param_dict=param_dict,
             ydeg=self.ydeg,

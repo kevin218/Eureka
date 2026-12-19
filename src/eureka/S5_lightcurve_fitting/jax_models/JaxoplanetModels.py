@@ -24,6 +24,7 @@ def evaluate_jaxoplanet_model_jax(
     fitted_channels: List[int],
     num_planets: int,
     param_dict: Dict[str, float],
+    wl_groups: Optional[Dict[int, int]] = None,
 ) -> ArrayLike:
     """Evaluate the jaxoplanet transit model in a JAX-pure way.
 
@@ -47,6 +48,9 @@ def evaluate_jaxoplanet_model_jax(
         Dictionary of parameter values (typically from a prior sample
         or a flat parameter array decoded into a dict).
 
+    wl_groups : dict, optional
+        Wavelength group keyed by fitted channel.
+
     Returns
     -------
     jnp.ndarray
@@ -64,7 +68,9 @@ def evaluate_jaxoplanet_model_jax(
     lcfinal = jnp.zeros(total_len)
     offset = 0
 
+    wl_groups = wl_groups or {}
     for chan in fitted_channels:
+        wl = wl_groups.get(chan, 0)
         # Per-channel time array
         if multwhite:
             time = split([time_global], nints, chan)[0]
@@ -72,13 +78,14 @@ def evaluate_jaxoplanet_model_jax(
             time = time_global
 
         # Build stellar + planetary system for this channel
-        astro = compute_astroparams(param_dict, channel=chan, pid=0)
+        astro = compute_astroparams(param_dict, channel=chan, wl=wl)
         star = Central(radius=astro['Rs'], mass=0.)
         system = System(star)
         signs = []
 
         for pid in range(num_planets):
-            astro = compute_astroparams(param_dict, channel=chan, pid=pid)
+            astro = compute_astroparams(param_dict, channel=chan, pid=pid,
+                                        wl=wl)
 
             a_m = astro['a'] * astro['Rs'] * jnp_Rsun
             p_s = astro['per'] * (24. * 3600.)
@@ -193,6 +200,7 @@ class JaxoplanetModel(JaxModel):
             nints=kwargs.get('nints', self.nints),
             multwhite=self.multwhite,
             fitted_channels=fitted_channels,
+            wl_groups=dict(zip(self.fitted_channels, self.wl_groups)),
             num_planets=self.num_planets,
             param_dict=param_dict,
         )

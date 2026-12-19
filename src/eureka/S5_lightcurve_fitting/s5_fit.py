@@ -14,7 +14,8 @@ from ..version import version
 from . import jax_lightcurve
 from . import jax_models as jm
 from . import models as m
-from .jax_models.JaxModel import valid_systematics_covariates
+from .jax_models.JaxModel import (ASTRO_PARAMETER_GROUPS,
+                                  valid_systematics_covariates)
 from .s5_meta import JAX_FITTERS, JAX_OPTIMIZERS, S5MetaClass
 
 # Astrophysical models that are only implemented with NumPy.
@@ -1265,7 +1266,22 @@ def make_longparamlist(meta, params, chanrng):
         for base in paramtitles
     }
 
+    models = set(getattr(meta, 'run_myfuncs', ()))
+    jax_orbits = {'jaxoplanet', 'starry', 'harmonica_tr', 'fleck_tr',
+                  'sinusoid_pc', 'quasilambert_pc'}
+    grouped_orbits = (models & jax_orbits and
+                      not models & NUMPY_ONLY_ASTRO_MODELS)
+
     for base in paramtitles:
+        name, separator, planet = base.partition('_pl')
+        alternates = ()
+        if grouped_orbits:
+            group = next((group for group in ASTRO_PARAMETER_GROUPS
+                          if name in group), ())
+            if name in ('ecosw', 'esinw'):
+                group = ('ecc',)
+            alternates = tuple(other for other in group if other != name)
+
         # Robust ptype lookup: fall back to any existing variant if needed
         try:
             ptype = getattr(params, base).ptype
@@ -1281,9 +1297,19 @@ def make_longparamlist(meta, params, chanrng):
         for c in range(nspecchan):
             wl = wl_groups[c]
             chosen = resolve_param_key(base, params, channel=c, wl=wl)
+            alternate_keys = [resolve_param_key(other + separator + planet,
+                                                params, channel=c, wl=wl)
+                              for other in alternates]
 
             # Guard: ensure the chosen key actually exists
             if chosen not in params.dict:
+                # A JAX orbital parameter may use another parameterization
+                # in this channel, including a global fallback for a planet.
+                if alternate_keys and all(
+                        key in params.dict or resolve_param_key(
+                            other, params, channel=c, wl=wl) in params.dict
+                        for other, key in zip(alternates, alternate_keys)):
+                    continue
                 if has_wl_variant[base]:
                     msg = (
                         f"Parameter '{base}' is required for wl=0 "
@@ -1320,6 +1346,8 @@ def make_longparamlist(meta, params, chanrng):
                 and (c == 0 or ptype != "shared")
                 and not has_wl_variant[base]
                 and c > 0
+                and not any(key.endswith((f'_ch{c}', f'_wl{wl}'))
+                            for key in alternate_keys)
             ):
                 ch_key = f"{base}_ch{c}"
                 if ch_key not in params.dict and base in params.dict:

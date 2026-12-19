@@ -144,6 +144,7 @@ def evaluate_fleck_transit_model_jax(
     *,
     pid: Optional[int] = None,
     valid_time: Optional[ArrayLike] = None,
+    wl_groups: Optional[Dict[int, int]] = None,
 ) -> ArrayLike:
     """Evaluate the fleck-based starspot + transit model in a JAX-pure way.
 
@@ -173,6 +174,9 @@ def evaluate_fleck_transit_model_jax(
         Validity of the original timestamps if invalid entries have been
         replaced with finite values for inference.
 
+    wl_groups : dict, optional
+        Wavelength group keyed by fitted channel.
+
     Returns
     -------
     jnp.ndarray
@@ -186,7 +190,9 @@ def evaluate_fleck_transit_model_jax(
     light_curves: List[ArrayLike] = []
     planet_ids = range(num_planets) if pid is None else (pid,)
 
+    wl_groups = wl_groups or {}
     for chan in fitted_channels:
+        wl = wl_groups.get(chan, 0)
         # Per-channel time array
         if multwhite:
             time_chan, valid_chan = split([time_global, valid_time],
@@ -209,7 +215,7 @@ def evaluate_fleck_transit_model_jax(
 
         star = None
         if spotrad.size:
-            astro_star = compute_astroparams(param_dict, channel=chan, pid=0)
+            astro_star = compute_astroparams(param_dict, channel=chan, wl=wl)
             star = build_fleck_star(
                 time_chan, jnp.where(valid_spots, spotrad, 0.1),
                 jnp.where(valid_spots, spotlat, 0.),
@@ -218,7 +224,7 @@ def evaluate_fleck_transit_model_jax(
 
         for planet_id in planet_ids:
             astro = compute_astroparams(param_dict, channel=chan,
-                                        pid=planet_id)
+                                        pid=planet_id, wl=wl)
 
             # Handle negative rp (signal inversion) without upsetting fleck.
             rp_val = jnp.asarray(astro['rp'])
@@ -363,6 +369,7 @@ class FleckTransitModel(JaxModel):
             nints=self.nints if nints is None else nints,
             multwhite=self.multwhite,
             fitted_channels=fitted_channels,
+            wl_groups=dict(zip(self.fitted_channels, self.wl_groups)),
             num_planets=self.num_planets,
             param_dict=param_dict,
             spot_bases=self.spot_bases,

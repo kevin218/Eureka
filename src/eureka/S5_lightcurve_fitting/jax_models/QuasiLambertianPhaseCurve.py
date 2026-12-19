@@ -18,6 +18,7 @@ def evaluate_quasi_lambertian_phase_curve_jax(
     num_planets: int,
     param_dict: Dict[str, float],
     pid: Optional[int] = None,
+    wl_groups: Optional[Dict[int, int]] = None,
 ) -> jnp.ndarray:
     """Evaluate the quasi-Lambertian phase curve model in a JAX-pure way.
 
@@ -41,6 +42,9 @@ def evaluate_quasi_lambertian_phase_curve_jax(
         Flat parameter dictionary containing quasi-Lambert parameters
         and orbit parameters.
 
+    wl_groups : dict, optional
+        Wavelength group keyed by fitted channel.
+
     Returns
     -------
     jnp.ndarray
@@ -58,7 +62,9 @@ def evaluate_quasi_lambertian_phase_curve_jax(
     lcfinal = jnp.ones(total_len)
     offset = 0
 
+    wl_groups = wl_groups or {}
     for chan in fitted_channels:
+        wl = wl_groups.get(chan, 0)
         if multwhite:
             time = split([time_global], nints, chan)[0]
         else:
@@ -68,7 +74,8 @@ def evaluate_quasi_lambertian_phase_curve_jax(
 
         for planet_id in (range(num_planets) if pid is None else [pid]):
             astro = compute_astroparams(
-                param_dict, channel=chan, pid=planet_id, require_radius=False)
+                param_dict, channel=chan, pid=planet_id,
+                require_radius=False, wl=wl)
 
             gamma = jnp.asarray(astro.get('quasi_gamma', 0.))
             offset_deg = jnp.asarray(astro.get('quasi_offset', 0.))
@@ -137,6 +144,7 @@ class QuasiLambertianPhaseCurve(JaxModel):
             nints=kwargs.get('nints', self.nints),
             multwhite=self.multwhite,
             fitted_channels=fitted_channels,
+            wl_groups=dict(zip(self.fitted_channels, self.wl_groups)),
             num_planets=self.num_planets,
             param_dict=param_dict,
             pid=pid,

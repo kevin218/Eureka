@@ -24,6 +24,7 @@ def compute_astroparams(
     require_radius: bool = True,
     *,
     default_fp: float = 0.,
+    wl: int = 0,
 ) -> Dict[str, Any]:
     """Compute derived astrophysical parameters for a planet and channel.
 
@@ -41,6 +42,8 @@ def compute_astroparams(
         Require a radius for transit models. Phase-only models set False.
     default_fp : float; optional
         Flux scale to use when neither ``fp`` nor ``fpfs`` is specified.
+    wl : int; optional
+        Wavelength group for resolving alternate orbital parameterizations.
 
     Returns
     -------
@@ -57,10 +60,14 @@ def compute_astroparams(
     ch_suffix = f"_ch{channel}" if channel != 0 else ""
 
     suffixes = (pid_suffix + ch_suffix, pid_suffix, ch_suffix, '')
+    wl_suffix = f'_wl{wl}' if wl else ch_suffix
+    group_suffixes = (pid_suffix + wl_suffix, pid_suffix + ch_suffix,
+                      pid_suffix, wl_suffix, ch_suffix, '')
 
-    def get_param(base_name: str, default: float = None) -> Any:
+    def get_param(base_name: str, default: float = None, *,
+                  candidates=suffixes) -> Any:
         """Return the most specific matching parameter from param_dict."""
-        for suffix in suffixes:
+        for suffix in candidates:
             key = base_name + suffix
             if key in param_dict:
                 return param_dict[key]
@@ -68,7 +75,7 @@ def compute_astroparams(
 
     def get_group(*names):
         """Resolve competing parameterizations at the same specificity."""
-        for suffix in suffixes:
+        for suffix in group_suffixes:
             values = {name: param_dict.get(name + suffix) for name in names}
             if any(value is not None for value in values.values()):
                 return values
@@ -165,7 +172,7 @@ def compute_astroparams(
     if astro['ecc'] is None:
         for name in ('ecosw', 'esinw'):
             if astro[name] is None:
-                astro[name] = get_param(name)
+                astro[name] = get_param(name, candidates=group_suffixes)
     if (
         astro.get("ecc") is None
         and astro.get("ecosw") is not None
@@ -355,6 +362,7 @@ def evaluate_astrophysical_model_jax(
     jaxoplanet_model: Optional[Any],
     starry_model: Optional[Any],
     phasevariation_models: List[Any],
+    wl_groups: Optional[Dict[int, int]] = None,
     **eval_kwargs: Any,
 ) -> ArrayLike:
     """Evaluate the full astrophysical model in a JAX-pure style.
@@ -391,6 +399,9 @@ def evaluate_astrophysical_model_jax(
     **eval_kwargs : dict
         Extra keyword arguments forwarded to the component ``eval`` calls.
 
+    wl_groups : dict, optional
+        Wavelength group keyed by fitted channel.
+
     Returns
     -------
     jnp.ndarray
@@ -409,7 +420,9 @@ def evaluate_astrophysical_model_jax(
     lcfinal = jnp.zeros(total_len)
     offset = 0
 
+    wl_groups = wl_groups or {}
     for chan in fitted_channels:
+        wl = wl_groups.get(chan, 0)
         # Per-channel time array
         if multwhite:
             time = split([time_global], nints, chan)[0]
@@ -447,7 +460,7 @@ def evaluate_astrophysical_model_jax(
                 # A phase-only model uses unity if no flux scale is supplied.
                 planet_flux = compute_astroparams(
                     param_dict, chan, pid, require_radius=False,
-                    default_fp=1.)['fp']
+                    default_fp=1., wl=wl)['fp']
             else:
                 planet_flux = 0.
 
@@ -548,6 +561,7 @@ class AstroModel(JaxModel):
             nints=kwargs.pop('nints', self.nints),
             multwhite=self.multwhite,
             fitted_channels=fitted_channels,
+            wl_groups=dict(zip(self.fitted_channels, self.wl_groups)),
             num_planets=self.num_planets,
             param_dict=param_dict,
             stellar_models=self.stellar_models,
