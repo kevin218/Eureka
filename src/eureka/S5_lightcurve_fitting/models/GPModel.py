@@ -264,6 +264,10 @@ class GPModel(Model):
 
         if unc_fit is None:
             unc_fit = self.unc_fit
+            if self.nchannel_fitted > 1:
+                unc_fit = split([unc_fit], self.nints, chan)[0]
+            if good is not None:
+                unc_fit = unc_fit[good]
         if isinstance(unc_fit, np.ma.MaskedArray):
             unc_fit = unc_fit.data
 
@@ -412,12 +416,14 @@ class GPModel(Model):
 
             # Remove poorly handled invalid values
             good = (~np.ma.getmaskarray(np.ma.masked_invalid(time)) &
-                    ~np.ma.getmaskarray(np.ma.masked_invalid(residuals)) &
+                    ~np.ma.getmaskarray(np.ma.masked_invalid(flux)) &
                     ~np.ma.getmaskarray(np.ma.masked_invalid(unc_fit)))
             unc_fit = unc_fit[good]
             if isinstance(unc_fit, np.ma.MaskedArray):
                 unc_fit = unc_fit.data
             residuals = residuals[good]
+            if np.ma.getmaskarray(np.ma.masked_invalid(residuals)).any():
+                return -np.inf
             if isinstance(residuals, np.ma.MaskedArray):
                 residuals = residuals.data
             if not len(residuals):

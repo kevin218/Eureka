@@ -431,7 +431,7 @@ def _select_s5_fitter(meta, fit_methods):
     -------
     str
         Method label used in Stage 5 filenames. Precedence is dynesty
-        (including dynamic dynesty), jaxns, emcee, lsq, nuts, lsq_jax,
+        (including dynamic dynesty), jaxns, emcee, nuts, lsq, lsq_jax,
         optimistix, and exoplanet, regardless of the order in
         ``fit_methods``.
 
@@ -445,11 +445,22 @@ def _select_s5_fitter(meta, fit_methods):
     methods = {name.strip().strip("'\"") for name in fit_methods}
     if 'dynesty' in methods:
         return 'dynamicdynesty' if meta.run_dynamic else 'dynesty'
-    for fitter in ('dynamicdynesty', 'jaxns', 'emcee', 'lsq', 'nuts',
-                   'lsq_jax', 'optimistix', 'exoplanet'):
+    for fitter in POSTERIOR_SAMPLERS + ('lsq', 'lsq_jax', 'optimistix',
+                                       'exoplanet'):
         if fitter in methods:
             return fitter
     raise ValueError(f'No recognized fitters in fit_methods = {fit_methods}')
+
+
+def _saved_parameter_key(name, keys):
+    """Find a saved parameter, accepting both spellings of Ylm names."""
+    canonical = util.canonical_harmonic_name(name)
+    if canonical in keys:
+        return canonical
+    if name in keys:
+        return name
+    return next((key for key in keys
+                 if util.canonical_harmonic_name(key) == canonical), None)
 
 
 def parse_s5_saves(meta, log, fit_methods, channel_key='shared'):
@@ -506,7 +517,8 @@ def parse_s5_saves(meta, log, fit_methods, channel_key='shared'):
 
         temp_keys = [y_param+f'_ch{c}' if c > 0 else y_param
                      for c in range(meta.nspecchan)]
-        keys = [key for key in temp_keys if key in full_keys]
+        keys = [_saved_parameter_key(key, full_keys) for key in temp_keys]
+        keys = [key for key in keys if key is not None]
         if len(keys) == 0:
             log.writelog(f'  Parameter {y_param} was not in the list of '
                          'fitted parameters which includes:\n  ['
@@ -531,7 +543,8 @@ def parse_s5_saves(meta, log, fit_methods, channel_key='shared'):
         full_keys = list(fitted_values["Parameter"])
         temp_keys = [y_param+f'_ch{c}' if c > 0 else y_param
                      for c in range(meta.nspecchan)]
-        keys = [key for key in temp_keys if key in full_keys]
+        keys = [_saved_parameter_key(key, full_keys) for key in temp_keys]
+        keys = [key for key in keys if key is not None]
         if len(keys) == 0:
             log.writelog(f'Parameter {y_param} was not in the list of '
                          'fitted parameters which includes:\n['
@@ -798,8 +811,10 @@ def load_s5_saves(meta, log, fit_methods, n_samples=1):
             dataset = xrio.readXR(full_fname, verbose=False)
             # readXR returns None when a channel's file cannot be read.
             with (nullcontext() if dataset is None else dataset) as ds:
-                if ds is not None and meta.y_param in ds.variables:
-                    sample = ds[meta.y_param].values
+                key = (_saved_parameter_key(meta.y_param, ds.variables)
+                       if ds is not None else None)
+                if key is not None:
+                    sample = ds[key].values
                     if ch == 0:
                         n_samples = len(sample)
                 else:

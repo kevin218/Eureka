@@ -1379,6 +1379,7 @@ fit_method
 ''''''''''
 Fitting routines to run for Stage 5 lightcurve fitting.
 This can be one or more of the following: [lsq, emcee, dynesty, lsq_jax, optimistix, nuts, jaxns].
+When multiple fitters are used, Stage 6 selects their results in the order dynesty (including dynamic dynesty), jaxns, emcee, nuts, lsq, lsq_jax, and optimistix.
 ``lsq``, ``emcee``, and ``dynesty`` are derivative-free and work with all of the models listed under ``run_myfuncs``.
 ``lsq_jax`` finds the maximum a posteriori (MAP) fit with
 ``scipy.optimize.minimize``, using a JIT-compiled log posterior and, for
@@ -1428,7 +1429,7 @@ Optional boolean for starry's phase curve and/or eclipse mapping model. Set to `
 
 ydeg
 ''''
-Optional integer. An integer specifying the spherical harmonic order to use with starry's phase curve and/or eclipse mapping model. This setting is mandatory if you set ``pixelsampling`` to ``True``, otherwise the setting is optional and will be inferred from your EPF settings.
+Optional integer. An integer specifying the spherical harmonic order to use with starry's phase curve and/or eclipse mapping model. This setting is mandatory if you set ``pixelsampling`` to ``True``. A positive ``ydeg`` is also required when modeling star spots with ``starry``. For planetary maps using spherical harmonic coefficients, the map degree is inferred from your EPF settings.
 
 oversample
 ''''''''''

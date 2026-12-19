@@ -15,6 +15,7 @@ from jaxoplanet.starry.surface import Surface
 from jaxoplanet.starry.ylm import Ylm
 
 from ...lib.split_channels import split
+from ...lib.util import canonical_harmonic_name
 from ..limb_darkening_fit import configure_limb_darkening
 from ..utils import load_spot_contrasts
 from .AstroModel import compute_astroparams, eclipse_midpoint_jax
@@ -197,14 +198,15 @@ def build_planet_body(
     #   phi(t_ecl) = 0  -> phase0 = -2*pi*t_ecl/P
     phase0 = -2. * jnp.pi * (t_ecl / per)
 
-    # Gather any Y_lm coefficients stored in astro as Y{ell}{m}[_ch#]
+    # Gather the resolved Yl_m coefficients.
     planet_Ylm_dict: Dict[tuple[int, int], jnp.ndarray] = {
         (0, 0): jnp.array(1.)}
     planet_Ylm_temp: Dict[tuple[int, int], jnp.ndarray] = {
         (0, 0): jnp.array(1.)}
 
     for key, val in astro.items():
-        match = re.fullmatch(r'Y([0-9]+)(-?[0-9]+)(?:_ch[0-9]+)?', key)
+        match = re.fullmatch(r'Y(\d+)_(-?\d+)(?:_pl\d+)?(?:_ch\d+)?',
+                             canonical_harmonic_name(key))
         if match:
             ell = int(match.group(1))
             mm = int(match.group(2))
@@ -469,6 +471,8 @@ class JaxoplanetStarryModel(JaxModel):
                     'defaulting to ydeg = 0.'
                 )
             self.ydeg = 0
+        if self.spot_bases and self.ydeg <= 0:
+            raise ValueError('Starry spots require ydeg > 0.')
 
         # Defaults for spotnpts and spotfac if not passed in parameters
         self.default_spotnpts = getattr(self, 'spotnpts', 300)

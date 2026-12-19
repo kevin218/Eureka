@@ -5,7 +5,7 @@ import numpyro
 import tinygp
 
 from ...lib.split_channels import split
-from .JaxModel import JaxModel, build_scatter_array_jax
+from .JaxModel import JaxModel, build_scatter_array_jax, scatter_ppm_key
 
 
 class _SmoothSHO(tinygp.kernels.quasisep.SHO):
@@ -142,18 +142,21 @@ class GPModel(JaxModel):
 
         self.configure_mask(self.time, self.flux, self.unc)
 
-    def configure_mask(self, time, flux, unc):
+    def configure_mask(self, time, flux, unc, param_dict=None):
         """Freeze an observation mask before constructing the traced model."""
         # Resolve missing observations once, outside all JAX transformations.
         # These integer indices keep GP matrix shapes static under JIT.
+        params = (self._prepare_param_dict() if param_dict is None
+                  else param_dict)
         self.good_indices = {}
         for chan in self.fitted_channels:
             channel_time = self._time_for_channel(time, chan)
             channel_flux = self._data_for_channel(flux, chan)
             channel_unc = self._data_for_channel(unc, chan)
             good = (np.isfinite(np.ma.filled(channel_time, np.nan)) &
-                    np.isfinite(np.ma.filled(channel_flux, np.nan)) &
-                    np.isfinite(np.ma.filled(channel_unc, np.nan)))
+                    np.isfinite(np.ma.filled(channel_flux, np.nan)))
+            if scatter_ppm_key(params, chan) is None:
+                good &= np.isfinite(np.ma.filled(channel_unc, np.nan))
             self.good_indices[int(chan)] = np.flatnonzero(good)
 
     def _time_for_channel(self, time, channel):

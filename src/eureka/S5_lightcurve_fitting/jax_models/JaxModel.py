@@ -10,8 +10,13 @@ from numpyro.distributions import (ImproperUniform, LogNormal, LogUniform,
 
 from ...lib.readEPF import Parameters
 from ...lib.split_channels import split
+from ...lib.util import canonicalize_harmonic_parameters
 from ..models.Model import CompositeModel, Model
 from ..utils import find_model_component
+
+ASTRO_PARAMETER_GROUPS = (('a', 'ars'), ('rp', 'rprs'), ('rp2', 'rprs2'),
+                          ('inc', 'b'), ('ecc', 'ecosw', 'esinw'),
+                          ('fp', 'fpfs'))
 
 
 def get_param_names(model):
@@ -80,6 +85,7 @@ def channel_parameters(param_dict, fitted_channels, wl_groups):
     keeps their precedence identical to ``Model._get_param_value`` while
     preserving gradients back to the original sampled parameter.
     """
+    param_dict = canonicalize_harmonic_parameters(param_dict)
     result = dict(param_dict)
     roots = {re.sub(r'_(?:ch|wl)\d+$', '', key) for key in param_dict}
     for chan, wl in zip(fitted_channels, wl_groups):
@@ -88,11 +94,42 @@ def channel_parameters(param_dict, fitted_channels, wl_groups):
             ch_key = root if chan == 0 else f'{root}_ch{chan}'
             if wl and wl_key in param_dict:
                 result[ch_key] = param_dict[wl_key]
-            elif ch_key in param_dict:
-                result[ch_key] = param_dict[ch_key]
-            elif root in param_dict:
-                result[ch_key] = param_dict[root]
+            elif ch_key not in param_dict and root in param_dict:
+                base = re.sub(r'_pl\d+$', '', root)
+                pid = root[len(base):]
+                group = next((group for group in ASTRO_PARAMETER_GROUPS
+                              if base in group), (base,))
+                # Preserve global values even if channel zero uses a
+                # wavelength override. Do not synthesize an alias that
+                # would compete with an explicitly selected parameterization.
+                if not any(f'{name}{pid}_ch{chan}' in param_dict or
+                           (wl and f'{name}{pid}_wl{wl}' in param_dict)
+                           for name in group):
+                    result[ch_key] = param_dict[root]
     return result
+
+
+def scatter_ppm_key(param_dict, channel):
+    """Return the configured absolute scatter parameter for a channel."""
+    key = 'scatter_ppm' if channel == 0 else f'scatter_ppm_ch{channel}'
+    if key in param_dict:
+        return key
+    if 'scatter_ppm' in param_dict:
+        return 'scatter_ppm'
+    return None
+
+
+def valid_uncertainties(unc, nints, fitted_channels, param_dict):
+    """Determine which original errors are required by the noise model."""
+    pieces = []
+    for chan in fitted_channels:
+        channel_unc = (unc if len(fitted_channels) == 1 else
+                       split([unc], nints, chan)[0])
+        if scatter_ppm_key(param_dict, chan) is not None:
+            pieces.append(jnp.ones_like(channel_unc, dtype=bool))
+        else:
+            pieces.append(jnp.isfinite(channel_unc))
+    return jnp.concatenate(pieces)
 
 
 def build_scatter_array_jax(
@@ -143,10 +180,8 @@ def build_scatter_array_jax(
             nints[0] if multwhite else time.size)
 
         suffix = '' if chan == 0 else f'_ch{chan}'
-        pname_ppm = f'scatter_ppm{suffix}'
+        pname_ppm = scatter_ppm_key(model_attrs, chan)
         pname_mult = f'scatter_mult{suffix}'
-        if pname_ppm not in model_attrs:
-            pname_ppm = 'scatter_ppm'
         if pname_mult not in model_attrs:
             pname_mult = 'scatter_mult'
 
@@ -155,7 +190,7 @@ def build_scatter_array_jax(
         else:
             unc = split([lc_unc], nints, chan)[0]
 
-        if pname_ppm in model_attrs:
+        if pname_ppm is not None:
             scatter = model_attrs[pname_ppm] * jnp.ones(size) / 1e6
         elif pname_mult in model_attrs:
             good_unc = jnp.isfinite(unc)
@@ -550,9 +585,12 @@ def make_numpyro_composite_model(composite_model, time=None, flux=None,
 
     for component in model.components:
         validate(component)
+    configured_params = model._prepare_param_dict()
+    for component in model.components:
         if component.modeltype == 'GP' and hasattr(model, 'lc_unc'):
             gp_flux = np.where(valid_covariates, model.flux, np.nan)
-            component.configure_mask(model.time, gp_flux, model.lc_unc)
+            component.configure_mask(model.time, gp_flux, model.lc_unc,
+                                     configured_params)
 
     def numpyro_model(time, flux, lc_unc):
         param_dict = model._prepare_param_dict(model.sample_prior_dict())
@@ -586,8 +624,10 @@ def make_numpyro_composite_model(composite_model, time=None, flux=None,
         else:
             valid_time = (jnp.isfinite(time) if model.multwhite else
                           jnp.tile(jnp.isfinite(time), model.nchannel_fitted))
+            good_unc = valid_uncertainties(
+                lc_unc, model.nints, model.fitted_channels, configured_params)
             good = (valid_time & valid_covariates & jnp.isfinite(flux)
-                    & jnp.isfinite(lc_unc))
+                    & good_unc)
             # Finite substitutes avoid NaNs in masked distribution operations.
             mean = jnp.where(good, fit_lc, 0.)
             scale = jnp.where(good, scatter, 1.)
@@ -823,16 +863,17 @@ class JaxModel(Model):
             return Uniform(param.priorpar1, param.priorpar2)
         if param.prior == 'N':
             loc, scale = param.priorpar1, param.priorpar2
-            if any(sub in parname for sub in ['ecosw', 'esinw']):
+            base = re.sub(r'(?:_(?:pl|ch|wl)\d+)+$', '', parname)
+            if base in ('ecosw', 'esinw'):
                 return TruncatedNormal(loc, scale, low=-1., high=1.)
-            if ('ecc' in parname or
-                    (any(sub in parname for sub in ['u1', 'u2']) and
+            if (base == 'ecc' or
+                    (base in ('u1', 'u2') and
                      self.parameters.limb_dark.value == 'kipping2013')):
                 return TruncatedNormal(loc, scale, low=0., high=1.)
-            if any(sub in parname for sub in ['per', 'scatter_mult',
-                                             'scatter_ppm', 'c0', 'r1', 'r3']):
+            if base in ('per', 'scatter_mult', 'scatter_ppm', 'c0', 'r1',
+                        'r3'):
                 return TruncatedNormal(loc, scale, low=0.)
-            if 'inc' in parname:
+            if base == 'inc':
                 return TruncatedNormal(loc, scale, high=90.)
             return Normal(loc, scale)
         if param.prior == 'LU':

@@ -7,10 +7,11 @@ from jax.typing import ArrayLike
 from jaxoplanet.core.kepler import kepler
 
 from ...lib.split_channels import split
+from ...lib.util import canonicalize_harmonic_parameters
 from ..limb_darkening_fit import ld_profile
 # Importing these here to give access to other differentiable models
 from ..models.AstroModel import get_ecl_midpt, true_anomaly  # NOQA: F401, E501
-from .JaxModel import JaxModel
+from .JaxModel import ASTRO_PARAMETER_GROUPS, JaxModel
 
 # Offset applied to esinw only when ecosw = esinw = 0.
 CIRCULAR_ESINW_SHIFT = 1e-10
@@ -49,47 +50,35 @@ def compute_astroparams(
         Harmonica shape coefficients, and optional phase-curve / spot
         parameters where defined.
     """
+    param_dict = canonicalize_harmonic_parameters(param_dict)
     astro: Dict[str, Any] = {}
 
     pid_suffix = f"_pl{pid}" if pid != 0 else ""
     ch_suffix = f"_ch{channel}" if channel != 0 else ""
 
-    def get_param(base_name: str, allow_global_fallback: bool = True,
-                  default: float = None) -> Any:
-        """Return the most specific matching parameter from param_dict."""
-        if allow_global_fallback:
-            keys: List[str] = [
-                f"{base_name}{pid_suffix}{ch_suffix}",
-                f"{base_name}{pid_suffix}",
-                f"{base_name}{ch_suffix}",
-                base_name,
-            ]
-        else:
-            keys = [f"{base_name}{pid_suffix}{ch_suffix}"]
+    suffixes = (pid_suffix + ch_suffix, pid_suffix, ch_suffix, '')
 
-        for k in keys:
-            if k in param_dict:
-                return param_dict[k]
+    def get_param(base_name: str, default: float = None) -> Any:
+        """Return the most specific matching parameter from param_dict."""
+        for suffix in suffixes:
+            key = base_name + suffix
+            if key in param_dict:
+                return param_dict[key]
         return default
 
+    def get_group(*names):
+        """Resolve competing parameterizations at the same specificity."""
+        for suffix in suffixes:
+            values = {name: param_dict.get(name + suffix) for name in names}
+            if any(value is not None for value in values.values()):
+                return values
+        return dict.fromkeys(names)
+
     # Core orbital and eclipse parameters
-    astro["t0"] = get_param("t0")
-    astro["per"] = get_param("per")
-    astro["a"] = get_param("a")
-    astro["ars"] = get_param("ars")
-    astro["rp"] = get_param("rp")
-    astro["rprs"] = get_param("rprs")
-    astro["rp2"] = get_param("rp2")
-    astro["rprs2"] = get_param("rprs2")
-    astro["inc"] = get_param("inc")
-    astro["b"] = get_param("b")
-    astro["ecc"] = get_param("ecc")
-    astro["w"] = get_param("w")
-    astro["ecosw"] = get_param("ecosw")
-    astro["esinw"] = get_param("esinw")
-    astro["fp"] = get_param("fp")
-    astro["fpfs"] = get_param("fpfs")
-    astro["t_secondary"] = get_param("t_secondary")
+    for name in ('t0', 'per', 'w', 't_secondary'):
+        astro[name] = get_param(name)
+    for names in ASTRO_PARAMETER_GROUPS:
+        astro.update(get_group(*names))
 
     # Limb-darkening
     for i in range(1, 5):
@@ -163,13 +152,20 @@ def compute_astroparams(
     astro["spotrot"] = get_param("spotrot", default=1e12)
     astro["spotnpts"] = get_param("spotnpts")
 
-    # Additional pixel map and Ylm harmonics if defined
-    for k in param_dict:
-        root = k.split('_')[0]
-        if root.startswith('pixel') or re.fullmatch(r'Y\d+-?\d+', root):
-            astro[root] = get_param(root)
+    # Additional pixel map and Ylm harmonics, including legacy compact names.
+    for key in param_dict:
+        root = re.sub(r'(?:_(?:pl|ch|wl)\d+)+$', '', key)
+        if root.startswith('pixel') or re.fullmatch(r'Y\d+_-?\d+', root):
+            value = get_param(root)
+            if value is not None:
+                astro[root] = value
 
-    # Eccentricity / argument-of-periastron conversions
+    # Eccentricity / argument-of-periastron conversions. A vector component
+    # may inherit the other component from a less specific parameter.
+    if astro['ecc'] is None:
+        for name in ('ecosw', 'esinw'):
+            if astro[name] is None:
+                astro[name] = get_param(name)
     if (
         astro.get("ecc") is None
         and astro.get("ecosw") is not None

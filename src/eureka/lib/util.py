@@ -1,6 +1,7 @@
 import glob
 import multiprocessing as mp
 import os
+import re
 
 import numpy as np
 from astropy.io import fits
@@ -1241,6 +1242,25 @@ def get_unexpanded_hws(expand, spec_hw_val, bg_hw_val):
         spec_hw_val //= expand
 
     return spec_hw_val, bg_hw_val
+
+
+def canonical_harmonic_name(name):
+    """Translate legacy compact Ylm names to Yl_m, retaining suffixes."""
+    match = re.fullmatch(r'Y(\d+)_?(-?\d+)((?:_pl\d+)?(?:_(?:ch|wl)\d+)?)',
+                         name)
+    if match is None:
+        return name
+    ell, m, suffix = match.groups()
+    return f'Y{ell}_{m}{suffix}'
+
+
+def canonicalize_harmonic_parameters(params):
+    """Normalize harmonic keys, preferring an explicit Yl_m spelling."""
+    result = {}
+    for key, value in params.items():
+        canonical = canonical_harmonic_name(key)
+        result[canonical] = params.get(canonical, value)
+    return result
 
 
 def resolve_param_key(base, params, pid=0, channel=0, wl=0):

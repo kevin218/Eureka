@@ -730,7 +730,7 @@ def test_starry_loads_spot_contrasts(tmp_path, channels, coefficients,
     jm.JaxoplanetStarryModel(**config(
         pars, paramtitles=titles, longparamlist=longnames,
         fitted_channels=channels, nchannel_fitted=len(channels),
-        wl_groups=wl_groups, spotcon_file=path,
+        wl_groups=wl_groups, spotcon_file=path, ydeg=2,
         recenter_spotcon_prior=recenter))
 
     names = ['spotcon', 'spotcon2', 'spotcon10']
@@ -1873,3 +1873,167 @@ def test_sparse_ramp_and_high_step_indices():
     step = jm.StepModel(**cfg)
     expected = 1.0 + 0.01 * (step.time >= 0.03)
     np.testing.assert_allclose(step.eval(), expected)
+
+
+def test_planet_parameterizations_override_global_defaults():
+    pars = orbit(ecosw_pl1=0.2, esinw_pl1=0.1, b_pl1=0.4,
+                 rprs_pl1=0.05, ars_pl1=9.0, fpfs_pl1=0.003,
+                 rprs_pl1_wl2=0.07, rprs_ch1=0.12)
+    model = jm.JaxModel(**config(pars, nchannel_fitted=2,
+                                 fitted_channels=[0, 1], wl_groups=[0, 2]))
+    params = model._prepare_param_dict()
+    first = compute_astroparams(params, channel=1)
+    second = compute_astroparams(params, channel=1, pid=1)
+    np.testing.assert_allclose(first['rp'], 0.12)
+    np.testing.assert_allclose(second['rp'], 0.07)
+    np.testing.assert_allclose(second['a'], 9.0)
+    np.testing.assert_allclose(second['inc'], np.rad2deg(np.arccos(0.4 / 9)))
+    np.testing.assert_allclose(second['ecc'], np.hypot(0.2, 0.1))
+    np.testing.assert_allclose([second['ecosw'], second['esinw']], [0.2, 0.1])
+    np.testing.assert_allclose(second['fp'], 0.003)
+
+
+def test_starry_harmonics_accept_documented_and_legacy_names():
+    time = np.linspace(0.15, 0.85, 11)
+    pars = orbit(Y10=0.1, Y1_0_pl1_ch1=0.3, Y11_pl1_wl2=0.2,
+                 **{'Y1_-1_pl1_ch1': 0.15})
+    cfg = config(pars, time=time, ydeg=1, num_planets=2, nchannel_fitted=2,
+                 fitted_channels=[0, 1], wl_groups=[0, 2])
+    star = jm.JaxoplanetStarryModel(**cfg)
+    params = star._prepare_param_dict()
+    astro = compute_astroparams(params, channel=1, pid=1)
+    np.testing.assert_allclose([astro['Y1_0'], astro['Y1_1'], astro['Y1_-1']],
+                               [0.3, 0.2, 0.15])
+    # Changing the fitted harmonic must change the planetary light curve.
+
+    def evaluate(value):
+        return star.eval({'Y1_0_pl1_ch1': value}, channel=1)
+
+    assert not np.allclose(evaluate(0.0), evaluate(0.3))
+    legacy = jm.JaxoplanetStarryModel(**config(orbit(Y10=0.3), time=time))
+    documented = jm.JaxoplanetStarryModel(**config(orbit(Y1_0=0.3), time=time))
+    np.testing.assert_allclose(legacy.eval(), documented.eval())
+
+
+@pytest.mark.parametrize('ydeg', [None, 0])
+def test_starry_requires_positive_degree_for_spots(ydeg):
+    with pytest.raises(ValueError, match='ydeg > 0'):
+        jm.JaxoplanetStarryModel(**config(orbit(spotrad=0.1), ydeg=ydeg))
+
+
+@pytest.mark.parametrize('gp', [False, True])
+def test_absolute_scatter_retains_missing_original_uncertainties(gp):
+    model, time, flux, unc = composite(gp, masked=True)
+    unc[:] = np.nan
+    model.parameters.scatter_ppm = 1000., 'free', 100., 2000., 'U'
+    values = {key: getattr(model.parameters, key).value
+              for key in model.freenames}
+    values['scatter_ppm'] = 1000.
+    function = make_numpyro_composite_model(model, time, flux, unc)
+    good = np.isfinite(time) & np.isfinite(flux)
+    _, trace = log_density(function, (time, flux, unc), {}, values)
+    if gp:
+        np.testing.assert_equal(trace['obs_0']['value'].size, good.sum())
+    else:
+        np.testing.assert_array_equal(trace['obs']['fn']._mask, good)
+    density = jax.jit(lambda p: log_density(
+        function, (time, flux, unc), {}, p)[0])
+    assert np.isfinite(density(values))
+    assert density({**values, 'c0': 1.01}) > density(values)
+
+
+@pytest.mark.parametrize('name', ['osc_per_decay', 'osc_per_decay_ch1',
+                                  'osc_per_decay_pl1_wl2'])
+def test_oscillator_decay_normal_prior_allows_negative_values(name):
+    pars = parameters()
+    setattr(pars, name, (-0.5, 'free', -0.5, 1., 'N'))
+    model = jm.JaxModel(**config(pars))
+    prior = model._prior_distribution(getattr(pars, name), name)
+    assert np.isfinite(prior.log_prob(-0.5))
+
+
+@pytest.mark.parametrize('kernel', ['Matern32', 'ExpSquared'])
+@pytest.mark.parametrize('multwhite', [False, True])
+def test_ordinary_tinygp_default_uncertainties_are_channel_specific(
+        kernel, multwhite):
+    time = np.array([0.2, 0., 0.1])
+    if multwhite:
+        time = np.r_[time, [0.3, 0.1, 0.2, 0.]]
+    nints = [3, 4 if multwhite else 3]
+    unc = np.arange(1., sum(nints) + 1) * 0.001
+    lc = SimpleNamespace(flux=np.ones(len(unc)), unc=unc, unc_fit=unc)
+    cfg = config(parameters(A=-12., m=-2.), time=time, nints=nints,
+                 nchannel_fitted=2, fitted_channels=[0, 1],
+                 multwhite=multwhite)
+    model = models.GPModel([kernel], ['time'], lc,
+                           gp_code_name='tinygp', **cfg)
+    good = np.arange(nints[1]) != 1
+    implicit = model.setup_GP(1, good=good)
+    explicit = model.setup_GP(1, unc[nints[0]:][good], good)
+    np.testing.assert_allclose(implicit.variance, explicit.variance)
+    fit = np.ones(len(unc))
+    fit[-1] = np.nan
+    assert model.loglikelihood(fit) == -np.inf
+
+
+@pytest.mark.parametrize('gp', [False, True])
+def test_absolute_scatter_mask_is_channel_specific(gp):
+    time = np.linspace(-0.05, 0.05, 5)
+    flux = np.ones(10)
+    unc = np.r_[0.001, np.nan, 0.001, 0.001, 0.001, np.full(5, np.nan)]
+    pars = parameters(c0=1., scatter_mult=1., A=-12., m=-2.)
+    pars.scatter_ppm_wl2 = 1000., 'free', 100., 2000., 'U'
+    cfg = config(pars, time=time, nints=[5, 5], nchannel_fitted=2,
+                 fitted_channels=[0, 1], wl_groups=[0, 2])
+    components = [jm.PolynomialModel(**cfg)]
+    if gp:
+        lc = SimpleNamespace(flux=flux, unc=unc, unc_fit=unc)
+        components.append(jm.GPModel(['Matern32'], ['time'], lc, **cfg))
+    model = jm.CompositeJaxModel(components, **cfg, flux=flux, lc_unc=unc)
+    function = make_numpyro_composite_model(model, time, flux, unc)
+    for ppm in (1000., 1500.):
+        _, trace = log_density(function, (time, flux, unc), {},
+                               {'scatter_ppm_wl2': ppm})
+        if gp:
+            assert trace['obs_0']['value'].size == 4
+            assert trace['obs_1']['value'].size == 5
+        else:
+            np.testing.assert_array_equal(trace['obs']['fn']._mask,
+                                          np.r_[np.isfinite(unc[:5]),
+                                                np.ones(5, dtype=bool)])
+
+
+def test_mixed_stage5_transit_uses_wavelength_groups(tmp_path, monkeypatch):
+    from eureka.lib.logedit import Logedit
+    from eureka.S5_lightcurve_fitting import jax_lightcurve, s5_fit
+    from eureka.S5_lightcurve_fitting.s5_meta import S5MetaClass
+
+    time = np.linspace(-0.05, 0.05, 11)
+    pars = orbit(rp_wl1=0.2)
+    meta = S5MetaClass(
+        spec_hw=1, bg_hw=2, fit_par='', fit_method=['lsq'],
+        eventlabel='synthetic', run_myfuncs=['jaxoplanet', 'batman_ecl'],
+        topdir=str(tmp_path), inputdir='', outputdir=str(tmp_path) + '/',
+        sharedp=True, whitep=False, nints=[len(time)] * 2,
+        wave_low=np.array([1., 2.]), wave_hi=np.array([2., 3.]),
+        wave=np.array([1.5, 2.5]), isplots_S5=0, hide_plots=True)
+    meta.set_defaults()
+    meta.wl_groups = [0, 1]
+    checked = []
+
+    def check_fit(self, model, meta, log, fitter):
+        transit = next(c for c in model.components[-1].components
+                       if isinstance(c, jm.JaxoplanetModel))
+        expected = jm.JaxoplanetModel(**config(orbit(rp=0.2), time=time))
+        np.testing.assert_allclose(transit.eval(channel=1), expected.eval())
+        checked.append(True)
+
+    monkeypatch.setattr(jax_lightcurve.LightCurve, 'fit', check_fit)
+    log = Logedit(str(tmp_path / 'stage5.log'))
+    longnames, titles, names, pars = s5_fit.make_longparamlist(meta, pars, 2)
+    flux = np.ma.asarray(np.ones(2 * len(time)))
+    unc = np.ma.asarray(np.full(flux.shape, 0.001))
+    s5_fit.fit_channel(meta, np.ma.asarray(time), flux, 0, unc, 'synthetic',
+                       pars, log, longnames, 'BJD', titles, names, 2,
+                       None, None, None, None, None)
+    assert checked == [True]
