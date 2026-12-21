@@ -685,7 +685,7 @@ def curvature(meta, column_coms, smooth_coms, int_coms, m):
 
 
 @plots.apply_style
-def median_frame(data, meta, m, medflux, order=None):
+def median_frame(data, meta, m, medflux, order=None, trace_y=None):
     '''Plot the cleaned time-median frame. (Fig 3308)
 
     Parameters
@@ -700,6 +700,8 @@ def median_frame(data, meta, m, medflux, order=None):
         The cleaned median flux array.
     order : int; optional
         Spectral order. Default is None
+    trace_y : ndarray, optional
+        Trace from straightening, in extraction-window row coordinates.
     '''
     xmin, xmax, ymin, ymax = get_bounds(data.flux.x.values, data.flux.y.values)
     vmin = medflux.min()
@@ -728,9 +730,10 @@ def median_frame(data, meta, m, medflux, order=None):
                      label=f"Trace Order {trace_order}")
     else:  # NIRSpec, NIRCam, MIRI
         try:
-            # identify empirical smoothed center-of-mass trace
-            smooth_coms, new_center = find_column_median_shifts(
-                data.medflux, meta, m, plot_3308=True)
+            if trace_y is None:
+                # Identify the empirical smoothed center-of-mass trace.
+                trace_y, _ = find_column_median_shifts(
+                    data.medflux, meta, m, plot_3308=True)
         except ValueError as e:
             # Don't let a failed trace fit stop the reduction just because of
             # this diagnostic overplot
@@ -738,9 +741,8 @@ def median_frame(data, meta, m, medflux, order=None):
                           f'3308: {e}')
         else:
             # overplot empirical trace
-            plt.plot(data.x.values, smooth_coms+meta.ywindow[0], c="white",
-                     lw=2)
-            plt.plot(data.x.values, smooth_coms+meta.ywindow[0], "--k", lw=1,
+            plt.plot(data.x.values, trace_y+meta.ywindow[0], c="white", lw=2)
+            plt.plot(data.x.values, trace_y+meta.ywindow[0], "--k", lw=1,
                      label="Spectral Trace")
     if plt.gca().get_legend_handles_labels()[0]:
         plt.legend()

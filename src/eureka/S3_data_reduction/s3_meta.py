@@ -57,6 +57,7 @@ class S3MetaClass(MetaClass):
         self.max_memory = getattr(self, 'max_memory', 0.5)
         self.indep_batches = getattr(self, 'indep_batches', False)
         self.calibrated_spectra = getattr(self, 'calibrated_spectra', False)
+        self.trace_method = getattr(self, 'trace_method', 'com')
 
         # Reference files or values
         self.gain = getattr(self, 'gain', None)

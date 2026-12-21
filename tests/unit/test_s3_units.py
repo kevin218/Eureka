@@ -782,7 +782,8 @@ def test_find_column_median_shifts_aligns_trace_to_detector_center(centers):
     centers = np.array(centers)
     y = np.arange(ny)[:, None]
     image = np.exp(-0.5*((y-centers[None, :])/0.7)**2)
-    meta = SimpleNamespace(calibrated_spectra=False, isplots_S3=0)
+    meta = SimpleNamespace(calibrated_spectra=False, trace_method='com',
+                           isplots_S3=0)
 
     shifts, new_center = straighten.find_column_median_shifts(image, meta, m=0)
 
@@ -792,6 +793,29 @@ def test_find_column_median_shifts_aligns_trace_to_detector_center(centers):
     shifts, _, trace_y = straighten.find_column_median_shifts(
         image, meta, m=0, return_trace=True)
     np.testing.assert_array_equal(trace_y, 4 - shifts)
+
+
+def test_gaussian_trace_follows_brighter_target_through_a_blend():
+    columns = np.arange(501)
+    rows = np.arange(48)[:, None]
+    target = 22 - 0.009 * columns
+    companion = target + 2.5 + 0.0001 * (columns - 250)**2
+    image = (100 * np.exp(-0.5 * ((rows - target) / 0.95)**2)
+             + 70 * np.exp(-0.5 * ((rows - companion) / 0.95)**2)
+             + 100 + 2 * rows)
+    image += np.random.default_rng(22).normal(0, 1, image.shape)
+    image[:, 92:101] = np.nan
+    image[5, 120] = 2000
+    meta = SimpleNamespace(calibrated_spectra=False, trace_method='gaussian',
+                           isplots_S3=0)
+
+    with pytest.warns(UserWarning, match='Gaussian trace has no accepted'):
+        shifts, center, trace, subpixel = straighten.find_column_median_shifts(
+            image, meta, m=0, return_trace=True, return_smoothed=True)
+
+    np.testing.assert_allclose(subpixel, target, atol=0.4)
+    np.testing.assert_array_equal(trace, np.rint(subpixel))
+    np.testing.assert_array_equal(shifts, center - trace)
 
 
 def test_calibrated_trace_recovers_from_masked_columns_and_a_failed_fit(

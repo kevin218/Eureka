@@ -886,7 +886,11 @@ Only used for HST analyses. The file indices to use as reference frames for 2D d
 
 curvature
 '''''''''
-Current options: 'None', 'correct'. Using 'None' will not use any curvature correction and is strongly recommended against for instruments with strong curvature like NIRSpec/G395. Using 'correct' will bring the center of mass of each column to the center of the detector and perform the extraction on this straightened trace. If using 'correct', you should also be using fittype = 'meddata'.
+Current options: 'None', 'correct'. Using 'None' will not use any curvature correction and is strongly recommended against for instruments with strong curvature like NIRSpec/G395. Using 'correct' shifts each column to align the spectral trace to a common detector row before extraction. Use ``fittype = 'meddata'`` with curvature correction.
+
+trace_method
+''''''''''''
+Trace measurement method for uncalibrated NIRCam, NIRSpec, and MIRI spectra with ``curvature = 'correct'``. The default, ``com``, measures the center of mass of each column. The ``gaussian`` method follows the brightest ridge and fits a local Gaussian with a linear background. It interpolates across rejected fits and warns about long gaps. The extraction window must be at least nine rows tall, with room for background on either side of the target. Method names are case-insensitive. A supplied ``trace_y_file`` takes precedence.
 
 trace_y_file
 ''''''''''''

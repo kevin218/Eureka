@@ -45,6 +45,7 @@ p7thresh        7           # X-sigma threshold for outlier rejection during opt
 
 # Curvature treatment
 curvature       correct     # How to manage the curved trace on the detector (Options: None, correct)
+trace_method    com         # Trace method for uncalibrated spectra when curvature is correct (Options: com, gaussian)
 
 # Diagnostics
 isplots_S3      3           # Generate few (1), some (3), or many (5) figures (Options: 1 - 5)

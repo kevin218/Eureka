@@ -1,9 +1,96 @@
+import warnings
+
 import numpy as np
-from scipy.optimize import curve_fit
+from scipy.optimize import curve_fit, least_squares
 
 from ..lib import smooth
 from . import plots_s3
 from .source_pos import gauss
+
+
+def _fit_gaussian_trace(data, rows):
+    """Follow the brightest ridge and fit its core over a linear background."""
+    if rows.size < 9:
+        raise ValueError('The Gaussian trace fit needs at least nine '
+                         'rows in the Stage 3 extraction window.')
+
+    # In each short dispersion bin, measure the brightness of a three-row
+    # core relative to symmetric shoulders. A linear background cancels.
+    columns = np.arange(data.shape[1])
+    bin_width = 11
+    bin_columns = []
+    bin_centers = []
+    for start in range(0, columns.size, bin_width):
+        stop = min(start + bin_width, columns.size)
+        profile = np.ma.median(data[:, start:stop], axis=1).filled(np.nan)
+        core = (profile[3:-5] + profile[4:-4] + profile[5:-3]) / 3
+        contrast = core - (profile[:-8] + profile[8:]) / 2
+        good = np.isfinite(contrast)
+        if good.any() and np.max(contrast[good]) > 0:
+            bin_columns.append((start + stop - 1) / 2)
+            bin_centers.append(rows[4:-4][good][np.argmax(contrast[good])])
+    if not bin_centers:
+        raise ValueError('Could not identify a bright ridge in the '
+                         'Stage 3 median frame.')
+
+    # Reject abrupt jumps to another peak and interpolate the ridge guide
+    # onto the detector columns before fitting the individual profiles.
+    ridge = np.interp(columns, bin_columns, bin_centers)
+    if ridge.size > 2 * bin_width + 1:
+        ridge = smooth.medfilt(ridge, 2 * bin_width + 1)
+
+    centers = np.full(columns.size, np.nan)
+    widths = np.full(columns.size, np.nan)
+    mask = np.ma.getmaskarray(data)
+    for column, seed in enumerate(ridge):
+        good = (np.abs(rows - seed) <= 5) & ~mask[:, column]
+        if good.sum() < 7:
+            continue
+        x = rows[good] - seed
+        profile = data.data[good, column]
+        scale = np.ptp(profile)
+        if scale <= 0:
+            continue
+        profile = (profile - profile.min()) / scale
+        slope = (profile[-1] - profile[0]) / (x[-1] - x[0])
+        offset = profile[0] - slope * x[0]
+
+        def residual(params):
+            amplitude, center, width, background, gradient = params
+            return gauss(x, amplitude, center, width, background) + \
+                gradient * x - profile
+
+        result = least_squares(
+            residual, [1, 0, 1, offset, slope],
+            bounds=([0, -1.5, 0.45, -np.inf, -np.inf],
+                    [np.inf, 1.5, 2.25, np.inf, np.inf]),
+            loss='soft_l1', f_scale=0.04)
+        # A fit at a position or width bound is often a blend or a bad pixel.
+        amplitude, center, width = result.x[:3]
+        if (result.success and amplitude >= 0.2 and abs(center) < 1.49
+                and 0.46 < width < 2.24):
+            centers[column] = seed + center
+            widths[column] = width
+
+    fitted = columns[np.isfinite(centers)]
+    if fitted.size == 0:
+        raise ValueError('Could not fit the Gaussian trace in any column.')
+
+    # A single Gaussian can fit two close cores by broadening. Exclude these
+    # columns so their centers are interpolated from the narrower profiles.
+    typical_width = np.median(widths[fitted])
+    centers[widths > 1.5 * typical_width] = np.nan
+    fitted = columns[np.isfinite(centers)]
+    trace = np.interp(columns, fitted, centers[fitted])
+    gap_edges = np.r_[-1, fitted, columns.size]
+    long_gaps = np.flatnonzero(np.diff(gap_edges) - 1 > 3 * bin_width)
+    for gap in long_gaps:
+        start, stop = gap_edges[gap] + 1, gap_edges[gap + 1]
+        warnings.warn(f'Gaussian trace has no accepted fits '
+                      f'for column indices {start} through {stop - 1}. '
+                      f'These positions are estimated from nearby fits.',
+                      stacklevel=2)
+    return centers, trace
 
 
 def _fit_calibrated_trace(data, pix_centers):
@@ -66,13 +153,14 @@ def _fit_calibrated_trace(data, pix_centers):
 
 
 def find_column_median_shifts(data, meta, m, return_trace=False,
-                              plot_3308=False):
+                              plot_3308=False, return_smoothed=False):
     '''Measure the spectral trace and compute integer column shifts.
 
     Calibrated spectra use independent Gaussian fits to the unmasked pixels
     of each column. Failed fits borrow the trace from neighboring columns
     through interpolation. Usable columns of uncalibrated spectra use their
-    center of mass. The trace is smoothed before it is rounded to pixels.
+    center of mass by default, or a local Gaussian fit with
+    ``trace_method = 'gaussian'``. The trace is smoothed before rounding.
 
     Parameters
     ----------
@@ -91,6 +179,9 @@ def find_column_median_shifts(data, meta, m, return_trace=False,
         If True, this method is being called to get the smoothed spectral
         trace to plot over Fig. 3308, so only the trace and new center are
         returned and the curvature figure is not made. Default is False.
+    return_smoothed : bool, optional
+        When returning the integer trace, also append the smoothed
+        subpixel trace to the result.
 
     Returns
     -------
@@ -106,11 +197,14 @@ def find_column_median_shifts(data, meta, m, return_trace=False,
     trace_y : numpy.ndarray of int
         Effective row coordinate of the trace in each column, including
         zero-shift columns. Returned only when ``return_trace`` is True.
+    subpixel_trace : numpy.ndarray
+        Smoothed trace returned when ``return_trace`` and
+        ``return_smoothed`` are both True.
 
     Raises
     ------
     ValueError
-        No column of a calibrated spectrum supports a successful fit.
+    No column supports a successful Gaussian fit when one is requested.
     '''
     # make a copy of the array
     data = np.ma.masked_invalid(data)
@@ -130,6 +224,8 @@ def find_column_median_shifts(data, meta, m, return_trace=False,
                              'or supply a trace_y_file.')
         columns = np.arange(data.shape[1])
         trace = np.interp(columns, columns[fitted], column_coms[fitted])
+    elif meta.trace_method == 'gaussian':
+        column_coms, trace = _fit_gaussian_trace(data, pix_centers)
     else:
         # Subtract a constant background before computing centers of mass.
         data = np.copy(data) - np.ma.min(data, axis=0)
@@ -170,6 +266,8 @@ def find_column_median_shifts(data, meta, m, return_trace=False,
         return smooth_coms, new_center
 
     if return_trace:
+        if return_smoothed:
+            return shifts, new_center, new_center - shifts, smooth_coms
         # For invalid/empty columns the applied shift is deliberately zero;
         # save that effective trace so replaying it is exactly reproducible.
         return shifts, new_center, new_center - shifts
@@ -256,12 +354,22 @@ def straighten_trace(data, meta, log, m, trace_y=None):
                  'center of the detector...', mute=(not meta.verbose))
     # Compute or reuse the integer trace used for straightening.
     if trace_y is None:
-        shifts, new_center, trace_y = find_column_median_shifts(
-            data.medflux, meta, m, return_trace=True)
+        median = data.medflux.values
+        if meta.trace_method == 'gaussian' and not meta.calibrated_spectra:
+            median = np.ma.array(median, mask=data.mask.values.all(axis=0))
+        shifts, new_center, trace_y, subpixel_trace = (
+            find_column_median_shifts(median, meta, m, return_trace=True,
+                                      return_smoothed=True))
     else:
         trace_y = np.asarray(trace_y, dtype=int)
         new_center = int(data.flux.shape[1]/2) - 1
         shifts = new_center - trace_y
+        subpixel_trace = trace_y
+
+    if meta.isplots_S3 >= 3:
+        plot_flux = np.ma.masked_invalid(data.medflux.values)
+        plots_s3.median_frame(data, meta, m, plot_flux,
+                              trace_y=subpixel_trace)
 
     data['trace_y'] = (['x'], trace_y)
     data.trace_y.attrs['units'] = 'pixels'
