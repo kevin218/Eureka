@@ -369,25 +369,29 @@ class MetaClass:
             The folder where the ECF file should be written.
         """
 
-        for i in range(len(self.lines)):
-            line = self.lines[i]
-            # Strip off comments
-            if "#" in line:
-                line = line[0:line.index('#')]
-            line = line.strip()
+        for i, line in enumerate(self.lines):
+            setting = line.partition('#')[0]
+            fields = setting.split(maxsplit=1)
+            if not fields:
+                continue
 
-            if len(line) > 0:
-                name = line.split()[0]
-                # ECF files may use parameter names that were renamed.
-                # Canonicalize the line name before looking up its value.
-                name = _canonicalize_parameter(name, None)[0]
-                val = ''.join(line.split()[1:])
-                new_val = self.params[name]
-                # Comparing val to new_val doesn't work since
-                # val is a str and new_val can be anything, but that's ok.
-                # Just always update the line with the new value
-                self.lines[i] = self.lines[i].replace(str(val),
-                                                      str(new_val))
+            # Look up legacy names under their canonical spelling.
+            name = _canonicalize_parameter(fields[0], None)[0]
+            value = self.params[name]
+            value_end = len(setting.rstrip())
+            if len(fields) == 2:
+                prefix = line[:len(setting) - len(fields[1])]
+                old_value = fields[1]
+            else:
+                prefix = line[:value_end] + ' '
+                old_value = ''
+
+            # Keep quoted strings quoted, including strings with whitespace.
+            if isinstance(value, str) and (
+                    value.split() != [value] or old_value.startswith(('"', "'"))
+            ):
+                value = repr(value)
+            self.lines[i] = f'{prefix}{value}{line[value_end:]}'
 
         with open(os.path.join(folder, self.filename), 'w') as file:
             file.writelines(self.lines)

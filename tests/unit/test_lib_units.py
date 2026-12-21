@@ -372,3 +372,36 @@ def test_metaclass_writes_legacy_mad_parameter(tmp_path):
     meta.write(str(tmp_path))
 
     assert 'mad_sigma 3' in ecf.read_text()
+
+
+def test_metaclass_write_updates_only_ecf_value_fields(tmp_path):
+    ecf = tmp_path/'S3_demo.ecf'
+    original = (
+        'topdir "."\n'
+        'inputdir "input"\n'
+        'outputdir "output"\n'
+        '\n# Initial settings\n'
+        '  p7thresh\t7  # Initial threshold was 7\n'
+        'values [1, 2]  # Initial values were [1, 2]\n'
+        'label "original label"\n'
+    )
+    ecf.write_text(original)
+    output = tmp_path/'opt_ECFs'
+    output.mkdir()
+
+    meta = readECF.MetaClass(folder=str(tmp_path), file=ecf.name, stage=3)
+    meta.p7thresh = 15
+    meta.values = [3, 4]
+    meta.label = 'updated label'
+    meta.write(output)
+
+    saved_text = (output/ecf.name).read_text()
+    assert '\n# Initial settings\n' in saved_text
+    assert '  p7thresh\t15  # Initial threshold was 7\n' in saved_text
+    assert 'values [3, 4]  # Initial values were [1, 2]\n' in saved_text
+    assert ecf.read_text() == original
+
+    saved = readECF.MetaClass(folder=str(output), file=ecf.name, stage=3)
+    assert saved.p7thresh == 15
+    assert saved.values == [3, 4]
+    assert saved.label == 'updated label'
