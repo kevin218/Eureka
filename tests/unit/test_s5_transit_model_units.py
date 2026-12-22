@@ -116,8 +116,8 @@ def test_batman_mutual_transit_matches_gefera():
     model = models.BatmanTransitModel(parameters=params, num_planets=2,
                                       time=time)
 
-    # Gefera e27e832, phot.flux_ng + 1, using the projected centers of
-    # the two circular orbits. The +0.035 sample clips the lens at the limb.
+    # Gordon & Agol (2022), Gefera e27e832, phot.flux_ng + 1, using projected
+    # centers of both circular orbits. At +0.035 the lens crosses the limb.
     reference = [1., 0.99624722316276, 0.9795570318066962, 0.9706052990001754,
                  0.9734247387718789, 0.9761109504956443, 0.9804013459261421,
                  0.9936996473914991, 1.]

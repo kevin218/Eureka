@@ -1,4 +1,8 @@
-"""Corrections for overlapping circular silhouettes on a limb-darkened star."""
+"""Corrections for overlapping circular silhouettes on a limb-darkened star.
+
+The numerical ring integral is validated against the analytic two-body
+solution of Gordon & Agol (2022, https://doi.org/10.3847/1538-3881/ac82b1).
+"""
 
 from itertools import combinations
 from math import acos, sqrt, tau

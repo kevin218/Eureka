@@ -1757,6 +1757,10 @@ Available fitting parameters are:
         ``batman_tr`` counts their shared blocked flux once, including when
         three or more planets overlap. Use the same stellar limb-darkening
         coefficients for overlapping planets in each wavelength channel.
+        Eureka evaluates the overlap with radial quadrature. The analytic
+        two-body solution of `Gordon & Agol (2022)
+        <https://doi.org/10.3847/1538-3881/ac82b1>`_ provides the reference for
+        validation.
       - ``a`` or ``ars`` - a/R*, the ratio of the semimajor axis to the stellar radius
       - ``ecc`` and ``w`` - orbital eccentricity (unitless) and argument of periapsis (degrees)
 
