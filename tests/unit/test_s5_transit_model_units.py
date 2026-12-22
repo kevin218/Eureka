@@ -11,9 +11,8 @@ from eureka.lib.readEPF import Parameters
 from eureka.S5_lightcurve_fitting import fitters, models
 from eureka.S5_lightcurve_fitting.models.AstroModel import (PlanetParams,
                                                             get_ecl_midpt)
-from eureka.S5_lightcurve_fitting.models.BatmanModels import (
-    _overlap_on_stellar_disk,
-)
+from eureka.S5_lightcurve_fitting.models.BatmanModels import \
+    _overlap_on_stellar_disk
 
 
 def _simultaneous_transit_params():

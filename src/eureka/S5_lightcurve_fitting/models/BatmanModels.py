@@ -16,7 +16,6 @@ from .AstroModel import (PlanetParams, correct_light_travel_time,
                          get_ecl_midpt, true_anomaly)
 from .Model import Model
 
-
 _overlap_warning_state = ContextVar('transit_overlap_warning', default=None)
 
 
