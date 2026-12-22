@@ -67,6 +67,7 @@ bg_x2               None    # Right edge of exclusion region for row-by-row BG s
 
 # Mask curved traces
 masktrace           True    # bg_y1 and bg_y2 will be ignored if masktrace=True since the trace will already be masked
+manmask_S1          None    # Temporary mask(s) for trace finding and group-level BG fits: [[col_start, col_end, row_start, row_end]]
 window_len          11
 expand_mask         8
 ignore_low          600

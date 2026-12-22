@@ -6,7 +6,7 @@ import scipy.signal as sgn
 from ..S3_data_reduction import background as bkg
 
 
-def GLBS(input_model, log, meta):
+def GLBS(input_model, log, meta, manual_mask=None):
     '''Function that performs group level.
     background subtraction. Calls the S3 background code.
 
@@ -18,6 +18,8 @@ def GLBS(input_model, log, meta):
         The open log in which notes from this step can be added.
     meta : eureka.lib.readECF.MetaClass
         The metadata object.
+    manual_mask : ndarray of bool, optional
+        Spatial mask of pixels to exclude from the background fits.
 
     Returns:
     --------
@@ -47,6 +49,8 @@ def GLBS(input_model, log, meta):
         grp_data = all_data[:, ngrp, :, :]
         grp_mask = (dq[:, ngrp, :, :] % 2 == 1) | (dq[:, ngrp, :, :] == 2)
         grp_mask |= ~np.isfinite(all_data[:, ngrp, :, :])
+        if manual_mask is not None:
+            grp_mask |= manual_mask
 
         if meta.masktrace:
             trace_mask = np.broadcast_to(input_model.trace_mask,
@@ -103,7 +107,7 @@ def GLBS(input_model, log, meta):
     return input_model
 
 
-def mask_trace(input_model, log, meta):
+def mask_trace(input_model, log, meta, manual_mask=None):
     '''Function that returns a mask centered on the trace.
     used prior to GLBS for curved traces.
 
@@ -115,6 +119,8 @@ def mask_trace(input_model, log, meta):
         The open log in which notes from this step can be added.
     meta : eureka.lib.readECF.MetaClass
         The metadata object.
+    manual_mask : ndarray of bool, optional
+        Spatial mask of pixels to exclude when locating the trace.
 
     Returns:
     --------
@@ -134,8 +140,30 @@ def mask_trace(input_model, log, meta):
     med_data = np.nanmedian(all_data[:, ngrp-1, :, :], axis=0)
     smt_data = spn.median_filter(med_data, size=(1, meta.window_len))
 
-    # find the max in a column and smooth
-    column_max = np.nanargmax(smt_data, axis=0)
+    if manual_mask is None:
+        column_max = np.nanargmax(smt_data, axis=0)
+    else:
+        # Recompute affected rows without letting masked flux enter adjacent
+        # columns through the median filter.
+        pad = (meta.window_len // 2, (meta.window_len - 1) // 2)
+        for row in np.flatnonzero(manual_mask.any(axis=1)):
+            row_data = np.where(manual_mask[row], np.nan, med_data[row])
+            windows = np.lib.stride_tricks.sliding_window_view(
+                np.pad(row_data, pad, mode='symmetric'), meta.window_len)
+            smt_data[row] = np.ma.median(
+                np.ma.masked_invalid(windows), axis=-1).filled(np.nan)
+        smt_data[manual_mask | ~np.isfinite(smt_data)] = np.nan
+
+        # Interpolate the trace across columns with no usable pixels.
+        valid = (~np.isnan(smt_data)).any(axis=0)
+        if not valid.any():
+            raise ValueError('No usable pixels remain to locate the Stage 1 '
+                             'trace after applying manmask_S1.')
+        peaks = np.nanargmax(smt_data[:, valid], axis=0)
+        interpolated = np.interp(np.arange(ncol), np.flatnonzero(valid), peaks)
+        column_max = np.rint(interpolated).astype(int)
+
+    # Smooth the column peaks.
     smooth_coms = sgn.medfilt(column_max, kernel_size=meta.window_len)
 
     # extend the upper and lower boundaries if requested

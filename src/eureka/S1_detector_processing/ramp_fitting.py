@@ -22,6 +22,7 @@ from stcal.ramp_fitting.likely_fit import LIKELY_MIN_NGROUPS
 from stcal.ramp_fitting.ols_fit import discard_miri_groups
 from stcal.ramp_fitting.ramp_fit import suppress_one_good_group_ramps
 
+from ..lib.util import rectangle_slices
 from . import group_level, remove390, update_saturation
 
 log = logging.getLogger(__name__)
@@ -163,20 +164,32 @@ class Eureka_RampFitStep(RampFitStep):
                                                            self.s1_log,
                                                            self.s1_meta)
 
+            glbs = self.s1_meta.grouplevel_bg and not self.s1_meta.remove_390hz
+            manual_mask = None
+            regions = getattr(self.s1_meta, 'manmask_S1', None)
+            if regions is not None and len(regions) and (
+                    self.s1_meta.masktrace or glbs):
+                self.s1_log.writelog('Applying Stage 1 manual pixel mask.')
+                manual_mask = np.zeros(input_model.data.shape[-2:], dtype=bool)
+                for rows, cols in rectangle_slices(regions):
+                    manual_mask[rows, cols] = True
+
             if self.s1_meta.masktrace:
                 input_model = group_level.mask_trace(input_model,
                                                      self.s1_log,
-                                                     self.s1_meta)
+                                                     self.s1_meta,
+                                                     manual_mask=manual_mask)
 
             if self.s1_meta.refpix_corr:
                 input_model = group_level.custom_ref_pixel(input_model,
                                                            self.s1_log,
                                                            self.s1_meta)
 
-            if self.s1_meta.grouplevel_bg and not self.s1_meta.remove_390hz:
+            if glbs:
                 input_model = group_level.GLBS(input_model,
                                                self.s1_log,
-                                               self.s1_meta)
+                                               self.s1_meta,
+                                               manual_mask=manual_mask)
 
             max_cores = self.maximum_cores
             readnoise_filename = self.get_reference_file(input_model,

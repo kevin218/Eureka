@@ -160,6 +160,7 @@ class S1MetaClass(MetaClass):
                 self.dq_sat_columns = getattr(self, 'dq_sat_columns')
 
         # Mask curved traces
+        self.manmask_S1 = getattr(self, 'manmask_S1', None)
         self.masktrace = getattr(self, 'masktrace', False)
         if self.masktrace:
             # Override bg_y1 and bg_y2 if masking the trace

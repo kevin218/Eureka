@@ -274,6 +274,10 @@ masktrace
 '''''''''
 Boolean, creates a mask centered on the trace prior to GLBS for curved traces. ``bg_y1`` and ``bg_y2`` will be ignored if ``masktrace`` is ``True`` since the trace will already be masked.
 
+manmask_S1
+''''''''''
+Optional list of rectangular regions to exclude when locating the trace with ``masktrace`` and subtracting the group-level background. Each region is specified as ``[col_start, col_end, row_start, row_end]`` in zero-based coordinates within the input subarray, with both endpoints included. For example, ``[[100, 200, 35, 40]]`` excludes rows 35 through 40 in columns 100 through 200. The mask is temporary and leaves the data quality flags intact. Default is ``None``.
+
 window_len
 ''''''''''
 Smoothing length for the trace location

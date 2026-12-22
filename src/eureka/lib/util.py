@@ -821,6 +821,12 @@ def read_time(meta, data, log):
     return time
 
 
+def rectangle_slices(regions):
+    """Yield row and column slices for inclusive pixel rectangles."""
+    for colstart, colend, rowstart, rowend in regions:
+        yield slice(rowstart, rowend+1), slice(colstart, colend+1)
+
+
 def manmask(data, meta, log):
     '''Manually mask input bad pixels specified through meta.manmask.
 
@@ -840,9 +846,8 @@ def manmask(data, meta, log):
     '''
     log.writelog("  Masking manually identified bad pixels...",
                  mute=(not meta.verbose))
-    for i in range(len(meta.manmask)):
-        colstart, colend, rowstart, rowend = meta.manmask[i]
-        data['mask'][:, rowstart:rowend+1, colstart:colend+1] = True
+    for rows, cols in rectangle_slices(meta.manmask):
+        data['mask'][:, rows, cols] = True
 
     return data
 
