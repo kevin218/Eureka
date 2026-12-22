@@ -1,5 +1,3 @@
-import warnings
-from multiprocessing import get_context
 from types import SimpleNamespace
 
 import numpy as np
@@ -8,11 +6,11 @@ from tests.unit.s5_model_helpers import (_params, _transit_model,
                                          _transit_params)
 
 from eureka.lib.readEPF import Parameters
-from eureka.S5_lightcurve_fitting import fitters, models
+from eureka.S5_lightcurve_fitting import models
 from eureka.S5_lightcurve_fitting.models.AstroModel import (PlanetParams,
                                                             get_ecl_midpt)
-from eureka.S5_lightcurve_fitting.models.BatmanModels import \
-    _overlap_on_stellar_disk
+from eureka.S5_lightcurve_fitting.models.transit_overlap import \
+    overlap_correction
 
 
 def _simultaneous_transit_params():
@@ -33,14 +31,6 @@ def _three_planet_transit_params():
         value = getattr(params, f'{name}_pl1').value
         setattr(params, f'{name}_pl2', (value, 'fixed'))
     return params
-
-
-def _count_overlap_warnings(model):
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter('always')
-        model.eval()
-    return sum('overlapping silhouettes' in str(item.message)
-               for item in caught)
 
 
 def test_batman_transit_model_zero_radius_is_unity():
@@ -87,15 +77,14 @@ def test_simultaneous_transits_add_blocked_flux(model_class):
                                atol=1e-7, rtol=0)
 
 
-@pytest.mark.parametrize('epf_values, expected', [
-    pytest.param('', 1, id='default-aligned-orbits'),
-    pytest.param('dOmega_pl2 180 fixed\n', 0, id='opposite-chords'),
-    pytest.param('dOmega_pl1 45 fixed\ndOmega_pl2 45 fixed\n', 1,
+@pytest.mark.parametrize('epf_values, overlaps', [
+    pytest.param('', True, id='default-aligned-orbits'),
+    pytest.param('dOmega_pl2 180 fixed\n', False, id='opposite-chords'),
+    pytest.param('dOmega_pl1 45 fixed\ndOmega_pl2 45 fixed\n', True,
                  id='equal-nonzero-offsets'),
-    pytest.param('t0_pl2 1.5 fixed\n', 0, id='planet-behind-star'),
+    pytest.param('t0_pl2 1.5 fixed\n', False, id='planet-behind-star'),
 ])
-def test_batman_warns_once_for_any_overlapping_pair(tmp_path, epf_values,
-                                                    expected):
+def test_batman_corrects_any_overlapping_pair(tmp_path, epf_values, overlaps):
     # Only planets 1 and 2 can overlap. Planet 0 is on a separate chord.
     params = _three_planet_transit_params()
     epf = tmp_path / 'orbits.epf'
@@ -106,16 +95,33 @@ def test_batman_warns_once_for_any_overlapping_pair(tmp_path, epf_values,
     model = models.BatmanTransitModel(parameters=params, num_planets=3,
                                       time=np.array([-0.12, 0., 0.12]))
 
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter('always')
-        separate = [model.eval(pid=pid) for pid in range(3)]
-        assert not caught
-        np.testing.assert_allclose(model.eval(), sum(separate) - 2)
-        model.eval()
+    separate = [model.eval(pid=pid) for pid in range(3)]
+    if overlaps:
+        # Planet 2 is entirely contained in the larger silhouette of planet 1.
+        separate.pop(2)
+    np.testing.assert_allclose(model.eval(), sum(separate) - len(separate) + 1,
+                               atol=2e-8, rtol=0)
 
-    assert len(caught) == expected
-    if expected:
-        assert 'Planets 1 and 2' in str(caught[0].message)
+
+def test_batman_mutual_transit_matches_gefera():
+    params = _simultaneous_transit_params()
+    params.u1.value, params.u2.value = 0.35, 0.2
+    params.rp.value, params.rp_pl1.value = 0.15, 0.095
+    params.inc.value = np.degrees(np.arccos(0.6 / params.a.value))
+    params.inc_pl1.value = np.degrees(np.arccos(0.68 / params.a_pl1.value))
+    params.t0_pl1.value = 0.007
+    params.dOmega_pl1 = 15., 'fixed'
+    time = np.array([-0.08, -0.035, -0.025, -0.009, 0.,
+                     0.009, 0.025, 0.035, 0.08])
+    model = models.BatmanTransitModel(parameters=params, num_planets=2,
+                                      time=time)
+
+    # Gefera e27e832, phot.flux_ng + 1, using the projected centers of
+    # the two circular orbits. The +0.035 sample clips the lens at the limb.
+    reference = [1., 0.99624722316276, 0.9795570318066962, 0.9706052990001754,
+                 0.9734247387718789, 0.9761109504956443, 0.9804013459261421,
+                 0.9936996473914991, 1.]
+    np.testing.assert_allclose(model.eval(), reference, atol=2e-8, rtol=0)
 
 
 @pytest.mark.parametrize('first, second, radius, expected', [
@@ -125,27 +131,63 @@ def test_batman_warns_once_for_any_overlapping_pair(tmp_path, epf_values,
 ])
 def test_overlap_counts_only_positive_area_on_stellar_disk(first, second,
                                                           radius, expected):
-    assert _overlap_on_stellar_disk(np.array([first]), radius,
-                                   np.array([second]), radius) is expected
+    flux = overlap_correction(np.array([[first], [second]]),
+                              np.array([radius, radius]), 'uniform', [[], []])
+    assert bool(flux[0] > 0) is expected
 
 
-def test_parallel_batman_overlap_warns_once_across_workers_and_parent(
-        monkeypatch):
-    context = get_context('spawn')
-    monkeypatch.setattr(fitters, 'Pool', context.Pool)
-    monkeypatch.setattr(fitters, 'Value', context.Value)
+def test_only_intersecting_silhouettes_need_a_shared_stellar_profile():
+    centers = np.array([[-0.5], [-0.45], [0.5], [0.45]])
+    radii = np.full(4, 0.1)
+    coefficients = [[0.2], [0.2], [0.4], [0.4]]
+    combined = overlap_correction(centers, radii, 'linear', coefficients)
+
+    separate = [overlap_correction(centers[group], radii[group], 'linear',
+                                   coefficients[group])
+                for group in (slice(0, 2), slice(2, 4))]
+    np.testing.assert_allclose(combined, sum(separate), atol=1e-10, rtol=0)
+
+    coefficients[1] = [0.4]
+    with pytest.raises(ValueError, match='same stellar limb-darkening'):
+        overlap_correction(centers, radii, 'linear', coefficients)
+
+
+@pytest.mark.parametrize('limb_dark', ['uniform', 'linear', 'quadratic',
+                                        'squareroot', 'logarithmic',
+                                        'exponential', '4-parameter',
+                                        'kipping2013'])
+def test_batman_three_nested_silhouettes_equal_largest_transit(limb_dark):
     params = _three_planet_transit_params()
-    kwargs = dict(parameters=params, num_planets=3,
-                  time=np.array([-0.12, 0., 0.12]))
-    transit = models.BatmanTransitModel(**kwargs)
-    astro = models.AstroModel(components=[transit], **kwargs)
-    model = models.CompositeModel([astro], **kwargs)
+    params.limb_dark.value = limb_dark
+    params.u2.value = 0.02
+    params.u3 = 0.05, 'fixed'
+    params.u4 = 0.01, 'fixed'
+    params.inc.value = params.inc_pl1.value
+    model = models.BatmanTransitModel(parameters=params, num_planets=3,
+                                      time=np.array([-0.01, 0., 0.01]))
+    np.testing.assert_allclose(model.eval(), model.eval(pid=1),
+                               atol=2e-6, rtol=0)
 
-    with fitters._sampling_pool(SimpleNamespace(ncpu=2), model) as pool:
-        # Each task receives a freshly unpickled model.
-        counts = pool.map(_count_overlap_warnings, [model] * 8, chunksize=1)
-        assert sum(counts) == 1
-    assert _count_overlap_warnings(model) == 0
+
+def test_batman_three_way_overlap_counts_shared_flux_once():
+    params = _three_planet_transit_params()
+    params.limb_dark.value = 'uniform'
+    radius = 0.1
+    inclination = np.degrees(np.arccos(radius / (np.sqrt(3) * params.a.value)))
+    params.rp.value = params.rp_pl1.value = params.rp_pl2.value = radius
+    params.inc.value = inclination
+    params.inc_pl1.value = params.inc_pl2.value = inclination
+    params.dOmega_pl1 = 120., 'fixed'
+    params.dOmega_pl2 = 240., 'fixed'
+    model = models.BatmanTransitModel(parameters=params, num_planets=3,
+                                      time=np.array([0.]))
+
+    # The centers form an equilateral triangle with side equal to the radius.
+    # The region common to all three disks is a Reuleaux triangle.
+    pair_area = radius**2 * (2 * np.pi / 3 - np.sqrt(3) / 2)
+    triple_area = radius**2 * (np.pi - np.sqrt(3)) / 2
+    blocked = 3 * radius**2 - (3 * pair_area - triple_area) / np.pi
+    np.testing.assert_allclose(model.eval(), [1 - blocked], atol=1e-9, rtol=0)
 
 
 def test_batman_transit_model_invalid_geometry_returns_penalty():
