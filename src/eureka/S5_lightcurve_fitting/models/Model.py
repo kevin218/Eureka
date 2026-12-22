@@ -162,18 +162,19 @@ class Model:
                 ) from e
 
         key = resolve_param_key(base, params, pid=pid, channel=chan, wl=wl)
-        val = getattr(self.parameters, key, default)
+        val = getattr(params, key, default)
 
         # If unresolved and caller asked for None, propagate None.
         if val is default and default is None:
             return None
 
         # Parameters objects have a .value attribute
-        if hasattr(val, "value"):
-            val = val.value
+        val = getattr(val, "value", val)
 
         # Attempt robust float cast (handles numpy scalars/arrays)
         try:
+            if type(val) in (float, int):
+                return float(val)
             arr = np.asanyarray(val)
             if arr.shape == () or arr.size == 1:
                 return float(arr.reshape(-1)[0])

@@ -5,12 +5,31 @@ solution of Gordon & Agol (2022, https://doi.org/10.3847/1538-3881/ac82b1).
 """
 
 from itertools import combinations
-from math import acos, sqrt, tau
+from math import pi, tau
 
 import numpy as np
 from scipy.integrate import quad
+from scipy.special import roots_legendre
 
 from ..limb_darkening_fit import ld_profile
+
+
+_FLUX_TOLERANCE = 1e-10
+
+
+def _quadrature_rule(order):
+    """Gauss-Legendre rule with a change of variable at both endpoints."""
+    nodes, weights = roots_legendre(order)
+    t = (nodes + 1) / 2
+    # This map has derivative 140t³(1-t)³, clustering nodes near contact
+    # points and smoothing the square-root change in angular coverage.
+    s = np.minimum(t, 1 - t)
+    position = s**4 * (35 + s * (-84 + s * (70 - 20 * s)))
+    return (np.where(t < .5, position, 1 - position),
+            70 * weights * (s * (1 - s))**3)
+
+
+_QUADRATURE_RULES = tuple(_quadrature_rule(order) for order in (24, 32))
 
 
 def _circle_crossings(first, first_radius, second, second_radius):
@@ -49,62 +68,121 @@ def _overlap_on_stellar_disk(first, first_radius, second, second_radius):
     return overlaps
 
 
-def _shared_angle(radius, silhouettes):
-    """Return summed occulted angle minus its union on a stellar ring."""
-    intervals = []
-    for distance, angle, planet_radius in silhouettes:
-        if radius + distance <= planet_radius:
-            intervals.append((0., tau))
-        elif abs(radius - distance) < planet_radius:
-            cosine = ((radius**2 + distance**2 - planet_radius**2) /
-                      (2 * radius * distance))
-            half_angle = acos(min(1., max(-1., cosine)))
-            start = (angle - half_angle) % tau
-            end = start + 2 * half_angle
-            intervals.append((start, min(end, tau)))
-            if end > tau:
-                intervals.append((0., end - tau))
+def _shared_angle(radius, distances, angles, radii):
+    """Return the angular coverage counted more than once on stellar rings.
 
-    # Each interval adds back the part already covered by the preceding
-    # union. An arc covered by N planets is added back N - 1 times.
-    shared_angle = covered_end = 0.
-    for start, end in sorted(intervals):
-        shared_angle += max(0., min(end, covered_end) - start)
-        covered_end = max(covered_end, end)
-    return shared_angle
+    The axes are integration intervals, quadrature nodes, and silhouettes.
+    """
+    radius = radius[..., None]
+    distances = distances[:, None, :]
+    denominator = 2 * radius * distances
+    numerator = radius**2 + (distances - radii) * (distances + radii)
+    cosine = np.divide(numerator, denominator, out=np.ones_like(numerator),
+                       where=denominator > 0)
+    half_angle = np.arccos(np.clip(cosine, -1., 1.))
+    half_angle = np.where(radius + distances <= radii, pi, half_angle)
+
+    if len(radii) == 2:
+        # The shorter arc can meet either end of the longer one across 2π.
+        # Unwrap the pair in both directions and add the interval lengths.
+        separation = abs((angles[:, 1] - angles[:, 0] + pi) % tau - pi)
+        first, second = half_angle[..., 0], half_angle[..., 1]
+        total = first + second
+        shorter = 2 * np.minimum(first, second)
+        separation = separation[:, None]
+        return (np.clip(total - separation, 0., shorter) +
+                np.clip(total - (tau - separation), 0., shorter))
+
+    start = (angles[:, None, :] - half_angle) % tau
+    end = start + 2 * half_angle
+    # Split arcs that wrap around zero, then sort intervals by their start.
+    start = np.concatenate((start, np.zeros_like(start)), axis=-1)
+    end = np.concatenate((np.minimum(end, tau), np.maximum(0., end - tau)),
+                         axis=-1)
+    order = np.argsort(start, axis=-1)
+    start = np.take_along_axis(start, order, axis=-1)
+    end = np.take_along_axis(end, order, axis=-1)
+    covered_end = np.maximum.accumulate(end[..., :-1], axis=-1)
+    # Each interval adds back the part already covered by the preceding union.
+    shared = np.minimum(covered_end, end[..., 1:]) - start[..., 1:]
+    return np.maximum(0., shared).sum(axis=-1)
+
+
+def _radial_intervals(centers, distances, radii):
+    """Split the integral at tangencies and planet boundary crossings."""
+    near, far = distances - radii, distances + radii
+    # Outside these bounds fewer than two disks can reach a stellar ring.
+    inner = np.maximum(0., np.partition(near, 1, axis=1)[:, 1])
+    outer = np.minimum(1., np.partition(far, -2, axis=1)[:, -2])
+    limits = [inner[:, None], outer[:, None], abs(near), far]
+    for i, j in combinations(range(len(radii)), 2):
+        separation = abs(centers[:, i] - centers[:, j])
+        crossing = ((abs(radii[i] - radii[j]) < separation) &
+                    (separation < radii[i] + radii[j]))
+        points = np.broadcast_to(inner[:, None], (len(inner), 2)).copy()
+        upper, lower = _circle_crossings(centers[crossing, i], radii[i],
+                                         centers[crossing, j], radii[j])
+        points[crossing, 0], points[crossing, 1] = abs(upper), abs(lower)
+        limits.append(points)
+
+    radius = np.concatenate(limits, axis=1)
+    radius = np.sort(np.clip(radius, inner[:, None], outer[:, None]), axis=1)
+    # With r = sin(latitude), both r near the center and mu = cos(latitude)
+    # near the limb vary linearly with the integration coordinate.
+    latitude = np.arcsin(radius)
+    exposure, interval = np.nonzero(latitude[:, :-1] < latitude[:, 1:])
+    return (exposure, latitude[exposure, interval],
+            latitude[exposure, interval + 1])
 
 
 def _shared_flux(centers, radii, weight, stellar_flux):
-    distances = abs(centers)
-    # Outside these bounds, fewer than two disks can reach the ring.
-    inner = max(0., sorted(distances - radii)[1])
-    outer = min(1., sorted(distances + radii)[-2])
-    if inner >= outer:
-        return 0.
+    distances, angles = abs(centers), np.angle(centers)
+    exposure, lower, upper = _radial_intervals(centers, distances, radii)
+    # The breakpoints include every radius where arcs can begin to intersect.
+    # An interval with disjoint arcs at its midpoint contributes zero.
+    midpoint = np.sin((lower + upper) / 2)[:, None]
+    shared = _shared_angle(midpoint, distances[exposure], angles[exposure],
+                           radii)[:, 0] > 0
+    exposure, lower, upper = exposure[shared], lower[shared], upper[shared]
+    tolerance = _FLUX_TOLERANCE / np.bincount(exposure)[exposure]
 
-    silhouettes = list(zip(distances, np.angle(centers), radii))
-    breaks = list(abs(distances - radii)) + list(distances + radii)
-    for i, j in combinations(range(len(radii)), 2):
-        separation = abs(centers[i] - centers[j])
-        if abs(radii[i] - radii[j]) < separation < radii[i] + radii[j]:
-            points = _circle_crossings(centers[i], radii[i],
-                                       centers[j], radii[j])
-            breaks.extend(map(abs, points))
+    def integrand(latitude, exposures):
+        radius = np.sin(latitude)
+        shared_angle = _shared_angle(radius, distances[exposures],
+                                     angles[exposures], radii)
+        return radius * weight(np.cos(latitude)) * shared_angle / stellar_flux
 
-    # The integrand changes at circle tangencies to a stellar ring and at
-    # planet boundary crossings. Using mu also removes the limb singularity
-    # in the radial integral for the exponential intensity law.
-    mu_min = sqrt((1 - outer) * (1 + outer))
-    mu_max = sqrt((1 - inner) * (1 + inner))
-    points = sorted({sqrt((1 - r) * (1 + r)) for r in breaks
-                     if inner < r < outer})
+    def integrate(rule):
+        nodes, weights = rule
+        width = upper - lower
+        latitude = lower[:, None] + width[:, None] * nodes
+        return width * (integrand(latitude, exposure) * weights).sum(axis=1)
 
-    def integrand(mu):
-        radius = sqrt((1 - mu) * (1 + mu))
-        return weight(mu) * _shared_angle(radius, silhouettes) / stellar_flux
+    flux = np.zeros(len(centers))
+    for _ in range(16):
+        coarse, fine = (integrate(rule) for rule in _QUADRATURE_RULES)
+        converged = abs(fine - coarse) <= tolerance
+        flux += np.bincount(exposure[converged], weights=fine[converged],
+                            minlength=len(centers))
+        if np.all(converged):
+            return flux
 
-    return quad(integrand, mu_min, mu_max, points=points, epsabs=1e-10,
-                epsrel=0., limit=len(points) + 50)[0]
+        # Refine only the unconverged intervals and keep their error budget.
+        pending = ~converged
+        left, right = lower[pending], upper[pending]
+        midpoint = (left + right) / 2
+        lower = np.concatenate((left, midpoint))
+        upper = np.concatenate((midpoint, right))
+        exposure = np.tile(exposure[pending], 2)
+        tolerance = np.tile(tolerance[pending] / 2, 2)
+
+    # Finish unusually difficult intervals with adaptive scalar quadrature.
+    for index, sample in enumerate(exposure):
+        exposures = exposure[index:index + 1]
+        flux[sample] += quad(
+            lambda x: integrand(np.array([[x]]), exposures)[0, 0],
+            lower[index], upper[index], epsabs=tolerance[index], epsrel=0.)[0]
+    return flux
 
 
 def overlap_correction(centers, radii, limb_dark, coefficients):
@@ -135,18 +213,28 @@ def overlap_correction(centers, radii, limb_dark, coefficients):
         limb_dark = '4-parameter'
     profile = ld_profile(limb_dark)
     normalized_profiles = {}
-    for index in times:
+    masks, mask_index = np.unique(overlapping[:, times].T, axis=0,
+                                  return_inverse=True)
+    for index, mask in enumerate(masks):
+        exposures = times[mask_index == index]
         groups = {}
-        for planet in np.flatnonzero(overlapping[:, index]):
+        for planet in np.flatnonzero(mask):
             groups.setdefault(profiles[planet], []).append(planet)
         for profile_coeffs, planets in groups.items():
             if profile_coeffs not in normalized_profiles:
                 normalized_profiles[profile_coeffs] = _radial_weight(
                     limb_dark, profile, profile_coeffs)
             weight, stellar_flux = normalized_profiles[profile_coeffs]
-            correction[index] += _shared_flux(centers[planets, index],
-                                              radii[planets], weight,
-                                              stellar_flux)
+            # Bound the temporary ring-by-planet arrays for large systems.
+            n = len(planets)
+            intervals = n * (n + 1) + 1
+            nodes = len(_QUADRATURE_RULES[-1][0])
+            batch = max(1, 2**18 // (n * intervals * nodes))
+            for start in range(0, len(exposures), batch):
+                samples = exposures[start:start + batch]
+                positions = centers[np.ix_(planets, samples)].T
+                correction[samples] += _shared_flux(positions, radii[planets],
+                                                    weight, stellar_flux)
     return correction
 
 

@@ -136,6 +136,17 @@ def test_overlap_counts_only_positive_area_on_stellar_disk(first, second,
     assert bool(flux[0] > 0) is expected
 
 
+def test_overlap_quadrature_resolves_a_contact_near_the_stellar_center():
+    centers = np.array([[-0.13933671 - 0.05544435j],
+                        [-0.00084792 - 0.02411658j]])
+    radii = np.array([0.15, 0.11])
+    flux = overlap_correction(centers, radii, 'uniform', [[], []])
+
+    # Both disks lie inside the star. This is their analytic lens area / pi.
+    np.testing.assert_allclose(flux, [0.005622885632189704],
+                               atol=1e-10, rtol=0)
+
+
 def test_only_intersecting_silhouettes_need_a_shared_stellar_profile():
     centers = np.array([[-0.5], [-0.45], [0.5], [0.45]])
     radii = np.full(4, 0.1)

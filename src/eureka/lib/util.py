@@ -1278,26 +1278,18 @@ def resolve_param_key(base, params, pid=0, channel=0, wl=0):
     channel, then base. Keys with combined suffixes such as ``_chX_wlY``
     are not considered.
     """
-    param_keys = params.dict.keys()
-
-    # Planet suffix (_plN only when pid > 0)
-    pid_id = "" if pid == 0 else f"_pl{pid}"
-    root = f"{base}{pid_id}"
-
-    # Suffixes (empty string for implicit 0)
-    wl_id = "" if wl == 0 else f"_wl{wl}"
-    ch_id = "" if channel == 0 else f"_ch{channel}"
+    root = base if pid == 0 else f"{base}_pl{pid}"
 
     # Prefer wavelength-specific key if defined
-    if wl_id:
-        wl_key = f"{root}{wl_id}"
-        if wl_key in param_keys:
+    if wl != 0:
+        wl_key = f"{root}_wl{wl}"
+        if wl_key in params.dict:
             return wl_key
 
     # Otherwise prefer channel-specific key if defined
-    if ch_id:
-        ch_key = f"{root}{ch_id}"
-        if ch_key in param_keys:
+    if channel != 0:
+        ch_key = f"{root}_ch{channel}"
+        if ch_key in params.dict:
             return ch_key
 
     # Fallback: base (implicit wl=0, ch=0, pid=0)
