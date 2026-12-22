@@ -1,4 +1,7 @@
 import inspect
+import warnings
+from contextvars import ContextVar
+from itertools import combinations
 
 import numpy as np
 
@@ -9,8 +12,53 @@ except ImportError:
 
 from ...lib.split_channels import split
 from ..limb_darkening_fit import ld_profile
-from .AstroModel import PlanetParams, correct_light_travel_time, get_ecl_midpt
+from .AstroModel import (PlanetParams, correct_light_travel_time,
+                         get_ecl_midpt, true_anomaly)
 from .Model import Model
+
+
+_overlap_warning_state = ContextVar('transit_overlap_warning', default=None)
+
+
+def _init_overlap_warning(state):
+    """Share a fit's warning state with its sampler workers."""
+    _overlap_warning_state.set(state)
+
+
+def _overlap_on_stellar_disk(first, first_radius, second, second_radius):
+    """Check two circular silhouettes that each intersect the stellar disk.
+
+    Coordinates are complex sky-plane positions in stellar radii, with the
+    star centered at zero. The arrays contain the same in-transit times.
+    """
+    separation = np.abs(second - first)
+    overlaps = separation < first_radius + second_radius
+    if not np.any(overlaps):
+        return False
+
+    first, second, separation = (first[overlaps], second[overlaps],
+                                 separation[overlaps])
+    if np.any(separation <= abs(first_radius - second_radius)):
+        # A contained silhouette already intersects the star.
+        return True
+
+    # The point of the lens closest to the star's center is either the
+    # closest point on one disk, or an intersection of the two boundaries.
+    for center, radius, other, other_radius in (
+            (first, first_radius, second, second_radius),
+            (second, second_radius, first, first_radius)):
+        closest = center * (1 - radius / np.maximum(abs(center), radius))
+        if np.any(abs(closest - other) <= other_radius):
+            return True
+
+    direction = (second - first) / separation
+    along = ((separation**2 + first_radius**2 - second_radius**2) /
+             (2 * separation))
+    height = np.sqrt(np.maximum(0, first_radius**2 - along**2))
+    midpoint = first + along * direction
+    offset = 1j * height * direction
+    return bool(np.any((abs(midpoint + offset) < 1) |
+                       (abs(midpoint - offset) < 1)))
 
 
 class BatmanTransitModel(Model):
@@ -31,6 +79,7 @@ class BatmanTransitModel(Model):
         self.name = 'batman transit'
         # Define transit model to be used
         self.transit_model = batman.TransitModel
+        self._overlap_warned = False
 
         # Define model type (physical, systematic, other)
         self.modeltype = 'physical'
@@ -138,7 +187,64 @@ class BatmanTransitModel(Model):
         light_curve = np.ma.ones(len(time))
         for planet in planets:
             light_curve += self._planet_light_curve(planet, time) - 1
+        if self._checks_overlap:
+            self._warn_if_overlapping(planets, time)
         return light_curve
+
+    @property
+    def _checks_overlap(self):
+        return (self.num_planets > 1 and
+                self.transit_model is batman.TransitModel)
+
+    def _warn_if_overlapping(self, planets, time):
+        state = _overlap_warning_state.get()
+        if (getattr(self, '_overlap_warned', False) or
+                (state is not None and state.value)):
+            return
+
+        time = np.ma.compressed(time)
+        if time.size == 0:
+            return
+
+        transits = []
+        for planet in planets:
+            if planet.rp <= 0:
+                continue
+            anomaly = true_anomaly(planet, time)
+            angle = anomaly + np.radians(planet.w)
+            distance = (planet.a * (1 - planet.ecc**2) /
+                        (1 + planet.ecc * np.cos(anomaly)))
+            # The absolute orientation is arbitrary for a symmetric star.
+            node = 0.
+            if planet.pid:
+                node = self._get_param_value('dOmega', chan=planet.channel,
+                                             pid=planet.pid)
+            centers = distance * (np.cos(angle) +
+                                  1j * np.sin(angle) *
+                                  np.cos(np.radians(planet.inc)))
+            centers *= np.exp(1j * np.radians(node))
+            in_transit = (np.sin(angle) > 0) & (abs(centers) < 1 + planet.rp)
+            if np.any(in_transit):
+                transits.append((planet, centers, in_transit))
+
+        for first_transit, second_transit in combinations(transits, 2):
+            first, first_xy, first_mask = first_transit
+            second, second_xy, second_mask = second_transit
+            both = first_mask & second_mask
+            if _overlap_on_stellar_disk(first_xy[both], first.rp,
+                                        second_xy[both], second.rp):
+                if state is not None:
+                    with state.get_lock():
+                        if state.value:
+                            return
+                        state.value = True
+                self._overlap_warned = True
+                warnings.warn(
+                    f'Planets {first.pid} and {second.pid} have overlapping '
+                    'silhouettes on the stellar disk. The additive '
+                    'batman_tr model counts the shared blocked flux twice.',
+                    stacklevel=3)
+                return
 
     def _planet_light_curve(self, planet, time):
         model = self.transit_model(planet, time, transittype='primary')
