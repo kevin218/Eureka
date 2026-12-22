@@ -81,8 +81,8 @@ class BatmanTransitModel(Model):
         channel : int; optional
             If not None, only consider one of the channels. Defaults to None.
         pid : int; optional
-            Planet ID, default is None which combines the models from
-            all planets.
+            Planet ID. By default, sum the flux blocked by all planets,
+            assuming their projected silhouettes are disjoint.
         **kwargs : dict
             Must pass in the time array here if not already set.
 
@@ -110,32 +110,39 @@ class BatmanTransitModel(Model):
                 # Split the arrays that have lengths of the original time axis
                 time = split([time, ], self.nints, chan)[0]
 
-            light_curve = np.ma.ones(len(time))
+            planets = []
             for pid in pid_iter:
-                # Initialize planet
                 pl_params = PlanetParams(self, pid, chan)
 
-                # Enforce physicality to avoid crashes from batman by returning
-                # something that should be a horrible fit
+                # Return a fitting penalty for invalid geometry.
                 if (not ((0 < pl_params.per) and (0 < pl_params.inc <= 90) and
                          (1 < pl_params.a) and (0 <= pl_params.ecc < 1) and
                          (-1 <= pl_params.ecosw <= 1) and
                          (-1 <= pl_params.esinw <= 1))
                     or (self.parameters.limb_dark.value == 'kipping2013' and
                         pl_params.u_original[0] <= 0)):
-                    # Returning nans or infs breaks the fits, so this was the
-                    # best I could think of
                     light_curve = 1e6*np.ma.ones(time.shape)
-                    continue
-
-                # Make the transit model
-                m_transit = self.transit_model(pl_params, time,
-                                               transittype='primary')
-                light_curve *= m_transit.light_curve(pl_params)
+                    break
+                planets.append(pl_params)
+            else:
+                light_curve = self._combine_transits(planets, time)
 
             lcfinal = np.ma.append(lcfinal, light_curve)
 
         return lcfinal
+
+    def _combine_transits(self, planets, time):
+        if len(planets) == 1:
+            return self._planet_light_curve(planets[0], time)
+
+        light_curve = np.ma.ones(len(time))
+        for planet in planets:
+            light_curve += self._planet_light_curve(planet, time) - 1
+        return light_curve
+
+    def _planet_light_curve(self, planet, time):
+        model = self.transit_model(planet, time, transittype='primary')
+        return model.light_curve(planet)
 
 
 class BatmanEclipseModel(Model):

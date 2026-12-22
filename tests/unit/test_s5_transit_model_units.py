@@ -10,6 +10,17 @@ from eureka.S5_lightcurve_fitting.models.AstroModel import (PlanetParams,
                                                             get_ecl_midpt)
 
 
+def _simultaneous_transit_params():
+    params = _transit_params()
+    params.rp.value = 0.10
+    params.rp_pl1 = 0.15, 'free'
+    params.inc.value = np.degrees(np.arccos(0.1 / params.a.value))
+    params.inc_pl1 = np.degrees(np.arccos(0.6 / params.a.value)), 'free'
+    for name in ('a', 'per', 't0', 'ecc', 'w'):
+        setattr(params, f'{name}_pl1', (getattr(params, name).value, 'free'))
+    return params
+
+
 def test_batman_transit_model_zero_radius_is_unity():
     params = _params(limb_dark='uniform', rp=0.0, per=2.0, t0=0.0,
                      inc=89.0, a=10.0, ecc=0.0, w=90.0)
@@ -22,6 +33,36 @@ def test_batman_transit_model_zero_radius_is_unity():
     result = model.eval()
 
     np.testing.assert_allclose(result, np.ones(3))
+
+
+@pytest.mark.parametrize('model_class', [
+    pytest.param(models.BatmanTransitModel, id='batman'),
+    pytest.param(models.CatwomanTransitModel, id='catwoman'),
+    pytest.param(models.HarmonicaTransitModel, id='harmonica'),
+    pytest.param(models.PoetTransitModel, id='poet'),
+])
+def test_simultaneous_transits_add_blocked_flux(model_class):
+    """Planets on disjoint chords block independent parts of the star."""
+    params = _simultaneous_transit_params()
+    params.u1.value = params.u2.value = 0.0
+    time = np.array([-0.12, 0.0, 0.12])
+    kwargs = {}
+    if model_class is models.CatwomanTransitModel:
+        params.rp2 = params.rp.value, 'free'
+        params.rp2_pl1 = params.rp_pl1.value, 'free'
+        params.phi = 90.0, 'free'
+        kwargs = dict(longparamlist=[list(params.dict.keys())],
+                      max_err=0.001, fac=0.001)
+    model = model_class(parameters=params, paramtitles=list(params.dict),
+                        time=time, num_planets=2, **kwargs)
+
+    # At mid-transit both full silhouettes are on the uniform stellar disk.
+    np.testing.assert_allclose(model.eval(pid=0), [1, 1 - 0.10**2, 1],
+                               atol=1e-7, rtol=0)
+    np.testing.assert_allclose(model.eval(pid=1), [1, 1 - 0.15**2, 1],
+                               atol=1e-7, rtol=0)
+    np.testing.assert_allclose(model.eval(), [1, 1 - 0.10**2 - 0.15**2, 1],
+                               atol=1e-7, rtol=0)
 
 
 def test_batman_transit_model_invalid_geometry_returns_penalty():
@@ -396,6 +437,34 @@ def test_fleck_spot_on_transit_chord_changes_lightcurve():
 
     assert np.max(np.abs(spotted_lc-spotless_lc)) > 5e-4
     assert spotted_lc[len(time)//2] > spotless_lc[len(time)//2]
+
+
+def test_fleck_simultaneous_transits_include_rotating_star_once():
+    time = np.linspace(-0.12, 0.12, 61)
+    params = _simultaneous_transit_params()
+    params.spotcon.value = 0.5
+    params.spotrad = 0.12, 'free'
+    params.spotlat = -6.0, 'free'
+    params.spotlon = 0.0, 'free'
+    params.spotrot = 1.5, 'free'
+    params.spotnpts.value = len(time)
+    model = models.FleckTransitModel(parameters=params,
+                                    paramtitles=list(params.dict),
+                                    time=time, num_planets=2)
+
+    primary = model.eval(pid=0)
+    secondary = model.eval(pid=1)
+    combined = model.eval()
+    params.rp.value = 0.0
+    stellar_flux = model.eval(pid=0)
+
+    # All curves start out of transit and share the same normalization.
+    center = len(time) // 2
+    assert abs(stellar_flux[center] - 1) > 1e-4
+    assert primary[center] < stellar_flux[center]
+    assert secondary[center] < stellar_flux[center]
+    np.testing.assert_allclose(combined, primary + secondary - stellar_flux,
+                               atol=1e-12, rtol=0)
 
 
 def test_fleck_invalid_spot_geometry_returns_penalty():

@@ -1,3 +1,5 @@
+from copy import copy
+
 import astropy.units as unit
 import fleck
 import numpy as np
@@ -56,6 +58,25 @@ class FleckTransitModel(BatmanTransitModel):
                     setattr(self.parameters, item,
                             self.parameters.dict[item])
 
+    def _combine_transits(self, planets, time):
+        if len(planets) < 2:
+            return super()._combine_transits(planets, time)
+
+        for index, planet in enumerate(planets):
+            model = self.transit_model(planet, time)
+            flux, stellar_flux = model._flux(planet, include_stellar_flux=True)
+            if flux is None:
+                return 1e6*np.ma.ones(time.shape)
+            if index == 0:
+                light_curve = stellar_flux.copy()
+            if planet.rp < 0:
+                light_curve += stellar_flux - flux
+            else:
+                light_curve += flux - stellar_flux
+
+        # Normalize the summed signal and the shared spot baseline together.
+        return light_curve / light_curve[0]
+
 
 class TransitModel():
     """
@@ -103,6 +124,17 @@ class TransitModel():
         lc : ndarray
             Light curve.
         """
+        flux, _ = self._flux(pl_params)
+        if flux is None:
+            return 1e6*np.ma.ones(self.t.shape)
+
+        # Re-normalize to avoid degeneracy with c0.
+        lc = flux / flux[0]
+        if pl_params.rp < 0:
+            lc = 2. - lc
+        return lc
+
+    def _flux(self, pl_params, include_stellar_flux=False):
         # create arrays to hold values
         spotrad = np.zeros(0)
         spotlat = np.zeros(0)
@@ -123,43 +155,29 @@ class TransitModel():
 
         if np.any((np.abs(spotlat) > 90) | (np.abs(spotlon) > 180) |
                   (spotrad > 1)):
-            # Returning nans or infs breaks the fits, so this was the
-            # best I could think of
-            return 1e6*np.ma.ones(self.t.shape)
+            return None, None
 
-        if pl_params.spotnpts is None:
-            # Have a default spotnpts for fleck
-            pl_params.spotnpts = 300
-
-        inverse = False
         if pl_params.rp < 0:
-            # The planet's radius is negative, so need to do some tricks to
-            # avoid errors
-            inverse = True
+            pl_params = copy(pl_params)
             pl_params.rp *= -1
 
-        # Make the star object
+        npts = 300 if pl_params.spotnpts is None else pl_params.spotnpts
+        fleck_times = np.linspace(self.t.data[0], self.t.data[-1], npts)
+        phases = None
+        if include_stellar_flux:
+            phases = 2 * np.pi * (fleck_times / pl_params.spotrot) * unit.rad
         star = fleck.Star(spot_contrast=pl_params.spotcon,
                           u_ld=pl_params.u,
-                          rotation_period=pl_params.spotrot)
-
-        # Make the transit model
-        fleck_times = np.linspace(self.t.data[0], self.t.data[-1],
-                                  pl_params.spotnpts)
-        fleck_transit = star.light_curve(
-            spotlon[:, None]*unit.deg,
-            spotlat[:, None]*unit.deg,
-            spotrad[:, None],
-            pl_params.spotstari*unit.deg,
-            planet=pl_params, times=fleck_times,
-            fast=pl_params.fleck_fast).flatten()
-        lc = np.interp(self.t, fleck_times, fleck_transit)
-
-        # Re-normalize to avoid degenaricies with c0
-        lc /= lc[0]
-
-        if inverse:
-            # Invert the transit feature if rp<0
-            lc = 2. - lc
-
-        return lc
+                          rotation_period=pl_params.spotrot,
+                          phases=phases)
+        spot_args = (spotlon[:, None]*unit.deg, spotlat[:, None]*unit.deg,
+                     spotrad[:, None], pl_params.spotstari*unit.deg)
+        fleck_flux = star.light_curve(*spot_args, planet=pl_params,
+                                      times=fleck_times,
+                                      fast=pl_params.fleck_fast).flatten()
+        flux = np.interp(self.t, fleck_times, fleck_flux)
+        stellar_flux = None
+        if include_stellar_flux:
+            fleck_stellar_flux = star.light_curve(*spot_args).flatten()
+            stellar_flux = np.interp(self.t, fleck_times, fleck_stellar_flux)
+        return flux, stellar_flux
