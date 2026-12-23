@@ -10,7 +10,6 @@ from ..limb_darkening_fit import ld_profile
 from .KeplerOrbit import KeplerOrbit
 from .Model import Model
 
-
 _SHARED_LIMB_COEFFICIENTS = ('u1', 'u2', 'u3', 'u4')
 
 

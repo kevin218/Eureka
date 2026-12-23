@@ -8,7 +8,6 @@ from .AstroModel import get_t_periastron
 from .BatmanModels import BatmanTransitModel
 from .transit_overlap import _circle_crossings
 
-
 _CONTACT_TOLERANCE = 1e-8
 
 

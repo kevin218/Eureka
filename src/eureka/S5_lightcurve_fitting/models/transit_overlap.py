@@ -13,7 +13,6 @@ from scipy.special import roots_legendre
 
 from ..limb_darkening_fit import ld_profile
 
-
 _FLUX_TOLERANCE = 1e-10
 
 
