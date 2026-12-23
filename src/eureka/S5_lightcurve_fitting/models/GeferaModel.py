@@ -32,7 +32,9 @@ class GeferaTransitModel(BatmanTransitModel):
         except (ImportError, OSError, IndexError) as error:
             raise ImportError(
                 'gefera_tr requires Gefera with its Fortran extensions. '
-                'See https://github.com/tagordon/gefera for installation.'
+                'Install the gefera extra with a compatible wheel. See '
+                'https://eurekadocs.readthedocs.io/en/latest/installation.html'
+                '#install-gefera.'
             ) from error
         self._primary_orbit = PrimaryOrbit
         self._confocal_orbit = ConfocalOrbit

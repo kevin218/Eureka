@@ -1,6 +1,6 @@
 # This file is created and managed by `unidep` 3.3.2.
 # For details see https://github.com/conda-incubator/unidep
-# File generated with: `unidep merge -n eureka -o environment.yml --all-optional-dependencies`
+# File generated with: `unidep merge -n eureka -o environment.yml --all-optional-dependencies --skip-dependency gefera`
 
 name: eureka
 channels:

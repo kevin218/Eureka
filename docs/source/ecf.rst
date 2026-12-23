@@ -1415,8 +1415,8 @@ For standard numpy functions, this can be one or more (separated by commas) of t
 
 ``gefera_tr`` uses `Gefera <https://github.com/tagordon/gefera>`_ for one or
 two spherical planets on independent orbits, including mutual transits.
-Install Gefera with its Fortran extensions in the Eureka! environment before
-selecting this model. Supported limb-darkening profiles are ``uniform``,
+Install the :ref:`gefera extra <install-gefera>` before selecting this model.
+Supported limb-darkening profiles are ``uniform``,
 ``linear``, ``quadratic``, and ``kipping2013``. Use nonnegative planet radii
 and one stellar limb-darkening profile per wavelength channel. In singular
 geometries such as exact contact or collinear intersecting silhouettes,
