@@ -510,6 +510,15 @@ def true_anomaly(model, t, lib=np, xtol=1e-10):
                                                    xtol=xtol)/2.))
 
 
+def get_t_periastron(model, lib=np):
+    """Convert inferior conjunction to the Keplerian periastron epoch."""
+    ta_peri = np.pi/2.-model.w*np.pi/180.
+    ea_peri = 2.*lib.arctan(lib.sqrt((1.-model.ecc)/(1.+model.ecc)) *
+                           lib.tan(ta_peri/2.))
+    ma_peri = ea_peri - model.ecc*lib.sin(ea_peri)
+    return model.t0 - (ma_peri/(2.*np.pi)*model.per)
+
+
 def eccentric_anomaly(model, t, lib=np, xtol=1e-10):
     """Convert time to eccentric anomaly, numerically.
 
@@ -530,11 +539,7 @@ def eccentric_anomaly(model, t, lib=np, xtol=1e-10):
     ndarray
         The eccentric anomaly in radians.
     """
-    ta_peri = np.pi/2.-model.w*np.pi/180.
-    ea_peri = 2.*lib.arctan(lib.sqrt((1.-model.ecc)/(1.+model.ecc)) *
-                            lib.tan(ta_peri/2.))
-    ma_peri = ea_peri - model.ecc*np.sin(ea_peri)
-    t_peri = (model.t0 - (ma_peri/(2.*np.pi)*model.per))
+    t_peri = get_t_periastron(model, lib)
 
     if lib not in [np, np.ma]:
         t_peri = t_peri + model.per*(lib.lt(t_peri, 0))

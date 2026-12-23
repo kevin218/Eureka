@@ -1029,10 +1029,12 @@ def make_citations(meta, stage=None):
             other_cites = other_cites + ["exoplanet"]
 
         # check if batman or GP is being used for transit/eclipse modeling
-        if "batman_tr" in meta.run_myfuncs or "batman_ecl" in meta.run_myfuncs:
+        if any(model in meta.run_myfuncs for model in
+               ("batman_tr", "batman_ecl", "gefera_tr")):
             other_cites.append("batman")
-        if ("batman_tr" in meta.run_myfuncs and
-                getattr(meta, "num_planets", 1) > 1):
+        if ("gefera_tr" in meta.run_myfuncs or
+                ("batman_tr" in meta.run_myfuncs and
+                 getattr(meta, "num_planets", 1) > 1)):
             other_cites.append("mutual_transits")
         if "catwoman_tr" in meta.run_myfuncs:
             other_cites.append("catwoman")

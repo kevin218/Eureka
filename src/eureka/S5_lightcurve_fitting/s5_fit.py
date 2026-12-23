@@ -603,25 +603,22 @@ def fit_channel(meta, time, flux, chan, flux_err, eventlabel, params,
             ' PyMC3 is now extremely deprecated and incompatible with the '
             'current jwst pipeline version. For the time being, you must '
             'instead use the numpy-based models.')
-    if 'batman_tr' in meta.run_myfuncs:
-        t_transit = BatmanTransitModel(parameters=params,
-                                       fmt='r--', log=log, time=time,
-                                       time_units=time_units,
-                                       freenames=freenames,
-                                       longparamlist=lc_model.longparamlist,
-                                       nchannel=chanrng,
-                                       nchannel_fitted=nchannel_fitted,
-                                       fitted_channels=fitted_channels,
-                                       wl_groups=meta.wl_groups,
-                                       paramtitles=paramtitles,
-                                       ld_from_S4=meta.use_generate_ld,
-                                       ld_from_file=meta.ld_file,
-                                       ld_coeffs=ldcoeffs,
-                                       recenter_ld_prior=meta.recenter_ld_prior,  # noqa: E501
-                                       compute_ltt=meta.compute_ltt,
-                                       multwhite=lc_model.multwhite,
-                                       nints=lc_model.nints,
-                                       num_planets=meta.num_planets)
+    for name, transit_class in (('batman_tr', BatmanTransitModel),
+                                ('gefera_tr', m.GeferaTransitModel)):
+        if name not in meta.run_myfuncs:
+            continue
+        t_transit = transit_class(
+            parameters=params, fmt='r--', log=log, time=time,
+            time_units=time_units, freenames=freenames,
+            longparamlist=lc_model.longparamlist, nchannel=chanrng,
+            nchannel_fitted=nchannel_fitted, fitted_channels=fitted_channels,
+            wl_groups=meta.wl_groups, paramtitles=paramtitles,
+            ld_from_S4=meta.use_generate_ld, ld_from_file=meta.ld_file,
+            ld_coeffs=ldcoeffs, recenter_ld_prior=meta.recenter_ld_prior,
+            compute_ltt=meta.compute_ltt, multwhite=lc_model.multwhite,
+            nints=lc_model.nints, num_planets=meta.num_planets)
+        if name == 'gefera_tr' and t_transit.gefera_version is not None:
+            meta.gefera_version = t_transit.gefera_version
         modellist.append(t_transit)
     if 'batman_ecl' in meta.run_myfuncs:
         t_eclipse = BatmanEclipseModel(parameters=params,
