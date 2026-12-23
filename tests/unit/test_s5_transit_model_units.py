@@ -1,3 +1,5 @@
+import warnings
+from multiprocessing import get_context
 from types import SimpleNamespace
 
 import numpy as np
@@ -5,9 +7,68 @@ import pytest
 from tests.unit.s5_model_helpers import (_params, _transit_model,
                                          _transit_params)
 
-from eureka.S5_lightcurve_fitting import models
+from eureka.lib.readEPF import Parameters
+from eureka.S5_lightcurve_fitting import fitters, models
 from eureka.S5_lightcurve_fitting.models.AstroModel import (PlanetParams,
                                                             get_ecl_midpt)
+from eureka.S5_lightcurve_fitting.models.BatmanModels import \
+    _overlap_on_stellar_disk
+
+
+def _simultaneous_transit_params():
+    """Build parameters for two planets with a common mid-transit time.
+
+    Returns
+    -------
+    Parameters
+        Circular transit setup with planet radii of 0.10 and 0.15 stellar
+        radii and impact parameters of 0.1 and 0.6, respectively.
+    """
+    params = _transit_params()
+    params.rp.value = 0.10
+    params.rp_pl1 = 0.15, 'free'
+    params.inc.value = np.degrees(np.arccos(0.1 / params.a.value))
+    params.inc_pl1 = np.degrees(np.arccos(0.6 / params.a.value)), 'free'
+    for name in ('a', 'per', 't0', 'ecc', 'w'):
+        setattr(params, f'{name}_pl1', (getattr(params, name).value, 'free'))
+    return params
+
+
+def _three_planet_transit_params():
+    """Add a smaller planet that follows the second planet's orbit.
+
+    Returns
+    -------
+    Parameters
+        Three-planet setup with planet 2 initially inside planet 1's
+        projected silhouette at transit.
+    """
+    params = _simultaneous_transit_params()
+    params.rp_pl2 = 0.08, 'fixed'
+    for name in ('a', 'per', 't0', 'ecc', 'w', 'inc'):
+        value = getattr(params, f'{name}_pl1').value
+        setattr(params, f'{name}_pl2', (value, 'fixed'))
+    return params
+
+
+def _count_overlap_warnings(model):
+    """Count silhouette-overlap warnings from one model evaluation.
+
+    Parameters
+    ----------
+    model : CompositeModel
+        Stage 5 model containing a multi-planet Batman transit component.
+
+    Returns
+    -------
+    int
+        Number of emitted warnings about overlapping silhouettes.
+    """
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        model.eval()
+    return sum('overlapping silhouettes' in str(item.message)
+               for item in caught)
 
 
 def test_batman_transit_model_zero_radius_is_unity():
@@ -22,6 +83,134 @@ def test_batman_transit_model_zero_radius_is_unity():
     result = model.eval()
 
     np.testing.assert_allclose(result, np.ones(3))
+
+
+@pytest.mark.parametrize('model_class', [
+    pytest.param(models.BatmanTransitModel, id='batman'),
+    pytest.param(models.CatwomanTransitModel, id='catwoman'),
+    pytest.param(models.HarmonicaTransitModel, id='harmonica'),
+    pytest.param(models.PoetTransitModel, id='poet'),
+])
+def test_simultaneous_transits_add_blocked_flux(model_class):
+    """Verify that planets on disjoint chords add their blocked flux.
+
+    Parameters
+    ----------
+    model_class : type
+        Batman, Catwoman, Harmonica, or POET transit model to exercise on a
+        uniform stellar disk.
+    """
+    params = _simultaneous_transit_params()
+    params.u1.value = params.u2.value = 0.0
+    time = np.array([-0.12, 0.0, 0.12])
+    kwargs = {}
+    if model_class is models.CatwomanTransitModel:
+        params.rp2 = params.rp.value, 'free'
+        params.rp2_pl1 = params.rp_pl1.value, 'free'
+        params.phi = 90.0, 'free'
+        kwargs = dict(longparamlist=[list(params.dict.keys())],
+                      max_err=0.001, fac=0.001)
+    model = model_class(parameters=params, paramtitles=list(params.dict),
+                        time=time, num_planets=2, **kwargs)
+
+    # At mid-transit both full silhouettes are on the uniform stellar disk.
+    np.testing.assert_allclose(model.eval(pid=0), [1, 1 - 0.10**2, 1],
+                               atol=1e-7, rtol=0)
+    np.testing.assert_allclose(model.eval(pid=1), [1, 1 - 0.15**2, 1],
+                               atol=1e-7, rtol=0)
+    np.testing.assert_allclose(model.eval(), [1, 1 - 0.10**2 - 0.15**2, 1],
+                               atol=1e-7, rtol=0)
+
+
+@pytest.mark.parametrize('epf_values, expected', [
+    pytest.param('', 1, id='default-aligned-orbits'),
+    pytest.param('dOmega_pl2 180 fixed\n', 0, id='opposite-chords'),
+    pytest.param('dOmega_pl1 45 fixed\ndOmega_pl2 45 fixed\n', 1,
+                 id='equal-nonzero-offsets'),
+    pytest.param('t0_pl2 1.5 fixed\n', 0, id='planet-behind-star'),
+])
+def test_batman_warns_once_for_any_overlapping_pair(tmp_path, epf_values,
+                                                    expected):
+    """Check the warning count over repeated evaluations of three planets.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Pytest directory for the generated EPF.
+    epf_values : str
+        Lines setting relative nodes or changing the third transit epoch.
+    expected : int
+        Expected number of warnings across all evaluations.
+    """
+    # Only planets 1 and 2 can overlap. Planet 0 is on a separate chord.
+    params = _three_planet_transit_params()
+    epf = tmp_path / 'orbits.epf'
+    epf.write_text(''.join(f'{name} {value} {ptype}\n'
+                           for name, (value, ptype, *_) in params.dict.items())
+                   + epf_values)
+    params = Parameters(str(tmp_path), epf.name)
+    model = models.BatmanTransitModel(parameters=params, num_planets=3,
+                                      time=np.array([-0.12, 0., 0.12]))
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        separate = [model.eval(pid=pid) for pid in range(3)]
+        assert not caught
+        np.testing.assert_allclose(model.eval(), sum(separate) - 2)
+        model.eval()
+
+    assert len(caught) == expected
+    if expected:
+        assert 'Planets 1 and 2' in str(caught[0].message)
+
+
+@pytest.mark.parametrize('first, second, radius, expected', [
+    pytest.param(-0.125, 0.125, 0.125, False, id='tangent-silhouettes'),
+    pytest.param(1.22+0.27j, 1.22-0.27j, 0.3, False, id='overlap-off-star'),
+    pytest.param(1.10+0.27j, 1.10-0.27j, 0.3, True, id='overlap-across-limb'),
+])
+def test_overlap_counts_only_positive_area_on_stellar_disk(first, second,
+                                                          radius, expected):
+    """Check the overlap decision at tangency and across the stellar limb.
+
+    Parameters
+    ----------
+    first, second : complex
+        Projected silhouette centers in stellar radii.
+    radius : float
+        Radius shared by both planets in stellar radii.
+    expected : bool
+        Whether the pair shares positive area on the unit stellar disk.
+    """
+    assert _overlap_on_stellar_disk(np.array([first]), radius,
+                                   np.array([second]), radius) is expected
+
+
+def test_parallel_batman_overlap_warns_once_across_workers_and_parent(
+        monkeypatch):
+    """Check that workers and the parent emit one warning for a whole fit.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Fixture that selects the spawn context for the worker pool and the
+        warning flag.
+    """
+    context = get_context('spawn')
+    monkeypatch.setattr(fitters, 'Pool', context.Pool)
+    monkeypatch.setattr(fitters, 'Value', context.Value)
+    params = _three_planet_transit_params()
+    kwargs = dict(parameters=params, num_planets=3,
+                  time=np.array([-0.12, 0., 0.12]))
+    transit = models.BatmanTransitModel(**kwargs)
+    astro = models.AstroModel(components=[transit], **kwargs)
+    model = models.CompositeModel([astro], **kwargs)
+
+    with fitters._sampling_pool(SimpleNamespace(ncpu=2), model) as pool:
+        # Each task receives a freshly unpickled model.
+        counts = pool.map(_count_overlap_warnings, [model] * 8, chunksize=1)
+        assert sum(counts) == 1
+    assert _count_overlap_warnings(model) == 0
 
 
 def test_batman_transit_model_invalid_geometry_returns_penalty():
@@ -396,6 +585,39 @@ def test_fleck_spot_on_transit_chord_changes_lightcurve():
 
     assert np.max(np.abs(spotted_lc-spotless_lc)) > 5e-4
     assert spotted_lc[len(time)//2] > spotless_lc[len(time)//2]
+
+
+def test_fleck_simultaneous_transits_include_rotating_star_once():
+    """Verify the two-planet curve adds each depth to one spotted baseline.
+
+    The stellar flux varies with rotation at mid-transit, and the individual
+    and combined light curves share their out-of-transit normalization.
+    """
+    time = np.linspace(-0.12, 0.12, 61)
+    params = _simultaneous_transit_params()
+    params.spotcon.value = 0.5
+    params.spotrad = 0.12, 'free'
+    params.spotlat = -6.0, 'free'
+    params.spotlon = 0.0, 'free'
+    params.spotrot = 1.5, 'free'
+    params.spotnpts.value = len(time)
+    model = models.FleckTransitModel(parameters=params,
+                                    paramtitles=list(params.dict),
+                                    time=time, num_planets=2)
+
+    primary = model.eval(pid=0)
+    secondary = model.eval(pid=1)
+    combined = model.eval()
+    params.rp.value = 0.0
+    stellar_flux = model.eval(pid=0)
+
+    # All curves start out of transit and share the same normalization.
+    center = len(time) // 2
+    assert abs(stellar_flux[center] - 1) > 1e-4
+    assert primary[center] < stellar_flux[center]
+    assert secondary[center] < stellar_flux[center]
+    np.testing.assert_allclose(combined, primary + secondary - stellar_flux,
+                               atol=1e-12, rtol=0)
 
 
 def test_fleck_invalid_spot_geometry_returns_penalty():

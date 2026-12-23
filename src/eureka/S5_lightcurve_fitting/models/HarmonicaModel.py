@@ -5,8 +5,6 @@ try:
 except ImportError:
     HarmonicaTransit = None
 
-from ...lib.split_channels import split
-from .AstroModel import PlanetParams
 from .BatmanModels import BatmanTransitModel
 
 
@@ -32,74 +30,27 @@ class HarmonicaTransitModel(BatmanTransitModel):
         # Define transit model to be used
         self.transit_model = HarmonicaTransit
 
-    def eval(self, channel=None, pid=None, **kwargs):
-        """Evaluate the function with the given values.
+    def _planet_light_curve(self, planet, time):
+        """Evaluate a single Harmonica transit.
 
         Parameters
         ----------
-        channel : int; optional
-            If not None, only consider one of the channels. Defaults to None.
-        pid : int; optional
-            Planet ID, default is None which combines the models from
-            all planets.
-        **kwargs : dict
-            Must pass in the time array here if not already set.
+        planet : PlanetParams
+            Orbital and stellar limb-darkening parameters, including the
+            Fourier coefficients of the planet's transmission string.
+        time : ndarray or numpy.ma.MaskedArray
+            One-dimensional sample times in the same units as the orbit.
 
         Returns
         -------
-        lcfinal : ndarray
-            The value of the model at the times self.time.
+        ndarray
+            Normalized stellar flux at each time.
         """
-        nchan, channels = self._channels(channel)
-
-        if pid is None:
-            pid_iter = range(self.num_planets)
-        else:
-            pid_iter = [pid,]
-
-        # Get the time
-        if self.time is None:
-            self.time = kwargs.get('time')
-
-        # Set all parameters
-        lcfinal = np.array([])
-        for chan in channels:
-            time = self.time
-            if self.multwhite:
-                # Split the arrays that have lengths of the original time axis
-                time = split([time, ], self.nints, chan)[0]
-
-            light_curve = np.ma.ones(len(time))
-            for pid in pid_iter:
-                # Initialize planet
-                pl_params = PlanetParams(self, pid, chan)
-
-                # Enforce physicality to avoid crashes from Harmonica by
-                # returning something that should be a horrible fit
-                if (not ((0 < pl_params.per) and (0 < pl_params.inc <= 90) and
-                         (1 < pl_params.a) and (0 <= pl_params.ecc < 1) and
-                         (-1 <= pl_params.ecosw <= 1) and
-                         (-1 <= pl_params.esinw <= 1))
-                    or (self.parameters.limb_dark.value == 'kipping2013' and
-                        pl_params.u_original[0] <= 0)):
-                    # Returning nans or infs breaks the fits, so this was the
-                    # best I could think of
-                    light_curve = 1e6*np.ma.ones(time.shape)
-                    continue
-
-                # Make the transit model
-                ht = self.transit_model(time)
-                ht.set_orbit(t0=pl_params.t0,
-                             period=pl_params.per,
-                             a=pl_params.a,
-                             inc=pl_params.inc * np.pi / 180.,
-                             ecc=pl_params.ecc,
-                             omega=pl_params.w * np.pi / 180.)
-                ht.set_stellar_limb_darkening(
-                    pl_params.u, limb_dark_law=pl_params.limb_dark)
-                ht.set_planet_transmission_string(pl_params.ab)
-                light_curve *= ht.get_transit_light_curve()
-
-            lcfinal = np.ma.append(lcfinal, light_curve)
-
-        return lcfinal
+        model = self.transit_model(time)
+        model.set_orbit(t0=planet.t0, period=planet.per, a=planet.a,
+                        inc=planet.inc * np.pi / 180., ecc=planet.ecc,
+                        omega=planet.w * np.pi / 180.)
+        model.set_stellar_limb_darkening(
+            planet.u, limb_dark_law=planet.limb_dark)
+        model.set_planet_transmission_string(planet.ab)
+        return model.get_transit_light_curve()

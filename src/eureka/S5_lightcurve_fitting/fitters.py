@@ -2,9 +2,10 @@ import copy
 import os
 import sys
 import time as time_pkg
+from contextlib import contextmanager
 from functools import partial
 from io import StringIO
-from multiprocessing import Pool
+from multiprocessing import Pool, Value
 
 import emcee
 import h5py
@@ -25,6 +26,55 @@ from ..lib.split_channels import get_trim
 from . import plots_s5 as plots
 from .likelihood import (computeRedChiSq, ln_like, lnprob, ptform,
                          update_uncertainty)
+from .models import AstroModel, BatmanTransitModel
+from .models.BatmanModels import _init_overlap_warning, _overlap_warning_state
+
+
+@contextmanager
+def _sampling_pool(meta, model):
+    """Manage sampler workers and share the Batman overlap warning flag.
+
+    Parameters
+    ----------
+    meta : eureka.lib.readECF.MetaClass
+        Fit metadata. ``ncpu`` determines the number of worker processes and
+        is set to one in serial mode.
+    model : eureka.S5_lightcurve_fitting.models.CompositeModel
+        Model passed to the sampler. Its astrophysical components are checked
+        for a Batman transit model with overlap diagnostics enabled.
+
+    Yields
+    ------
+    multiprocessing.pool.Pool or None
+        Worker pool for a parallel fit, or ``None`` for a serial fit. When
+        overlap diagnostics are enabled, the warning flag is synchronized
+        across workers and copied back to the parent model on exit.
+    """
+    if meta.ncpu <= 1:
+        meta.ncpu = 1
+        yield None
+        return
+
+    transit = next((component.transit_model for component in model.components
+                    if isinstance(component, AstroModel) and
+                    isinstance(component.transit_model, BatmanTransitModel)
+                    and component.transit_model._checks_overlap), None)
+    if transit is None:
+        with Pool(meta.ncpu) as pool:
+            yield pool
+        return
+
+    # Keep the shared flag out of the model so sampler tasks and checkpoints
+    # can still pickle it. The workers receive the flag when they start.
+    state = Value('b', transit._overlap_warned)
+    token = _overlap_warning_state.set(state)
+    try:
+        with Pool(meta.ncpu, initializer=_init_overlap_warning,
+                  initargs=(state,)) as pool:
+            yield pool
+    finally:
+        transit._overlap_warned = bool(state.value)
+        _overlap_warning_state.reset(token)
 
 
 def _get_dynesty_checkpoint_file(meta, lc, fittername):
@@ -389,22 +439,15 @@ def emceefitter(lc, model, meta, log, **kwargs):
         plots.plot_harmonica_string(lc, model, meta,
                                     fitter='emceeStartingPoint')
 
-    # Initialize tread pool
-    if meta.ncpu > 1:
-        pool = Pool(meta.ncpu)
-    else:
-        meta.ncpu = 1
-        pool = None
-
-    # Run emcee burn-in
-    sampler = emcee.EnsembleSampler(nwalkers, ndim, lnprob,
-                                    args=(lc, model, prior1, prior2,
-                                          priortype, freenames),
-                                    moves=emcee.moves.StretchMove(
-                                        a=meta.stretch_scale),
-                                    pool=pool)
-    log.writelog('Running emcee burn-in and production steps...')
-    sampler.run_mcmc(pos, meta.run_nsteps, progress=True)
+    with _sampling_pool(meta, model) as pool:
+        sampler = emcee.EnsembleSampler(nwalkers, ndim, lnprob,
+                                        args=(lc, model, prior1, prior2,
+                                              priortype, freenames),
+                                        moves=emcee.moves.StretchMove(
+                                            a=meta.stretch_scale),
+                                        pool=pool)
+        log.writelog('Running emcee burn-in and production steps...')
+        sampler.run_mcmc(pos, meta.run_nsteps, progress=True)
     # log.writelog('Running emcee burn-in...')
     # state = sampler.run_mcmc(pos, meta.run_nsteps, progress=True)
     # # Log some details about the burn-in phase
@@ -432,11 +475,6 @@ def emceefitter(lc, model, meta, log, **kwargs):
     # samples = sampler.get_chain(flat=True)
 
     samples = sampler.get_chain(flat=True, discard=meta.run_nburn)
-    if meta.ncpu > 1:
-        # Close the thread pool
-        pool.close()
-        pool.join()
-
     # Record median + percentiles
     q = np.percentile(samples, [16, 50, 84], axis=0)
     fit_params = q[1]  # median
@@ -1055,83 +1093,71 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
         plots.plot_harmonica_string(lc, model, meta,
                                     fitter=fittername+'StartingPoint')
 
-    # Set up multiprocessing if applicable
-    if meta.ncpu > 1:
-        pool = Pool(meta.ncpu)
-        queue_size = meta.ncpu
-    else:
-        meta.ncpu = 1
-        pool = None
-        queue_size = None
+    with _sampling_pool(meta, model) as pool:
+        queue_size = meta.ncpu if pool is not None else None
 
-    # Choose between dynamic and static nested sampling
-    if meta.run_dynamic:
-        log.writelog('  Using dynamic nested sampling...')
-        if nlive_log is not None:
-            log.writelog(nlive_log, mute=(not meta.verbose))
+        # Choose between dynamic and static nested sampling
+        if meta.run_dynamic:
+            log.writelog('  Using dynamic nested sampling...')
+            if nlive_log is not None:
+                log.writelog(nlive_log, mute=(not meta.verbose))
 
-        if meta.dynesty_resume:
-            sampler = DynamicNestedSampler.restore(meta.old_checkpoint_file,
-                                                   pool=pool)
+            if meta.dynesty_resume:
+                sampler = DynamicNestedSampler.restore(
+                    meta.old_checkpoint_file, pool=pool)
+            else:
+                sampler = DynamicNestedSampler(
+                    ln_like, ptform, ndims, pool=pool,
+                    queue_size=queue_size, bound=bound, sample=sample,
+                    logl_args=l_args, ptform_args=[prior1, prior2, priortype])
+
+            # The default sampling method depends on the number of dimensions.
+            if sample == 'auto':
+                log.writelog(f'  run_sample=auto was resolved to '
+                             f'"{_get_dynesty_sampling_name(sampler)}"',
+                             mute=(not meta.verbose))
+
+            # Handle 'auto' for meta.run_nlive_batch
+            nlive_batch = meta.run_nlive_batch
+            if nlive_batch == 'auto':
+                nlive_batch = max(25, nlive // 2)
+                log.writelog(
+                    f'  Setting run_nlive_batch = {nlive_batch} (auto '
+                    f'default based on run_nlive = {nlive})',
+                    mute=(not meta.verbose))
+
+            # Run the sampler
+            sampler.run_nested(nlive_init=nlive, nlive_batch=nlive_batch,
+                               dlogz_init=meta.run_tol,
+                               wt_kwargs={"pfrac": meta.run_pfrac},
+                               **run_kwargs)
         else:
-            sampler = DynamicNestedSampler(
-                ln_like, ptform, ndims, pool=pool,
-                queue_size=queue_size, bound=bound, sample=sample,
-                logl_args=l_args, ptform_args=[prior1, prior2, priortype])
+            log.writelog('  Using static nested sampling...')
+            if nlive_log is not None:
+                log.writelog(nlive_log, mute=(not meta.verbose))
 
-        # Log what sample='auto' resolves to since the default depends on the
-        # number of dimensions
-        if sample == 'auto':
-            log.writelog(f'  run_sample=auto was resolved to '
-                         f'"{_get_dynesty_sampling_name(sampler)}"',
-                         mute=(not meta.verbose))
+            if meta.dynesty_resume:
+                sampler = NestedSampler.restore(meta.old_checkpoint_file,
+                                                pool=pool)
+            else:
+                sampler = NestedSampler(
+                    ln_like, ptform, ndims, nlive=nlive, pool=pool,
+                    queue_size=queue_size, bound=bound, sample=sample,
+                    logl_args=l_args, ptform_args=[prior1, prior2, priortype])
 
-        # Handle 'auto' for meta.run_nlive_batch
-        nlive_batch = meta.run_nlive_batch
-        if nlive_batch == 'auto':
-            nlive_batch = max(25, nlive // 2)
-            log.writelog(f'  Setting run_nlive_batch = {nlive_batch} (auto '
-                         f'default based on run_nlive = {nlive})',
-                         mute=(not meta.verbose))
+            # The default sampling method depends on the number of dimensions.
+            if sample == 'auto':
+                log.writelog(f'  run_sample=auto was resolved to '
+                             f'"{_get_dynesty_sampling_name(sampler)}"',
+                             mute=(not meta.verbose))
 
-        # Run the sampler
-        sampler.run_nested(nlive_init=nlive, nlive_batch=nlive_batch,
-                           dlogz_init=meta.run_tol,
-                           wt_kwargs={"pfrac": meta.run_pfrac},
-                           **run_kwargs)
-    else:
-        log.writelog('  Using static nested sampling...')
-        if nlive_log is not None:
-            log.writelog(nlive_log, mute=(not meta.verbose))
-
-        if meta.dynesty_resume:
-            sampler = NestedSampler.restore(meta.old_checkpoint_file,
-                                            pool=pool)
-        else:
-            sampler = NestedSampler(
-                ln_like, ptform, ndims, nlive=nlive, pool=pool,
-                queue_size=queue_size, bound=bound, sample=sample,
-                logl_args=l_args, ptform_args=[prior1, prior2, priortype])
-
-        # Log what sample='auto' resolves to since the default depends on the
-        # number of dimensions
-        if sample == 'auto':
-            log.writelog(f'  run_sample=auto was resolved to '
-                         f'"{_get_dynesty_sampling_name(sampler)}"',
-                         mute=(not meta.verbose))
-
-        # Run the sampler
-        sampler.run_nested(dlogz=meta.run_tol, **run_kwargs)
+            # Run the sampler
+            sampler.run_nested(dlogz=meta.run_tol, **run_kwargs)
 
     _pbar.close()
 
     # Get the results from the sampler
     res = sampler.results
-
-    # Clean up pool
-    if meta.ncpu > 1:
-        pool.close()
-        pool.join()
 
     # Log summary of results
     log.writelog('', mute=(not meta.verbose))

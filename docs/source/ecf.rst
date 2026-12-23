@@ -1749,6 +1749,14 @@ Available fitting parameters are:
       - ``inc`` - orbital inclination (in degrees)
 
         - OR, ``b`` - orbital impact parameter (unitless)
+      - ``dOmega_pl1``, ``dOmega_pl2``, etc. - Optional fixed offsets in
+        longitude of ascending node (degrees) from planet 0 for ``batman_tr``.
+        Each omitted offset defaults to zero. An EPF entry of
+        ``dOmega_pl1 30 fixed`` rotates planet 1's orbit by 30 degrees relative
+        to planet 0's. Eureka checks all planet pairs for silhouettes that
+        overlap on the stellar disk at the evaluated times and issues at most
+        one warning per fit. The light curve still adds the individual transit
+        depths.
       - ``a`` or ``ars`` - a/R*, the ratio of the semimajor axis to the stellar radius
       - ``ecc`` and ``w`` - orbital eccentricity (unitless) and argument of periapsis (degrees)
 
