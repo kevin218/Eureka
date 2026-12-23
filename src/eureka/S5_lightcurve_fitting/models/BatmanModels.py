@@ -132,6 +132,27 @@ class BatmanTransitModel(Model):
         return lcfinal
 
     def _combine_transits(self, planets, time):
+        """Combine the blocked flux of selected planets in one channel.
+
+        Parameters
+        ----------
+        planets : sequence of PlanetParams
+            Parameters for a nonempty selection of planets in the channel.
+        time : ndarray or numpy.ma.MaskedArray
+            One-dimensional sample times in the same units as the orbit.
+
+        Returns
+        -------
+        ndarray or numpy.ma.MaskedArray
+            Normalized stellar flux at each time. The Batman backend corrects
+            for overlap between positive-radius silhouettes.
+
+        Raises
+        ------
+        ValueError
+            If overlapping Batman silhouettes use different stellar
+            limb-darkening coefficients.
+        """
         if len(planets) == 1:
             return self._planet_light_curve(planets[0], time)
 
@@ -145,6 +166,30 @@ class BatmanTransitModel(Model):
         return light_curve
 
     def _combine_circular_transits(self, planets, time):
+        """Sum Batman transits and restore multiply counted blocked flux.
+
+        Parameters
+        ----------
+        planets : sequence of PlanetParams
+            Planets in one channel, including at least two with positive
+            radii. Planet 0 sets the sky-plane orientation and subsequent
+            planets use their relative ``dOmega`` offsets in degrees.
+        time : ndarray or numpy.ma.MaskedArray
+            One-dimensional sample times in orbital time units. Masked
+            samples are excluded from the overlap calculation.
+
+        Returns
+        -------
+        numpy.ma.MaskedArray
+            Normalized flux including the limb-darkened overlap correction
+            for foreground planets. Inverse transits contribute additively.
+
+        Raises
+        ------
+        ValueError
+            If overlapping silhouettes use different stellar limb-darkening
+            coefficients in the selected channel.
+        """
         light_curve = np.ma.ones(len(time))
         centers, radii, coefficients = [], [], []
         masked_time = np.ma.getmaskarray(time)
@@ -179,6 +224,20 @@ class BatmanTransitModel(Model):
         return light_curve
 
     def _planet_light_curve(self, planet, time):
+        """Evaluate the backend's primary transit for one planet.
+
+        Parameters
+        ----------
+        planet : PlanetParams
+            Orbital, size, and stellar limb-darkening parameters.
+        time : ndarray or numpy.ma.MaskedArray
+            One-dimensional sample times in the same units as the orbit.
+
+        Returns
+        -------
+        ndarray or numpy.ma.MaskedArray
+            Normalized flux from the selected transit backend at each time.
+        """
         model = self.transit_model(planet, time, transittype='primary')
         return model.light_curve(planet)
 

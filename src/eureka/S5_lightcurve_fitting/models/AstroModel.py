@@ -15,6 +15,19 @@ _SHARED_LIMB_COEFFICIENTS = ('u1', 'u2', 'u3', 'u4')
 
 @lru_cache
 def _limb_coefficients(limb_dark):
+    """Get the EPF coefficient names for a stellar limb-darkening law.
+
+    Parameters
+    ----------
+    limb_dark : str
+        Law name accepted by ``ld_profile``.
+
+    Returns
+    -------
+    tuple of str
+        Coefficient names in profile order, starting with ``u1``. The tuple
+        is empty for uniform limb darkening.
+    """
     ncoeffs = len(inspect.signature(ld_profile(limb_dark)).parameters) - 1
     return tuple(f'u{index}' for index in range(1, ncoeffs + 1))
 
@@ -510,7 +523,24 @@ def true_anomaly(model, t, lib=np, xtol=1e-10):
 
 
 def get_t_periastron(model, lib=np):
-    """Convert inferior conjunction to the Keplerian periastron epoch."""
+    """Convert the transit epoch to the Keplerian periastron epoch.
+
+    Parameters
+    ----------
+    model : object
+        Orbital parameters ``t0`` (inferior conjunction), ``per`` (period),
+        ``ecc`` (eccentricity), and ``w`` (argument of periastron in degrees).
+        The conversion evaluates the mean anomaly at ``w + f = 90`` degrees,
+        where ``f`` is true anomaly.
+    lib : module, optional
+        NumPy-compatible array library for trigonometric functions. Defaults
+        to NumPy.
+
+    Returns
+    -------
+    float or array_like
+        Periastron epoch in the same time units and reference frame as ``t0``.
+    """
     ta_peri = np.pi/2.-model.w*np.pi/180.
     ea_peri = 2.*lib.arctan(lib.sqrt((1.-model.ecc)/(1.+model.ecc)) *
                            lib.tan(ta_peri/2.))

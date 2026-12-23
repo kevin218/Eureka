@@ -12,9 +12,42 @@ _CONTACT_TOLERANCE = 1e-8
 
 
 class GeferaTransitModel(BatmanTransitModel):
-    """One or two circular occultors over a common limb-darkened star."""
+    """Fit one or two circular occultors with Gefera in Stage 5.
+
+    The occultors follow independent Keplerian orbits around the same star.
+    The model uses one set of stellar limb-darkening coefficients per channel
+    and supports uniform, linear, quadratic, and Kipping limb darkening.
+    The optional EPF parameter ``dOmega_pl1`` gives planet 1's node relative
+    to planet 0 in degrees and defaults to zero. Samples with singular
+    geometry or nonfinite Gefera flux use the Batman-based calculation.
+
+    Attributes
+    ----------
+    gefera_version : str or None
+        Installed Gefera version, if the distribution metadata is available.
+
+    References
+    ----------
+    Gordon & Agol (2022), https://doi.org/10.3847/1538-3881/ac82b1
+    """
 
     def __init__(self, **kwargs):
+        """Initialize the optional Gefera backend for the selected model.
+
+        Parameters
+        ----------
+        **kwargs : dict
+            Batman transit model options, including ``parameters`` for the
+            EPF values, ``num_planets`` for the system size, and optional
+            time and channel settings.
+
+        Raises
+        ------
+        ValueError
+            If the planet count or limb-darkening law is unsupported.
+        ImportError
+            If Gefera or its required Fortran libraries cannot be loaded.
+        """
         super().__init__(**kwargs)
         self.name = 'gefera transit'
         if self.num_planets not in (1, 2):
@@ -44,12 +77,47 @@ class GeferaTransitModel(BatmanTransitModel):
             self.gefera_version = None
 
     def _node(self, planet):
+        """Read a planet's longitude of ascending node relative to planet 0.
+
+        Parameters
+        ----------
+        planet : PlanetParams
+            Planet and channel identifiers used to resolve ``dOmega``.
+
+        Returns
+        -------
+        float
+            Relative longitude in radians. Planet 0 defines zero, and an
+            omitted offset also gives zero.
+        """
         if planet.pid == 0:
             return 0.
         return np.radians(self._get_param_value('dOmega', chan=planet.channel,
                                                 pid=planet.pid))
 
     def _combine_transits(self, planets, time):
+        """Evaluate Gefera for the selected planets in a single channel.
+
+        Parameters
+        ----------
+        planets : sequence of PlanetParams
+            One or two planets. Positive-radius planets share stellar
+            limb-darkening coefficients within the channel.
+        time : ndarray or numpy.ma.MaskedArray
+            One-dimensional sample times in orbital time units.
+
+        Returns
+        -------
+        numpy.ma.MaskedArray
+            Normalized flux with invalid times masked. A negative or nonfinite
+            radius gives a fitting penalty of ``1e6`` at every sample.
+
+        Raises
+        ------
+        ValueError
+            If two positive-radius planets use different limb-darkening
+            coefficients.
+        """
         # Gefera orders the larger body first. A zero-radius companion lets
         # its two-body API also evaluate a single selected planet.
         planets = sorted(planets, key=lambda planet: planet.rp, reverse=True)
@@ -70,6 +138,26 @@ class GeferaTransitModel(BatmanTransitModel):
         return flux
 
     def _gefera_flux(self, first, second, radii, time):
+        """Project the two orbits and evaluate the stellar flux.
+
+        Parameters
+        ----------
+        first, second : PlanetParams
+            Orbit parameters in order of decreasing silhouette radius. The
+            second orbit may duplicate the first for a zero-radius companion.
+        radii : ndarray of float
+            Two ordered radii in stellar radii, including zero for an absent
+            companion.
+        time : ndarray of float
+            Finite, unmasked sample times in the same units as the orbits.
+
+        Returns
+        -------
+        ndarray
+            Normalized stellar flux. Only foreground silhouettes on the disk
+            contribute. Singular geometry or nonfinite Gefera flux is evaluated
+            with the Batman-based model at the affected samples.
+        """
         primary = self._primary_orbit(first.a, get_t_periastron(first),
                                       first.ecc, first.per, first.w_rad,
                                       first.inc_rad)
@@ -111,7 +199,27 @@ class GeferaTransitModel(BatmanTransitModel):
 
 
 def _singular_geometry(centers, radii, visible, separation):
-    """Identify contact limits that can be singular in Gefera's solver."""
+    """Identify projected geometries that require the Batman fallback.
+
+    Parameters
+    ----------
+    centers : ndarray of complex
+        Projected sky-plane centers in stellar radii, with shape
+        ``(2, n_samples)`` and the star at zero.
+    radii : ndarray of float
+        Two silhouette radii in stellar radii, largest first.
+    visible : ndarray of bool
+        Mask of active silhouettes with the same shape as ``centers``.
+        Background and contained silhouettes are excluded by the caller.
+    separation : ndarray of float
+        Distance between centers in stellar radii for each sample.
+
+    Returns
+    -------
+    ndarray of bool
+        One flag per sample for near contacts, centered or collinear
+        overlaps, or a planet boundary crossing near the stellar limb.
+    """
     impact = abs(centers)
     internal = abs(impact - abs(1 - radii[:, None]))
     external = abs(impact - (1 + radii[:, None]))

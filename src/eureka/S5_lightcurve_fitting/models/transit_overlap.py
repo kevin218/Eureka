@@ -17,7 +17,21 @@ _FLUX_TOLERANCE = 1e-10
 
 
 def _quadrature_rule(order):
-    """Gauss-Legendre rule with a change of variable at both endpoints."""
+    """Construct a Gauss-Legendre rule concentrated near both endpoints.
+
+    Parameters
+    ----------
+    order : int
+        Positive number of Gauss-Legendre nodes.
+
+    Returns
+    -------
+    nodes : ndarray of float
+        Transformed quadrature nodes in the unit interval.
+    weights : ndarray of float
+        Weights on the unit interval, including the change-of-variable
+        Jacobian.
+    """
     nodes, weights = roots_legendre(order)
     t = (nodes + 1) / 2
     # This map has derivative 140t³(1-t)³, clustering nodes near contact
@@ -32,7 +46,22 @@ _QUADRATURE_RULES = tuple(_quadrature_rule(order) for order in (24, 32))
 
 
 def _circle_crossings(first, first_radius, second, second_radius):
-    """Return the intersection points of two crossing circle boundaries."""
+    """Return the two intersections of crossing circle boundaries.
+
+    Parameters
+    ----------
+    first, second : ndarray of complex
+        Centers of the two circles at matching samples, in stellar radii.
+        Each pair must cross at two points.
+    first_radius, second_radius : float
+        Positive circle radii in stellar radii.
+
+    Returns
+    -------
+    upper, lower : ndarray of complex
+        The crossings on opposite sides of the line from the first center
+        to the second, with the same shape and units as the input centers.
+    """
     difference = second - first
     separation = abs(difference)
     direction = difference / separation
@@ -45,7 +74,22 @@ def _circle_crossings(first, first_radius, second, second_radius):
 
 
 def _overlap_on_stellar_disk(first, first_radius, second, second_radius):
-    """Check samples where both silhouettes already intersect the star."""
+    """Flag samples where two silhouettes share positive area on the star.
+
+    Parameters
+    ----------
+    first, second : ndarray of complex
+        One-dimensional projected centers in stellar radii at matching times.
+        Both silhouettes must intersect the unit stellar disk centered at zero.
+    first_radius, second_radius : float
+        Positive silhouette radii in stellar radii.
+
+    Returns
+    -------
+    ndarray of bool
+        One flag per input sample indicating whether the two silhouettes
+        share positive area inside the stellar disk.
+    """
     separation = abs(second - first)
     overlaps = separation < first_radius + second_radius
     crossing = overlaps & (separation > abs(first_radius - second_radius))
@@ -70,7 +114,25 @@ def _overlap_on_stellar_disk(first, first_radius, second, second_radius):
 def _shared_angle(radius, distances, angles, radii):
     """Return the angular coverage counted more than once on stellar rings.
 
-    The axes are integration intervals, quadrature nodes, and silhouettes.
+    Parameters
+    ----------
+    radius : ndarray of float
+        Ring radii in stellar radii, with axes for intervals and quadrature
+        nodes.
+    distances : ndarray of float
+        Projected center distances in stellar radii, with axes for intervals
+        and silhouettes.
+    angles : ndarray of float
+        Projected center azimuths in radians, with the shape of ``distances``.
+    radii : ndarray of float
+        Positive silhouette radii in stellar radii, one per silhouette.
+
+    Returns
+    -------
+    ndarray of float
+        Excess angular coverage in radians for each ring, with the shape of
+        ``radius``. Each arc contributes its coverage beyond the first
+        silhouette covering it.
     """
     radius = radius[..., None]
     distances = distances[:, None, :]
@@ -108,7 +170,27 @@ def _shared_angle(radius, distances, angles, radii):
 
 
 def _radial_intervals(centers, distances, radii):
-    """Split the integral at tangencies and planet boundary crossings."""
+    """Split the radial integral at tangencies and boundary crossings.
+
+    Parameters
+    ----------
+    centers : ndarray of complex
+        Sky-plane centers in stellar radii, with axes for exposures and
+        silhouettes. The star is centered at zero.
+    distances : ndarray of float
+        Absolute values of ``centers`` with the same shape.
+    radii : ndarray of float
+        Positive radii in stellar radii for at least two silhouettes, ordered
+        as the columns of ``centers``.
+
+    Returns
+    -------
+    exposure : ndarray of int
+        Exposure index for each nonempty integration interval.
+    lower, upper : ndarray of float
+        Interval boundaries in the integration coordinate ``arcsin(radius)``,
+        in radians.
+    """
     near, far = distances - radii, distances + radii
     # Outside these bounds fewer than two disks can reach a stellar ring.
     inner = np.maximum(0., np.partition(near, 1, axis=1)[:, 1])
@@ -135,6 +217,28 @@ def _radial_intervals(centers, distances, radii):
 
 
 def _shared_flux(centers, radii, weight, stellar_flux):
+    """Integrate the stellar flux counted more than once by the silhouettes.
+
+    Parameters
+    ----------
+    centers : ndarray of complex
+        Projected centers in stellar radii, with axes for exposures and
+        silhouettes.
+    radii : ndarray of float
+        Positive radii in stellar radii for at least two silhouettes, in the
+        same order as the columns of ``centers``.
+    weight : callable
+        Function of ``mu``, the cosine of the stellar viewing angle, returning
+        stellar intensity times ``mu``.
+    stellar_flux : float
+        Unobscured flux from the same stellar intensity profile.
+
+    Returns
+    -------
+    ndarray of float
+        Fraction of the unobscured stellar flux to add back at each exposure.
+        The calculation integrates the excess angular coverage of each ring.
+    """
     distances, angles = abs(centers), np.angle(centers)
     exposure, lower, upper = _radial_intervals(centers, distances, radii)
     # The breakpoints include every radius where arcs can begin to intersect.
@@ -146,12 +250,41 @@ def _shared_flux(centers, radii, weight, stellar_flux):
     tolerance = _FLUX_TOLERANCE / np.bincount(exposure)[exposure]
 
     def integrand(latitude, exposures):
+        """Evaluate normalized excess coverage in transformed coordinates.
+
+        Parameters
+        ----------
+        latitude : ndarray of float
+            Values of ``arcsin(radius)`` in radians, with axes for intervals
+            and quadrature nodes.
+        exposures : ndarray of int
+            Exposure index for each row of ``latitude``.
+
+        Returns
+        -------
+        ndarray of float
+            Normalized flux integrand at each node, including the projected
+            area factor, with the same shape as ``latitude``.
+        """
         radius = np.sin(latitude)
         shared_angle = _shared_angle(radius, distances[exposures],
                                      angles[exposures], radii)
         return radius * weight(np.cos(latitude)) * shared_angle / stellar_flux
 
     def integrate(rule):
+        """Integrate over the current batch of intervals with one rule.
+
+        Parameters
+        ----------
+        rule : tuple of ndarray
+            Transformed quadrature nodes and weights for the unit interval.
+
+        Returns
+        -------
+        ndarray of float
+            Flux contribution for each interval, in the order of the
+            enclosing function's current bounds.
+        """
         nodes, weights = rule
         width = upper - lower
         latitude = lower[:, None] + width[:, None] * nodes
@@ -187,8 +320,33 @@ def _shared_flux(centers, radii, weight, stellar_flux):
 def overlap_correction(centers, radii, limb_dark, coefficients):
     """Return flux to add back to a sum of single-planet transit decrements.
 
-    Each row of ``centers`` holds one planet's complex sky-plane coordinates
-    in stellar radii. An absent or background silhouette has a NaN center.
+    Parameters
+    ----------
+    centers : ndarray of complex
+        Sky-plane positions in stellar radii, with shape
+        ``(n_planets, n_samples)`` and the star at zero. Use NaN for an absent,
+        masked, or background silhouette.
+    radii : ndarray of float
+        Positive silhouette radii in stellar radii, one for each row of
+        ``centers``.
+    limb_dark : str
+        Stellar limb-darkening law shared by the planets. Batman's
+        ``nonlinear`` name maps to Eureka's ``4-parameter`` profile.
+    coefficients : sequence of array_like
+        Coefficient sequence for each planet, in profile order. Overlapping
+        planets must use identical coefficients.
+
+    Returns
+    -------
+    ndarray of float
+        Positive correction in units of the unobscured stellar flux, one
+        element per sample. It is zero when the foreground silhouettes share
+        no area on the star.
+
+    Raises
+    ------
+    ValueError
+        If overlapping silhouettes use different limb-darkening coefficients.
     """
     in_transit = abs(centers) < 1 + radii[:, None]
     overlapping = np.zeros_like(in_transit)
@@ -238,14 +396,56 @@ def overlap_correction(centers, radii, limb_dark, coefficients):
 
 
 def _radial_weight(limb_dark, profile, coefficients):
-    """Return I(mu) times mu and its integral over the unobscured star."""
+    """Prepare the radial intensity weight and unobscured flux normalization.
+
+    Parameters
+    ----------
+    limb_dark : str
+        Stellar limb-darkening law. The exponential law uses the Batman
+        convention for the radial weight.
+    profile : callable
+        Intensity law taking ``mu`` and its coefficients as arguments.
+    coefficients : sequence of float
+        Limb-darkening coefficients in profile order.
+
+    Returns
+    -------
+    weight : callable
+        Stellar intensity times ``mu`` as a function of ``mu``.
+    stellar_flux : float
+        Integral of the intensity over the unobscured unit stellar disk.
+    """
     if limb_dark == 'exponential':
         c1, c2 = coefficients
 
         def weight(mu):
+            """Evaluate the Batman exponential intensity times ``mu``.
+
+            Parameters
+            ----------
+            mu : float or ndarray
+                Cosine of the viewing angle on the stellar disk.
+
+            Returns
+            -------
+            float or ndarray
+                Radial weight in the same intensity units as the profile.
+            """
             return mu * (1 - c1 * (1 - mu)) + c2 * mu / np.expm1(mu)
     else:
         def weight(mu):
+            """Evaluate the selected intensity law times ``mu``.
+
+            Parameters
+            ----------
+            mu : float or ndarray
+                Cosine of the viewing angle on the stellar disk.
+
+            Returns
+            -------
+            float or ndarray
+                Radial weight using the supplied law and coefficients.
+            """
             return mu * profile(mu, *coefficients)
 
     stellar_flux = tau * quad(weight, 0., 1., epsabs=1e-12)[0]

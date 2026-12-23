@@ -14,6 +14,14 @@ from eureka.S5_lightcurve_fitting.models.transit_overlap import \
 
 
 def _simultaneous_transit_params():
+    """Build parameters for two planets with a common mid-transit time.
+
+    Returns
+    -------
+    Parameters
+        Circular transit setup with planet radii of 0.10 and 0.15 stellar
+        radii and impact parameters of 0.1 and 0.6, respectively.
+    """
     params = _transit_params()
     params.rp.value = 0.10
     params.rp_pl1 = 0.15, 'free'
@@ -25,6 +33,14 @@ def _simultaneous_transit_params():
 
 
 def _three_planet_transit_params():
+    """Add a smaller planet that follows the second planet's orbit.
+
+    Returns
+    -------
+    Parameters
+        Three-planet setup with planet 2 initially inside planet 1's
+        projected silhouette at transit.
+    """
     params = _simultaneous_transit_params()
     params.rp_pl2 = 0.08, 'fixed'
     for name in ('a', 'per', 't0', 'ecc', 'w', 'inc'):
@@ -54,7 +70,14 @@ def test_batman_transit_model_zero_radius_is_unity():
     pytest.param(models.PoetTransitModel, id='poet'),
 ])
 def test_simultaneous_transits_add_blocked_flux(model_class):
-    """Planets on disjoint chords block independent parts of the star."""
+    """Verify that planets on disjoint chords add their blocked flux.
+
+    Parameters
+    ----------
+    model_class : type
+        Batman, Catwoman, Harmonica, or POET transit model to exercise on a
+        uniform stellar disk.
+    """
     params = _simultaneous_transit_params()
     params.u1.value = params.u2.value = 0.0
     time = np.array([-0.12, 0.0, 0.12])
@@ -85,6 +108,17 @@ def test_simultaneous_transits_add_blocked_flux(model_class):
     pytest.param('t0_pl2 1.5 fixed\n', False, id='planet-behind-star'),
 ])
 def test_batman_corrects_any_overlapping_pair(tmp_path, epf_values, overlaps):
+    """Check flux from three planets when a pair can share an occultation.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Pytest directory for the generated EPF.
+    epf_values : str
+        Lines setting relative nodes or changing the third transit epoch.
+    overlaps : bool
+        Whether planet 2 is entirely inside planet 1's silhouette at transit.
+    """
     # Only planets 1 and 2 can overlap. Planet 0 is on a separate chord.
     params = _three_planet_transit_params()
     epf = tmp_path / 'orbits.epf'
@@ -104,6 +138,11 @@ def test_batman_corrects_any_overlapping_pair(tmp_path, epf_values, overlaps):
 
 
 def test_batman_mutual_transit_matches_gefera():
+    """Compare Batman's correction to Gefera's analytic flux reference.
+
+    The reference spans two circular orbits on a quadratic stellar profile,
+    including an exposure where the overlap crosses the stellar limb.
+    """
     params = _simultaneous_transit_params()
     params.u1.value, params.u2.value = 0.35, 0.2
     params.rp.value, params.rp_pl1.value = 0.15, 0.095
@@ -131,12 +170,28 @@ def test_batman_mutual_transit_matches_gefera():
 ])
 def test_overlap_counts_only_positive_area_on_stellar_disk(first, second,
                                                           radius, expected):
+    """Check the flux correction at tangency and across the stellar limb.
+
+    Parameters
+    ----------
+    first, second : complex
+        Projected silhouette centers in stellar radii.
+    radius : float
+        Radius shared by both planets in stellar radii.
+    expected : bool
+        Whether the shared area produces a positive flux correction.
+    """
     flux = overlap_correction(np.array([[first], [second]]),
                               np.array([radius, radius]), 'uniform', [[], []])
     assert bool(flux[0] > 0) is expected
 
 
 def test_overlap_quadrature_resolves_a_contact_near_the_stellar_center():
+    """Compare a near-center overlap to the analytic lens area.
+
+    The silhouettes are inside a uniform stellar disk, so the expected
+    correction is their intersection area divided by the stellar area.
+    """
     centers = np.array([[-0.13933671 - 0.05544435j],
                         [-0.00084792 - 0.02411658j]])
     radii = np.array([0.15, 0.11])
@@ -148,6 +203,11 @@ def test_overlap_quadrature_resolves_a_contact_near_the_stellar_center():
 
 
 def test_only_intersecting_silhouettes_need_a_shared_stellar_profile():
+    """Check that the coefficient constraint applies to overlapping pairs.
+
+    Two disjoint pairs may use different profiles. Changing the coefficients
+    of one member of an overlapping pair raises a ``ValueError``.
+    """
     centers = np.array([[-0.5], [-0.45], [0.5], [0.45]])
     radii = np.full(4, 0.1)
     coefficients = [[0.2], [0.2], [0.4], [0.4]]
@@ -168,6 +228,13 @@ def test_only_intersecting_silhouettes_need_a_shared_stellar_profile():
                                         'exponential', '4-parameter',
                                         'kipping2013'])
 def test_batman_three_nested_silhouettes_equal_largest_transit(limb_dark):
+    """Check that a nested system blocks only the largest disk's flux.
+
+    Parameters
+    ----------
+    limb_dark : str
+        Stellar limb-darkening law to apply to all three planets.
+    """
     params = _three_planet_transit_params()
     params.limb_dark.value = limb_dark
     params.u2.value = 0.02
@@ -181,6 +248,12 @@ def test_batman_three_nested_silhouettes_equal_largest_transit(limb_dark):
 
 
 def test_batman_three_way_overlap_counts_shared_flux_once():
+    """Compare the three-way overlap to the analytic union of three disks.
+
+    Equal-radius silhouettes lie at the vertices of an equilateral triangle.
+    Pairwise lens areas and the common Reuleaux triangle give the expected
+    blocked flux for a uniform stellar disk.
+    """
     params = _three_planet_transit_params()
     params.limb_dark.value = 'uniform'
     radius = 0.1
@@ -576,6 +649,11 @@ def test_fleck_spot_on_transit_chord_changes_lightcurve():
 
 
 def test_fleck_simultaneous_transits_include_rotating_star_once():
+    """Verify the two-planet curve adds each depth to one spotted baseline.
+
+    The stellar flux varies with rotation at mid-transit, and the individual
+    and combined light curves share their out-of-transit normalization.
+    """
     time = np.linspace(-0.12, 0.12, 61)
     params = _simultaneous_transit_params()
     params.spotcon.value = 0.5

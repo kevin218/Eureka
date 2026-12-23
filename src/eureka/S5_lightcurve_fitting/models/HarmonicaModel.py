@@ -31,6 +31,21 @@ class HarmonicaTransitModel(BatmanTransitModel):
         self.transit_model = HarmonicaTransit
 
     def _planet_light_curve(self, planet, time):
+        """Evaluate a single Harmonica transit.
+
+        Parameters
+        ----------
+        planet : PlanetParams
+            Orbital and stellar limb-darkening parameters, including the
+            Fourier coefficients of the planet's transmission string.
+        time : ndarray or numpy.ma.MaskedArray
+            One-dimensional sample times in the same units as the orbit.
+
+        Returns
+        -------
+        ndarray
+            Normalized stellar flux at each time.
+        """
         model = self.transit_model(time)
         model.set_orbit(t0=planet.t0, period=planet.per, a=planet.a,
                         inc=planet.inc * np.pi / 180., ecc=planet.ecc,

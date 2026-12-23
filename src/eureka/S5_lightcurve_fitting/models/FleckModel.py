@@ -59,6 +59,23 @@ class FleckTransitModel(BatmanTransitModel):
                             self.parameters.dict[item])
 
     def _combine_transits(self, planets, time):
+        """Add planetary flux changes to one rotating, spotted star.
+
+        Parameters
+        ----------
+        planets : sequence of PlanetParams
+            Parameters for a nonempty selection of planets in one channel.
+            A negative radius represents an inverse transit.
+        time : numpy.ma.MaskedArray
+            One-dimensional sample times in the same units as the orbit and
+            stellar rotation period.
+
+        Returns
+        -------
+        ndarray or numpy.ma.MaskedArray
+            The light curve divided by its first sample, or a fitting penalty
+            of ``1e6`` at each sample for invalid spot geometry.
+        """
         if len(planets) < 2:
             return super()._combine_transits(planets, time)
 
@@ -135,6 +152,26 @@ class TransitModel():
         return lc
 
     def _flux(self, pl_params, include_stellar_flux=False):
+        """Evaluate the spotted-star flux before light curve normalization.
+
+        Parameters
+        ----------
+        pl_params : PlanetParams
+            Transit, stellar rotation, and spot parameters for one planet.
+            The transit uses the absolute radius for an inverse transit.
+        include_stellar_flux : bool, optional
+            Also evaluate the rotating star without planetary occultation at
+            the same times.
+
+        Returns
+        -------
+        flux : ndarray or None
+            Flux including the transit, interpolated to ``self.t``. Invalid
+            spot geometry gives ``None``.
+        stellar_flux : ndarray or None
+            Flux from the rotating star at ``self.t`` if requested and the
+            spot geometry is valid.
+        """
         # create arrays to hold values
         spotrad = np.zeros(0)
         spotlat = np.zeros(0)
