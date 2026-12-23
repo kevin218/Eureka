@@ -20,15 +20,33 @@ _overlap_warning_state = ContextVar('transit_overlap_warning', default=None)
 
 
 def _init_overlap_warning(state):
-    """Share a fit's warning state with its sampler workers."""
+    """Set the shared overlap warning flag in a sampler worker.
+
+    Parameters
+    ----------
+    state : multiprocessing.sharedctypes.Synchronized
+        Lock-protected Boolean shared by the parent and worker processes.
+        Its value indicates whether this fit has already warned.
+    """
     _overlap_warning_state.set(state)
 
 
 def _overlap_on_stellar_disk(first, first_radius, second, second_radius):
-    """Check two circular silhouettes that each intersect the stellar disk.
+    """Check whether two silhouettes share positive area on the star.
 
-    Coordinates are complex sky-plane positions in stellar radii, with the
-    star centered at zero. The arrays contain the same in-transit times.
+    Parameters
+    ----------
+    first, second : ndarray of complex
+        Projected centers in stellar radii at matching times when both
+        silhouettes intersect the stellar disk. The star is centered at zero.
+    first_radius, second_radius : float
+        Positive silhouette radii in stellar radii.
+
+    Returns
+    -------
+    bool
+        Whether the intersection covers positive area inside the unit
+        stellar disk at any supplied time.
     """
     separation = np.abs(second - first)
     overlaps = separation < first_radius + second_radius
@@ -180,6 +198,27 @@ class BatmanTransitModel(Model):
         return lcfinal
 
     def _combine_transits(self, planets, time):
+        """Combine the blocked flux of selected planets in one channel.
+
+        Parameters
+        ----------
+        planets : sequence of PlanetParams
+            Parameters for a nonempty selection of planets in the channel.
+        time : ndarray or numpy.ma.MaskedArray
+            One-dimensional sample times in the same units as the orbit.
+
+        Returns
+        -------
+        ndarray or numpy.ma.MaskedArray
+            Normalized stellar flux at each time. Transit depths add when
+            multiple planets are selected.
+
+        Warns
+        -----
+        UserWarning
+            If Batman detects overlapping silhouettes and this fit has yet
+            to warn about an overlap.
+        """
         if len(planets) == 1:
             return self._planet_light_curve(planets[0], time)
 
@@ -192,10 +231,35 @@ class BatmanTransitModel(Model):
 
     @property
     def _checks_overlap(self):
+        """Whether overlap diagnostics are enabled for this transit model.
+
+        Returns
+        -------
+        bool
+            True for a multi-planet model using Batman's circular silhouettes.
+        """
         return (self.num_planets > 1 and
                 self.transit_model is batman.TransitModel)
 
     def _warn_if_overlapping(self, planets, time):
+        """Warn once per fit about a shared stellar occultation.
+
+        Parameters
+        ----------
+        planets : sequence of PlanetParams
+            Planets in the current channel. The projection uses the relative
+            nodal offsets in ``dOmega`` and tests planets with positive radii.
+        time : ndarray or numpy.ma.MaskedArray
+            One-dimensional sample times in orbital time units. Masked
+            samples are omitted from the overlap check.
+
+        Warns
+        -----
+        UserWarning
+            If a pair shares positive area on the stellar disk while both
+            planets are in front of the star. Parallel workers coordinate
+            through the fit's shared warning flag.
+        """
         state = _overlap_warning_state.get()
         if (getattr(self, '_overlap_warned', False) or
                 (state is not None and state.value)):
@@ -246,6 +310,20 @@ class BatmanTransitModel(Model):
                 return
 
     def _planet_light_curve(self, planet, time):
+        """Evaluate the backend's primary transit for one planet.
+
+        Parameters
+        ----------
+        planet : PlanetParams
+            Orbital, size, and stellar limb-darkening parameters.
+        time : ndarray or numpy.ma.MaskedArray
+            One-dimensional sample times in the same units as the orbit.
+
+        Returns
+        -------
+        ndarray or numpy.ma.MaskedArray
+            Normalized flux from the selected transit backend at each time.
+        """
         model = self.transit_model(planet, time, transittype='primary')
         return model.light_curve(planet)
 

@@ -32,6 +32,24 @@ from .models.BatmanModels import _init_overlap_warning, _overlap_warning_state
 
 @contextmanager
 def _sampling_pool(meta, model):
+    """Manage sampler workers and share the Batman overlap warning flag.
+
+    Parameters
+    ----------
+    meta : eureka.lib.readECF.MetaClass
+        Fit metadata. ``ncpu`` determines the number of worker processes and
+        is set to one in serial mode.
+    model : eureka.S5_lightcurve_fitting.models.CompositeModel
+        Model passed to the sampler. Its astrophysical components are checked
+        for a Batman transit model with overlap diagnostics enabled.
+
+    Yields
+    ------
+    multiprocessing.pool.Pool or None
+        Worker pool for a parallel fit, or ``None`` for a serial fit. When
+        overlap diagnostics are enabled, the warning flag is synchronized
+        across workers and copied back to the parent model on exit.
+    """
     if meta.ncpu <= 1:
         meta.ncpu = 1
         yield None

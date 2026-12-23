@@ -16,6 +16,14 @@ from eureka.S5_lightcurve_fitting.models.BatmanModels import \
 
 
 def _simultaneous_transit_params():
+    """Build parameters for two planets with a common mid-transit time.
+
+    Returns
+    -------
+    Parameters
+        Circular transit setup with planet radii of 0.10 and 0.15 stellar
+        radii and impact parameters of 0.1 and 0.6, respectively.
+    """
     params = _transit_params()
     params.rp.value = 0.10
     params.rp_pl1 = 0.15, 'free'
@@ -27,6 +35,14 @@ def _simultaneous_transit_params():
 
 
 def _three_planet_transit_params():
+    """Add a smaller planet that follows the second planet's orbit.
+
+    Returns
+    -------
+    Parameters
+        Three-planet setup with planet 2 initially inside planet 1's
+        projected silhouette at transit.
+    """
     params = _simultaneous_transit_params()
     params.rp_pl2 = 0.08, 'fixed'
     for name in ('a', 'per', 't0', 'ecc', 'w', 'inc'):
@@ -36,6 +52,18 @@ def _three_planet_transit_params():
 
 
 def _count_overlap_warnings(model):
+    """Count silhouette-overlap warnings from one model evaluation.
+
+    Parameters
+    ----------
+    model : CompositeModel
+        Stage 5 model containing a multi-planet Batman transit component.
+
+    Returns
+    -------
+    int
+        Number of emitted warnings about overlapping silhouettes.
+    """
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         model.eval()
@@ -64,7 +92,14 @@ def test_batman_transit_model_zero_radius_is_unity():
     pytest.param(models.PoetTransitModel, id='poet'),
 ])
 def test_simultaneous_transits_add_blocked_flux(model_class):
-    """Planets on disjoint chords block independent parts of the star."""
+    """Verify that planets on disjoint chords add their blocked flux.
+
+    Parameters
+    ----------
+    model_class : type
+        Batman, Catwoman, Harmonica, or POET transit model to exercise on a
+        uniform stellar disk.
+    """
     params = _simultaneous_transit_params()
     params.u1.value = params.u2.value = 0.0
     time = np.array([-0.12, 0.0, 0.12])
@@ -96,6 +131,17 @@ def test_simultaneous_transits_add_blocked_flux(model_class):
 ])
 def test_batman_warns_once_for_any_overlapping_pair(tmp_path, epf_values,
                                                     expected):
+    """Check the warning count over repeated evaluations of three planets.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Pytest directory for the generated EPF.
+    epf_values : str
+        Lines setting relative nodes or changing the third transit epoch.
+    expected : int
+        Expected number of warnings across all evaluations.
+    """
     # Only planets 1 and 2 can overlap. Planet 0 is on a separate chord.
     params = _three_planet_transit_params()
     epf = tmp_path / 'orbits.epf'
@@ -125,12 +171,31 @@ def test_batman_warns_once_for_any_overlapping_pair(tmp_path, epf_values,
 ])
 def test_overlap_counts_only_positive_area_on_stellar_disk(first, second,
                                                           radius, expected):
+    """Check the overlap decision at tangency and across the stellar limb.
+
+    Parameters
+    ----------
+    first, second : complex
+        Projected silhouette centers in stellar radii.
+    radius : float
+        Radius shared by both planets in stellar radii.
+    expected : bool
+        Whether the pair shares positive area on the unit stellar disk.
+    """
     assert _overlap_on_stellar_disk(np.array([first]), radius,
                                    np.array([second]), radius) is expected
 
 
 def test_parallel_batman_overlap_warns_once_across_workers_and_parent(
         monkeypatch):
+    """Check that workers and the parent emit one warning for a whole fit.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Fixture that selects the spawn context for the worker pool and the
+        warning flag.
+    """
     context = get_context('spawn')
     monkeypatch.setattr(fitters, 'Pool', context.Pool)
     monkeypatch.setattr(fitters, 'Value', context.Value)
@@ -523,6 +588,11 @@ def test_fleck_spot_on_transit_chord_changes_lightcurve():
 
 
 def test_fleck_simultaneous_transits_include_rotating_star_once():
+    """Verify the two-planet curve adds each depth to one spotted baseline.
+
+    The stellar flux varies with rotation at mid-transit, and the individual
+    and combined light curves share their out-of-transit normalization.
+    """
     time = np.linspace(-0.12, 0.12, 61)
     params = _simultaneous_transit_params()
     params.spotcon.value = 0.5
