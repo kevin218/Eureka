@@ -1,0 +1,56 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+new file mode 100644
+index 0000000..b26e791
+--- /dev/null
++++ b/CMakeLists.txt
+@@ -0,0 +1,24 @@
++cmake_minimum_required(VERSION 3.18)
++project(gefera LANGUAGES Fortran)
++
++if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
++    add_compile_options(-Ofast -fmax-stack-var-size=100000)
++endif()
++
++add_library(keplib SHARED fortran/kep.f90)
++add_library(conflib SHARED fortran/conf.f90)
++add_library(hrchlib SHARED fortran/hrch.f90)
++add_library(photlib SHARED fortran/ellip.f90 fortran/phot_nograd.f90 fortran/phot.f90)
++target_link_libraries(conflib PRIVATE keplib)
++target_link_libraries(hrchlib PRIVATE keplib)
++
++if(APPLE)
++    set(loader_path "@loader_path")
++else()
++    set(loader_path "$ORIGIN")
++endif()
++
++# Gefera currently discovers these libraries by filename through ctypes.
++set_target_properties(keplib conflib hrchlib photlib PROPERTIES
++    PREFIX "" SUFFIX ".so" INSTALL_RPATH "${loader_path}")
++install(TARGETS keplib conflib hrchlib photlib DESTINATION gefera)
+diff --git a/pyproject.toml b/pyproject.toml
+new file mode 100644
+index 0000000..ef6c19a
+--- /dev/null
++++ b/pyproject.toml
+@@ -0,0 +1,20 @@
++[build-system]
++requires = ["scikit-build-core>=0.11"]
++build-backend = "scikit_build_core.build"
++
++[project]
++name = "gefera"
++version = "0.1"
++description = "Light curves for mutual transits of limb-darkened stars"
++readme = "README.md"
++authors = [{name = "Tyler Gordon", email = "tagordon@uw.edu"}]
++dependencies = ["numpy", "scipy", "astropy", "matplotlib"]
++license-files = ["LICENSE"]
++
++[project.urls]
++Homepage = "https://github.com/tagordon/gefera"
++
++[tool.scikit-build]
++wheel.packages = ["gefera"]
++wheel.py-api = "py3"
++sdist.exclude = ["build", "dist", "gefera.egg-info"]

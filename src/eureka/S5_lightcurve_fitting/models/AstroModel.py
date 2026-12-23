@@ -1,5 +1,6 @@
 import inspect
 from copy import copy
+from functools import lru_cache
 
 import astropy.constants as const
 import numpy as np
@@ -8,6 +9,27 @@ from ...lib.split_channels import split
 from ..limb_darkening_fit import ld_profile
 from .KeplerOrbit import KeplerOrbit
 from .Model import Model
+
+_SHARED_LIMB_COEFFICIENTS = ('u1', 'u2', 'u3', 'u4')
+
+
+@lru_cache
+def _limb_coefficients(limb_dark):
+    """Get the EPF coefficient names for a stellar limb-darkening law.
+
+    Parameters
+    ----------
+    limb_dark : str
+        Law name accepted by ``ld_profile``.
+
+    Returns
+    -------
+    tuple of str
+        Coefficient names in profile order, starting with ``u1``. The tuple
+        is empty for uniform limb darkening.
+    """
+    ncoeffs = len(inspect.signature(ld_profile(limb_dark)).parameters) - 1
+    return tuple(f'u{index}' for index in range(1, ncoeffs + 1))
 
 
 class PlanetParams():
@@ -133,12 +155,15 @@ class PlanetParams():
             self.ydeg = 0
 
         # ------------- Local helper: use Model._get_param_value --------------
+        wavelength_group = model._wl_for_chan(channel)
+
         def _get_param(base, chan_override=None, pid_override=None,
                        wl_override=None):
             pid_use = self.pid if pid_override is None else pid_override
             chan_use = self.channel if chan_override is None else chan_override
+            wl_use = wavelength_group if wl_override is None else wl_override
             return model._get_param_value(base, default=None, chan=chan_use,
-                                          wl=wl_override, pid=pid_use)
+                                          wl=wl_use, pid=pid_use)
         # ---------------------------------------------------------------------
 
         # Load in values using resolver; keep defaults if not found
@@ -147,7 +172,7 @@ class PlanetParams():
             try:
                 val = _get_param(item_base)
                 if val is None:
-                    if (item in [f'u{i}' for i in range(1, 5)] or
+                    if (item in _SHARED_LIMB_COEFFICIENTS or
                             item.startswith('spot')):
                         val = _get_param(item_base, pid_override=0)
                 if val is not None:
@@ -158,37 +183,25 @@ class PlanetParams():
 
         # Allow for rp or rprs
         if self.rprs is None:
-            val = _get_param('rp')
-            if val is not None:
-                self.rprs = val
+            self.rprs = self.rp
         if self.rp is None:
-            val = _get_param('rprs')
-            if val is not None:
-                self.rp = val
+            self.rp = self.rprs
 
         # Allow for rp2 or rprs2
         if self.rprs2 is None:
-            val = _get_param('rp2')
-            if val is not None:
-                self.rprs2 = val
+            self.rprs2 = self.rp2
         if self.rp2 is None:
-            val = _get_param('rprs2')
-            if val is not None:
-                self.rp2 = val
+            self.rp2 = self.rprs2
 
         # Allow for a or ars
         if self.ars is None:
-            val = _get_param('a')
-            if val is not None:
-                self.ars = val
+            self.ars = self.a
         if self.a is None:
-            val = _get_param('ars')
-            if val is not None:
-                self.a = val
+            self.a = self.ars
 
         # b from inc (only if inc and a exist; validate inc range)
         if self.b is None:
-            inc_value = _get_param('inc')
+            inc_value = self.inc
             a_value = self.a
             if (inc_value is not None) and (a_value is not None):
                 if not (0.0 <= inc_value <= 180.0):
@@ -198,7 +211,7 @@ class PlanetParams():
                 self.b = a_value * lib.cos(inc_value * np.pi / 180.0)
         # inc from b (domain-safe; clamp only tiny roundoff)
         if self.inc is None:
-            b_value = _get_param('b')
+            b_value = self.b
             a_value = self.a
             if (b_value is not None and a_value is not None
                     and a_value != 0):
@@ -221,27 +234,23 @@ class PlanetParams():
             self.ecc = 0.
             self.w = 180.
         if self.ecosw is None:
-            ecc_val = _get_param('ecc')
-            w_val = _get_param('w')
+            ecc_val = self.ecc
+            w_val = self.w
             if ecc_val is not None and w_val is not None:
                 self.ecosw = ecc_val * lib.cos(w_val * np.pi / 180.0)
                 self.esinw = ecc_val * lib.sin(w_val * np.pi / 180.0)
         if self.ecc is None:
-            ecosw_val = _get_param('ecosw')
-            esinw_val = _get_param('esinw')
+            ecosw_val = self.ecosw
+            esinw_val = self.esinw
             if ecosw_val is not None and esinw_val is not None:
                 self.ecc = lib.sqrt(ecosw_val**2 + esinw_val**2)
                 self.w = lib.arctan2(esinw_val, ecosw_val) * 180.0 / np.pi
 
         # Allow for fp or fpfs
         if self.fpfs is None:
-            val = _get_param('fp')
-            if val is not None:
-                self.fpfs = val
+            self.fpfs = self.fp
         if self.fp is None:
-            val = _get_param('fpfs')
-            if val is not None:
-                self.fp = val
+            self.fp = self.fpfs
         if self.fpfs is None:
             self.fpfs = 0.
         if self.fp is None:
@@ -271,10 +280,8 @@ class PlanetParams():
             self.limb_dark = 'uniform'
         else:
             self.limb_dark = model.parameters.limb_dark.value
-        ld_func = ld_profile(self.limb_dark)
-        len_params = len(inspect.signature(ld_func).parameters)
-        coeffs = ['u{}'.format(n) for n in range(1, len_params)]
-        self.u = [getattr(self, coeff) for coeff in coeffs]
+        self.u = [getattr(self, coeff)
+                  for coeff in _limb_coefficients(self.limb_dark)]
         if self.limb_dark == '4-parameter':
             self.limb_dark = 'nonlinear'
         elif self.limb_dark == 'kipping2013':
@@ -515,6 +522,32 @@ def true_anomaly(model, t, lib=np, xtol=1e-10):
                                                    xtol=xtol)/2.))
 
 
+def get_t_periastron(model, lib=np):
+    """Convert the transit epoch to the Keplerian periastron epoch.
+
+    Parameters
+    ----------
+    model : object
+        Orbital parameters ``t0`` (inferior conjunction), ``per`` (period),
+        ``ecc`` (eccentricity), and ``w`` (argument of periastron in degrees).
+        The conversion evaluates the mean anomaly at ``w + f = 90`` degrees,
+        where ``f`` is true anomaly.
+    lib : module, optional
+        NumPy-compatible array library for trigonometric functions. Defaults
+        to NumPy.
+
+    Returns
+    -------
+    float or array_like
+        Periastron epoch in the same time units and reference frame as ``t0``.
+    """
+    ta_peri = np.pi/2.-model.w*np.pi/180.
+    ea_peri = 2.*lib.arctan(lib.sqrt((1.-model.ecc)/(1.+model.ecc)) *
+                           lib.tan(ta_peri/2.))
+    ma_peri = ea_peri - model.ecc*lib.sin(ea_peri)
+    return model.t0 - (ma_peri/(2.*np.pi)*model.per)
+
+
 def eccentric_anomaly(model, t, lib=np, xtol=1e-10):
     """Convert time to eccentric anomaly, numerically.
 
@@ -535,11 +568,7 @@ def eccentric_anomaly(model, t, lib=np, xtol=1e-10):
     ndarray
         The eccentric anomaly in radians.
     """
-    ta_peri = np.pi/2.-model.w*np.pi/180.
-    ea_peri = 2.*lib.arctan(lib.sqrt((1.-model.ecc)/(1.+model.ecc)) *
-                            lib.tan(ta_peri/2.))
-    ma_peri = ea_peri - model.ecc*np.sin(ea_peri)
-    t_peri = (model.t0 - (ma_peri/(2.*np.pi)*model.per))
+    t_peri = get_t_periastron(model, lib)
 
     if lib not in [np, np.ma]:
         t_peri = t_peri + model.per*(lib.lt(t_peri, 0))

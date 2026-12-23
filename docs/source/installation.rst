@@ -72,6 +72,8 @@ Optional dependency groups
 
 - ``jwst`` installs the packages needed to run Stages 1 and 2 on JWST data.
 - ``hst`` installs the packages needed to run Stage 3 on HST/WFC3 data.
+- ``gefera`` installs the optional Gefera model for Stage 5. See
+  :ref:`install-gefera` for the wheel requirement.
 - ``docs`` installs the dependencies needed to build the documentation.
 - ``test`` installs the local test tooling.
 - ``jupyter`` installs Jupyter and notebook-related tooling.
@@ -86,6 +88,31 @@ You can combine groups as needed. For example:
 
 	python -m pip install "eureka-bang[jwst,hst] @ git+https://github.com/kevin218/Eureka.git@v1.5"
 	python -m pip install "eureka-bang[jwst,test,docs] @ git+https://github.com/kevin218/Eureka.git@v1.5"
+
+.. _install-gefera:
+
+Installing the optional Gefera model
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Gefera 0.1's PyPI release uses a legacy source build that fails with pip's
+default build isolation. The ``gefera`` extra can install a compatible wheel
+and is excluded from the generated ``environment.yml``.
+
+To build a wheel on Linux, install GNU Fortran, activate the Eureka!
+environment, and run these commands from the root of your Eureka! checkout.
+The patch updates Gefera's build configuration for pip and CMake.
+
+.. code-block:: bash
+
+	git clone https://github.com/tagordon/gefera.git ../gefera-source
+	git -C ../gefera-source checkout e27e8321b5fed4e4c2ef8d4ee1bd2b6c92425536
+	git -C ../gefera-source apply "$PWD/docs/gefera-wheel.patch"
+	python -m pip wheel --no-deps --wheel-dir ../wheels ../gefera-source
+	python -m pip install --only-binary gefera --find-links ../wheels '.[gefera]'
+
+The last command also works with an existing compatible Gefera 0.1 wheel in
+``../wheels``. For a fresh Eureka! installation, use ``'.[jwst,gefera]'`` to
+include the JWST dependencies that the Eureka! package imports.
 
 Installing with the repository ``environment.yml``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

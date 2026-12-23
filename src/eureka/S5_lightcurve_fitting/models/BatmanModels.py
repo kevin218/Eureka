@@ -1,7 +1,4 @@
 import inspect
-import warnings
-from contextvars import ContextVar
-from itertools import combinations
 
 import numpy as np
 
@@ -12,70 +9,9 @@ except ImportError:
 
 from ...lib.split_channels import split
 from ..limb_darkening_fit import ld_profile
-from .AstroModel import (PlanetParams, correct_light_travel_time,
-                         get_ecl_midpt, true_anomaly)
+from .AstroModel import PlanetParams, correct_light_travel_time, get_ecl_midpt
 from .Model import Model
-
-_overlap_warning_state = ContextVar('transit_overlap_warning', default=None)
-
-
-def _init_overlap_warning(state):
-    """Set the shared overlap warning flag in a sampler worker.
-
-    Parameters
-    ----------
-    state : multiprocessing.sharedctypes.Synchronized
-        Lock-protected Boolean shared by the parent and worker processes.
-        Its value indicates whether this fit has already warned.
-    """
-    _overlap_warning_state.set(state)
-
-
-def _overlap_on_stellar_disk(first, first_radius, second, second_radius):
-    """Check whether two silhouettes share positive area on the star.
-
-    Parameters
-    ----------
-    first, second : ndarray of complex
-        Projected centers in stellar radii at matching times when both
-        silhouettes intersect the stellar disk. The star is centered at zero.
-    first_radius, second_radius : float
-        Positive silhouette radii in stellar radii.
-
-    Returns
-    -------
-    bool
-        Whether the intersection covers positive area inside the unit
-        stellar disk at any supplied time.
-    """
-    separation = np.abs(second - first)
-    overlaps = separation < first_radius + second_radius
-    if not np.any(overlaps):
-        return False
-
-    first, second, separation = (first[overlaps], second[overlaps],
-                                 separation[overlaps])
-    if np.any(separation <= abs(first_radius - second_radius)):
-        # A contained silhouette already intersects the star.
-        return True
-
-    # The point of the lens closest to the star's center is either the
-    # closest point on one disk, or an intersection of the two boundaries.
-    for center, radius, other, other_radius in (
-            (first, first_radius, second, second_radius),
-            (second, second_radius, first, first_radius)):
-        closest = center * (1 - radius / np.maximum(abs(center), radius))
-        if np.any(abs(closest - other) <= other_radius):
-            return True
-
-    direction = (second - first) / separation
-    along = ((separation**2 + first_radius**2 - second_radius**2) /
-             (2 * separation))
-    height = np.sqrt(np.maximum(0, first_radius**2 - along**2))
-    midpoint = first + along * direction
-    offset = 1j * height * direction
-    return bool(np.any((abs(midpoint + offset) < 1) |
-                       (abs(midpoint - offset) < 1)))
+from .transit_overlap import overlap_correction
 
 
 class BatmanTransitModel(Model):
@@ -96,7 +32,6 @@ class BatmanTransitModel(Model):
         self.name = 'batman transit'
         # Define transit model to be used
         self.transit_model = batman.TransitModel
-        self._overlap_warned = False
 
         # Define model type (physical, systematic, other)
         self.modeltype = 'physical'
@@ -147,8 +82,7 @@ class BatmanTransitModel(Model):
         channel : int; optional
             If not None, only consider one of the channels. Defaults to None.
         pid : int; optional
-            Planet ID. By default, sum the flux blocked by all planets,
-            assuming their projected silhouettes are disjoint.
+            Planet ID. By default, combine the flux blocked by all planets.
         **kwargs : dict
             Must pass in the time array here if not already set.
 
@@ -210,71 +144,65 @@ class BatmanTransitModel(Model):
         Returns
         -------
         ndarray or numpy.ma.MaskedArray
-            Normalized stellar flux at each time. Transit depths add when
-            multiple planets are selected.
+            Normalized stellar flux at each time. The Batman backend corrects
+            for overlap between positive-radius silhouettes.
 
-        Warns
-        -----
-        UserWarning
-            If Batman detects overlapping silhouettes and this fit has yet
-            to warn about an overlap.
+        Raises
+        ------
+        ValueError
+            If overlapping Batman silhouettes use different stellar
+            limb-darkening coefficients.
         """
         if len(planets) == 1:
             return self._planet_light_curve(planets[0], time)
 
+        if (self.transit_model is batman.TransitModel and
+                sum(planet.rp > 0 for planet in planets) > 1):
+            return self._combine_circular_transits(planets, time)
+
         light_curve = np.ma.ones(len(time))
         for planet in planets:
             light_curve += self._planet_light_curve(planet, time) - 1
-        if self._checks_overlap:
-            self._warn_if_overlapping(planets, time)
         return light_curve
 
-    @property
-    def _checks_overlap(self):
-        """Whether overlap diagnostics are enabled for this transit model.
-
-        Returns
-        -------
-        bool
-            True for a multi-planet model using Batman's circular silhouettes.
-        """
-        return (self.num_planets > 1 and
-                self.transit_model is batman.TransitModel)
-
-    def _warn_if_overlapping(self, planets, time):
-        """Warn once per fit about a shared stellar occultation.
+    def _combine_circular_transits(self, planets, time):
+        """Sum Batman transits and restore multiply counted blocked flux.
 
         Parameters
         ----------
         planets : sequence of PlanetParams
-            Planets in the current channel. The projection uses the relative
-            nodal offsets in ``dOmega`` and tests planets with positive radii.
+            Planets in one channel, including at least two with positive
+            radii. Planet 0 sets the sky-plane orientation and subsequent
+            planets use their relative ``dOmega`` offsets in degrees.
         time : ndarray or numpy.ma.MaskedArray
             One-dimensional sample times in orbital time units. Masked
-            samples are omitted from the overlap check.
+            samples are excluded from the overlap calculation.
 
-        Warns
-        -----
-        UserWarning
-            If a pair shares positive area on the stellar disk while both
-            planets are in front of the star. Parallel workers coordinate
-            through the fit's shared warning flag.
+        Returns
+        -------
+        numpy.ma.MaskedArray
+            Normalized flux including the limb-darkened overlap correction
+            for foreground planets. Inverse transits contribute additively.
+
+        Raises
+        ------
+        ValueError
+            If overlapping silhouettes use different stellar limb-darkening
+            coefficients in the selected channel.
         """
-        state = _overlap_warning_state.get()
-        if (getattr(self, '_overlap_warned', False) or
-                (state is not None and state.value)):
-            return
-
-        time = np.ma.compressed(time)
-        if time.size == 0:
-            return
-
-        transits = []
+        light_curve = np.ma.ones(len(time))
+        centers, radii, coefficients = [], [], []
+        masked_time = np.ma.getmaskarray(time)
         for planet in planets:
+            model = self.transit_model(planet, time, transittype='primary')
+            light_curve += model.light_curve(planet) - 1
             if planet.rp <= 0:
+                # A negative radius models an inverse transit.
                 continue
-            anomaly = true_anomaly(planet, time)
+
+            anomaly = model.get_true_anomaly()
             angle = anomaly + np.radians(planet.w)
+            sin_angle = np.sin(angle)
             distance = (planet.a * (1 - planet.ecc**2) /
                         (1 + planet.ecc * np.cos(anomaly)))
             # The absolute orientation is arbitrary for a symmetric star.
@@ -282,32 +210,18 @@ class BatmanTransitModel(Model):
             if planet.pid:
                 node = self._get_param_value('dOmega', chan=planet.channel,
                                              pid=planet.pid)
-            centers = distance * (np.cos(angle) +
-                                  1j * np.sin(angle) *
-                                  np.cos(np.radians(planet.inc)))
-            centers *= np.exp(1j * np.radians(node))
-            in_transit = (np.sin(angle) > 0) & (abs(centers) < 1 + planet.rp)
-            if np.any(in_transit):
-                transits.append((planet, centers, in_transit))
+            position = (distance * np.exp(1j * np.radians(node)) *
+                        (np.cos(angle) + 1j * sin_angle *
+                         np.cos(np.radians(planet.inc))))
+            position[(sin_angle <= 0) | masked_time] = np.nan
+            centers.append(position)
+            radii.append(planet.rp)
+            coefficients.append(planet.u)
 
-        for first_transit, second_transit in combinations(transits, 2):
-            first, first_xy, first_mask = first_transit
-            second, second_xy, second_mask = second_transit
-            both = first_mask & second_mask
-            if _overlap_on_stellar_disk(first_xy[both], first.rp,
-                                        second_xy[both], second.rp):
-                if state is not None:
-                    with state.get_lock():
-                        if state.value:
-                            return
-                        state.value = True
-                self._overlap_warned = True
-                warnings.warn(
-                    f'Planets {first.pid} and {second.pid} have overlapping '
-                    'silhouettes on the stellar disk. The additive '
-                    'batman_tr model counts the shared blocked flux twice.',
-                    stacklevel=3)
-                return
+        light_curve += overlap_correction(np.asarray(centers),
+                                          np.asarray(radii),
+                                          planets[0].limb_dark, coefficients)
+        return light_curve
 
     def _planet_light_curve(self, planet, time):
         """Evaluate the backend's primary transit for one planet.

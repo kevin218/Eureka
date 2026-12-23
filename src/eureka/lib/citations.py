@@ -510,6 +510,22 @@ CITATIONS = {
             adsurl = {https://ui.adsabs.harvard.edu/abs/2015PASP..127.1161K},
                 adsnote = {Provided by the SAO/NASA Astrophysics Data System}
             }"""],
+    "mutual_transits":
+        [r"""@ARTICLE{GordonAgol2022,
+                author = {{Gordon}, Tyler A. and {Agol}, Eric},
+                    title = "{Analytic Light Curve for Mutual Transits of
+                    Two Bodies Across a Limb-darkened Star}",
+                journal = {\aj},
+                    year = {2022},
+                volume = {164},
+                number = {3},
+                    eid = {111},
+                    pages = {111},
+                    doi = {10.3847/1538-3881/ac82b1},
+            archivePrefix = {arXiv},
+                eprint = {2207.06024},
+            primaryClass = {astro-ph.EP}
+            }"""],
     "celerite":
         [r"""@ARTICLE{Foreman-Mackey2018,
                 author = {{Foreman-Mackey}, Daniel},

@@ -160,6 +160,9 @@ jwst = [
 hst = [
     { pip = "image_registration>=0.2.10" }, # Lower bound needed to avoid np.float issue
 ]
+gefera = [
+    { pip = "gefera==0.1" }, # Requires a compatible wheel. See the installation guide.
+]
 docs = [
     { pip = "myst-parser>=0.18.0" }, # Lower bound for stable MyST support
     "nbsphinx>=0.8.9", # Compatible with modern Sphinx and Jupyter

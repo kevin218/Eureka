@@ -1411,7 +1411,18 @@ run_myfuncs
 '''''''''''
 Determines the astrophysical and systematics models used in the Stage 5 fitting.
 For standard numpy functions, this can be one or more (separated by commas) of the following:
-[batman_tr, batman_ecl, harmonica_tr, catwoman_tr, fleck_tr, poet_tr, poet_ecl, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth, lorentzian, damped_osc, common_mode, GP].
+[batman_tr, batman_ecl, gefera_tr, harmonica_tr, catwoman_tr, fleck_tr, poet_tr, poet_ecl, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth, lorentzian, damped_osc, common_mode, GP].
+
+``gefera_tr`` uses `Gefera <https://github.com/tagordon/gefera>`_ for one or
+two spherical planets on independent orbits, including mutual transits.
+Install the :ref:`gefera extra <install-gefera>` before selecting this model.
+Supported limb-darkening profiles are ``uniform``,
+``linear``, ``quadratic``, and ``kipping2013``. Use nonnegative planet radii
+and one stellar limb-darkening profile per wavelength channel. In singular
+geometries such as exact contact or collinear intersecting silhouettes,
+Eureka! uses its Batman-based transit calculation for the affected samples.
+The Stage 5 bibliography includes `Gordon & Agol (2022)
+<https://doi.org/10.3847/1538-3881/ac82b1>`_.
 For theano-based differentiable functions, this can be one or more of the following:
 [starry, sinusoid_pc, quasilambert_pc, expramp, hstramp, polynomial, step, xpos, ypos, xwidth, ywidth],
 where starry replaces both the batman_tr and batman_ecl models and offers a more complicated phase variation model than sinusoid_pc that accounts for eclipse mapping signals.
@@ -1750,13 +1761,18 @@ Available fitting parameters are:
 
         - OR, ``b`` - orbital impact parameter (unitless)
       - ``dOmega_pl1``, ``dOmega_pl2``, etc. - Optional fixed offsets in
-        longitude of ascending node (degrees) from planet 0 for ``batman_tr``.
+        longitude of ascending node (degrees) from planet 0 for ``batman_tr``
+        and ``gefera_tr``.
         Each omitted offset defaults to zero. An EPF entry of
         ``dOmega_pl1 30 fixed`` rotates planet 1's orbit by 30 degrees relative
-        to planet 0's. Eureka checks all planet pairs for silhouettes that
-        overlap on the stellar disk at the evaluated times and issues at most
-        one warning per fit. The light curve still adds the individual transit
-        depths.
+        to planet 0's. When circular silhouettes overlap on the stellar disk,
+        ``batman_tr`` counts their shared blocked flux once, including when
+        three or more planets overlap. Use the same stellar limb-darkening
+        coefficients for overlapping planets in each wavelength channel.
+        Eureka evaluates the overlap with radial quadrature. The analytic
+        two-body solution of `Gordon & Agol (2022)
+        <https://doi.org/10.3847/1538-3881/ac82b1>`_ provides the reference for
+        validation.
       - ``a`` or ``ars`` - a/R*, the ratio of the semimajor axis to the stellar radius
       - ``ecc`` and ``w`` - orbital eccentricity (unitless) and argument of periapsis (degrees)
 

@@ -6,6 +6,7 @@ from .CommonModeModel import CommonModeModel
 from .DampedOscillator import DampedOscillatorModel
 from .ExpRampModel import ExpRampModel
 from .FleckModel import FleckTransitModel
+from .GeferaModel import GeferaTransitModel
 from .GPModel import GPModel
 from .HarmonicaModel import HarmonicaTransitModel
 from .HSTRampModel import HSTRampModel
