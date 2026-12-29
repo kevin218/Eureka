@@ -64,12 +64,7 @@ def dn2electrons(data, meta, log):
     The gain files can be downloaded from CRDS
     (https://jwst-crds.stsci.edu/browse_db/)
     """
-    # Subarray parameters
-    xstart = data.attrs['mhdr']['SUBSTRT1']
-    ystart = data.attrs['mhdr']['SUBSTRT2']
-    nx = data.attrs['mhdr']['SUBSIZE1']
-    ny = data.attrs['mhdr']['SUBSIZE2']
-
+    header = data.attrs['mhdr']
     if meta.gain is not None:
         # Load gain array or value
         gain = np.array(meta.gain)
@@ -83,26 +78,36 @@ def dn2electrons(data, meta, log):
             # Retrieve the required reference files if not manually specified
             log.writelog('  Automatically getting reference files...',
                          mute=(not meta.verbose))
-            if data.attrs['mhdr']['TELESCOP'] != 'JWST':
+            if header['TELESCOP'] != 'JWST':
                 message = ('Error: Currently unable to automatically download '
                            'reference files for non-JWST observations!')
                 log.writelog(message, mute=True)
                 raise ValueError(message)
             meta.gainfile = retrieve_ancil(data.attrs['filename'], 'gain')
 
-        # Load gain array in units of e-/ADU
-        gain_header = fits.getheader(meta.gainfile)
-        xstart_gain = gain_header['SUBSTRT1']
-        ystart_gain = gain_header['SUBSTRT2']
+        if (header.get('INSTRUME') == 'NIRCAM' and
+                header.get('MSTR_RD1') is not None):
+            from jwst.lib import reffile_utils
+            from stdatamodels.jwst import datamodels
 
-        # FITS subarray origins are 1-indexed, whereas NumPy slices are
-        # 0-indexed.  Do not add one here: for a reference and science
-        # subarray with the same origin, the slice must start at zero.
-        ystart_trim = ystart - ystart_gain
-        xstart_trim = xstart - xstart_gain
-
-        gain = fits.getdata(meta.gainfile)[ystart_trim:ystart_trim+ny,
-                                           xstart_trim:xstart_trim+nx]
+            # Reconstruct the stripe in science-array order before applying
+            # the Stage 3 crop. Only the science header is needed.
+            with (
+                fits.HDUList([fits.PrimaryHDU(header=header)]) as hdul,
+                datamodels.JwstDataModel(hdul) as science,
+                datamodels.GainModel(meta.gainfile) as reference,
+                reffile_utils.get_subarray_model(science, reference) as stripe,
+            ):
+                gain = stripe.data
+        else:
+            gain_header = fits.getheader(meta.gainfile)
+            # Subtract the 1-indexed FITS origins to obtain NumPy offsets.
+            ystart_trim = header['SUBSTRT2'] - gain_header['SUBSTRT2']
+            xstart_trim = header['SUBSTRT1'] - gain_header['SUBSTRT1']
+            ny = header['SUBSIZE2']
+            nx = header['SUBSIZE1']
+            gain = fits.getdata(meta.gainfile)[ystart_trim:ystart_trim+ny,
+                                               xstart_trim:xstart_trim+nx]
 
     if data.attrs['shdr']['DISPAXIS'] == 2 and gain.size > 1:
         # In the case of MIRI data, the gain file data has to be

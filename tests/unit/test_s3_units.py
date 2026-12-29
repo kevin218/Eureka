@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import xarray as xr
+from astropy.io import fits
 from scipy.constants import arcsec
 from tests.unit.helpers import RecordingLog
 
@@ -751,6 +752,48 @@ def test_dn2electrons_applies_supersampled_array_gain_window():
     np.testing.assert_allclose(result.flux.values, gain)
     np.testing.assert_allclose(result.err.values, gain)
     np.testing.assert_allclose(result.v0.values, gain**2)
+
+
+@pytest.mark.parametrize('ystart, fastaxis, slowaxis, skip, y0, first_row', [
+    pytest.param(1, -1, 2, 1901, 2, 1903, id='DHS1'),
+    pytest.param(2048, 1, -2, 1653, 0, 354, id='DHS4'),
+])
+def test_dn2electrons_extracts_dhs_gain_before_cropping(
+        tmp_path, ystart, fastaxis, slowaxis, skip, y0, first_row):
+    """Check the detector rows used for both DHS readout directions."""
+    pytest.importorskip('jwst')
+    gain_map = np.arange(1, 2048 * 8 + 1, dtype=np.float32).reshape(2048, 8)
+    gainfile = tmp_path / 'gain.fits'
+    gain_header = fits.Header({'SUBSTRT1': 1, 'SUBSTRT2': 1,
+                               'SUBSIZE1': 8, 'SUBSIZE2': 2048})
+    with fits.HDUList([fits.PrimaryHDU(header=gain_header),
+                       fits.ImageHDU(gain_map, name='SCI')]) as hdul:
+        hdul.writeto(gainfile)
+
+    header = fits.Header({
+        'INSTRUME': 'NIRCAM', 'SUBARRAY': 'SUB41STRIPE1_DHS',
+        'SUBSTRT1': 2, 'SUBSTRT2': ystart, 'SUBSIZE1': 6, 'SUBSIZE2': 41,
+        'FASTAXIS': fastaxis, 'SLOWAXIS': slowaxis,
+        'MSTR_RD1': 1, 'MSTR_SK1': skip, 'MSTR_RD2': 40, 'MSTR_SK2': 0,
+        'MSTR_RPT': 1, 'MSTR_ILV': 1, 'SSTR_NST': 0,
+    })
+    data = xr.Dataset(
+        {
+            'flux': (('y', 'x'), np.ones((38, 4))),
+            'err': (('y', 'x'), np.full((38, 4), 2.0)),
+            'v0': (('y', 'x'), np.full((38, 4), 3.0)),
+        },
+        attrs={'mhdr': header, 'shdr': {'DISPAXIS': 1}},
+    )
+    meta = SimpleNamespace(gain=None, gainfile=str(gainfile), verbose=False,
+                           expand=1, ywindow=[y0, y0 + 38], xwindow=[1, 5])
+
+    result = bright2flux.dn2electrons(data, meta, RecordingLog())
+
+    expected = gain_map[first_row:first_row + 38, 2:6]
+    np.testing.assert_allclose(result.flux.values, expected)
+    np.testing.assert_allclose(result.err.values, 2 * expected)
+    np.testing.assert_allclose(result.v0.values, 3 * expected**2)
 
 
 def test_interp_masked_helper_replaces_bad_pixels_without_touching_good_ones():
