@@ -472,10 +472,11 @@ def optphot(data, meta, i, saved_photometric_profile):
     elif meta.aperture_shape == 'rectangle':
         # Sky annulus has the same aspect ratio and orientation as source aper
         theta = meta.photap_theta*np.pi/180
-        sky_annul = RectangularAnnulus(position, meta.skyin, meta.skyout,
-                                       meta.skyout*(meta.photap_b/meta.photap),
-                                       meta.skyin*(meta.photap_b/meta.photap),
-                                       theta)
+        skyin_b = meta.skyin*(meta.photap_b/meta.photap)
+        skyout_b = meta.skyout*(meta.photap_b/meta.photap)
+        # RectangularAnnulus takes full widths instead of half-widths
+        sky_annul = RectangularAnnulus(position, 2*meta.skyin, 2*meta.skyout,
+                                       2*skyout_b, 2*skyin_b, theta)
     else:
         raise ValueError(f'Unknown aperture_shape "{meta.aperture_shape}"')
 

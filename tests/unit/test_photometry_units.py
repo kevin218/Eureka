@@ -87,3 +87,15 @@ def test_photometry_errors_match_scatter(method):
             data, profile = apphot.optphot(data, meta, i, profile)
     scatter = np.std(data.aplev.values, ddof=1)
     assert np.median(data.aperr.values) == pytest.approx(scatter, rel=0.12)
+
+
+def test_optimal_rectangular_sky_annulus_uses_half_widths():
+    """The optimal and photutils methods should use the same sky region."""
+    image = _image(width=4.)[None]
+    meta = dict(aperture_shape='rectangle', photap=14, photap_b=14)
+    data = _dataset(image, np.ones(image.shape))
+    reference = apphot.photutils_apphot(data.copy(deep=True), _meta(**meta),
+                                        0)
+    result, _ = apphot.optphot(data, _meta(**meta), 0, None)
+    assert result.nskypix.values[0] == reference.nskypix.values[0]
+    assert result.skylev.values[0] == pytest.approx(20., abs=0.1)
