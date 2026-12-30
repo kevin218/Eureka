@@ -6,6 +6,7 @@ import pytest
 import xarray as xr
 
 from eureka.lib import apphot
+from eureka.S3_data_reduction import nircam
 
 CENTER = 50
 
@@ -52,3 +53,16 @@ def test_poet_sky_annulus_excludes_pixels_outside_skyout(shape):
                          _meta(aperture_shape=shape), 0)
     assert data.skylev.values[0] == pytest.approx(20., abs=0.1)
     assert data.aplev.values[0] == pytest.approx(1e5, rel=2e-3)
+
+
+@pytest.mark.parametrize('method', ['median', 'meanerr'])
+@pytest.mark.parametrize('ny', [101, 160])
+def test_oneoverf_correction_removes_background_once(method, ny):
+    """A uniform background should be zero across all rows after 1/f."""
+    image = _image(background=50., flux=1e6, ny=ny, nx=2048)[None]
+    data = _dataset(image, np.ones(image.shape))
+    meta = SimpleNamespace(xwindow=[0, 2048], oneoverf_corr=method,
+                           oneoverf_dist=100, verbose=False)
+    log = SimpleNamespace(writelog=lambda *args, **kwargs: None)
+    data = nircam.do_oneoverf_corr(data, meta, 0, 1024, log)
+    np.testing.assert_allclose(data.flux.values[0, :, :900], 0, atol=1e-6)
