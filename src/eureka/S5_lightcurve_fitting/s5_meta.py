@@ -44,6 +44,11 @@ class S5MetaClass(MetaClass):
 
         self.ncpu = getattr(self, 'ncpu', 4)
 
+        # Number of wavelength channels to fit at the same time
+        self.channel_workers = getattr(self, 'channel_workers', 1)
+        if type(self.channel_workers) is not int or self.channel_workers < 1:
+            raise ValueError('channel_workers must be a positive integer.')
+
         # Joint fit of multiple white lightcurves?
         self.multwhite = getattr(self, 'multwhite', False)
 

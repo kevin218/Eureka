@@ -246,6 +246,13 @@ S5_lightcurve_fitting.models.StepModel
     :undoc-members:
     :show-inheritance:
 
+S5_lightcurve_fitting.channel_pool
+----------------------------------
+.. automodule:: eureka.S5_lightcurve_fitting.channel_pool
+    :members:
+    :undoc-members:
+    :show-inheritance:
+
 S5_lightcurve_fitting.fitters
 -----------------------------
 .. automodule:: eureka.S5_lightcurve_fitting.fitters
