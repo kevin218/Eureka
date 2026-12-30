@@ -78,12 +78,12 @@ class S3MetaClass(MetaClass):
             self.xwindow[0] = 0
         if self.xwindow[1] is None:
             with JwstDataModel(self.segment_list[0]) as model:
-                self.xwindow[1] = model.data.shape[2]-1
+                self.xwindow[1] = model.data.shape[2]
         if self.ywindow[0] is None:
             self.ywindow[0] = 0
         if self.ywindow[1] is None:
             with JwstDataModel(self.segment_list[0]) as model:
-                self.ywindow[1] = model.data.shape[1]-1
+                self.ywindow[1] = model.data.shape[1]
 
         self.src_pos_type = getattr(self, 'src_pos_type', 'gaussian')
         self.record_ypos = getattr(self, 'record_ypos', True)
@@ -321,7 +321,7 @@ class S3MetaClass(MetaClass):
         self.all_orders = getattr(self, 'all_orders', [1, 2])
         self.record_ypos = getattr(self, 'record_ypos', False)
         self.xwindow = getattr(self, 'xwindow', [6, 2043])
-        self.ywindow = getattr(self, 'ywindow', [0, -1])
+        self.ywindow = getattr(self, 'ywindow', [0, None])
         self.pwcpos_offset = getattr(self, 'pwcpos_offset', 0.)
         if self.pwcpos_offset is None:
             self.pwcpos_offset = 0.

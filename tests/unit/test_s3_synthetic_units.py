@@ -8,7 +8,8 @@ from astropy.io import fits
 
 from eureka.lib import readECF
 from eureka.S3_data_reduction import (background, miri, nircam, niriss,
-                                      nirspec, s3_reduce, wfc3)
+                                      nirspec, s3_meta, s3_reduce, wfc3)
+from eureka.S3_data_reduction.s3_meta import S3MetaClass
 
 LOG = SimpleNamespace(writelog=lambda *args, **kwargs: None)
 
@@ -216,3 +217,37 @@ def test_background_error_is_computed_per_column():
     data = background.BGsubtraction(_cube(flux), meta, LOG, 0)
     assert np.median(data.skyerr) == pytest.approx(5/np.sqrt(20), rel=0.05)
     assert np.std(data.skylev.values) == pytest.approx(5/np.sqrt(20), rel=0.1)
+
+
+def test_default_windows_include_last_row_and_column(monkeypatch):
+    """Auto-populated windows and NIRISS default ywindow use the full frame."""
+    class _FakeModel:
+        def __init__(self, shape):
+            self.data = np.zeros(shape)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setenv('CRDS_SERVER_URL', 'https://jwst-crds.stsci.edu')
+    monkeypatch.setattr(readECF.crds, 'get_context_name',
+                        lambda observatory: 'jwst_1234.pmap')
+    monkeypatch.setattr(s3_meta, 'JwstDataModel',
+                        lambda _: _FakeModel((2, 256, 2048)))
+    niriss_meta = S3MetaClass(inst='niriss', photometry=False, topdir='/',
+                              spec_hw=12, bg_hw=17, bg_thresh=[5, 5],
+                              window_len=13, p7thresh=7, segment_list=['x'])
+    niriss_meta.set_NIRISS_defaults()
+    niriss_meta.set_defaults()
+    assert niriss_meta.ywindow == [0, 256]
+
+    monkeypatch.setattr(s3_meta, 'JwstDataModel',
+                        lambda _: _FakeModel((2, 32, 220)))
+    nircam_meta = S3MetaClass(inst='nircam', photometry=False, topdir='/',
+                              bg_thresh=[5, 5], segment_list=['x'],
+                              ywindow=[0, None], xwindow=[0, None])
+    nircam_meta.set_defaults()
+    assert nircam_meta.ywindow == [0, 32]
+    assert nircam_meta.xwindow == [0, 220]
