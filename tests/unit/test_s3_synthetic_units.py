@@ -1,4 +1,5 @@
 """Focused tests of the Stage 3 spectral reduction with synthetic data."""
+import importlib.util
 from types import SimpleNamespace
 
 import numpy as np
@@ -8,7 +9,8 @@ from astropy.io import fits
 
 from eureka.lib import readECF, util
 from eureka.S3_data_reduction import (background, miri, nircam, niriss,
-                                      nirspec, s3_meta, s3_reduce, wfc3)
+                                      nirspec, optspex, s3_meta, s3_reduce,
+                                      wfc3)
 from eureka.S3_data_reduction.s3_meta import S3MetaClass
 
 LOG = SimpleNamespace(writelog=lambda *args, **kwargs: None)
@@ -297,3 +299,16 @@ def test_supersampling_conserves_flux_and_position(expand):
     fine_y = (np.arange(32*expand)+0.5)/expand - 0.5
     assert np.sum(fine) == pytest.approx(np.sum(profile), rel=1e-3)
     assert np.sum(fine*fine_y)/np.sum(fine) == pytest.approx(10.3, abs=0.01)
+
+
+@pytest.mark.skipif(importlib.util.find_spec('pywt') is None,
+                    reason='PyWavelets is not installed')
+@pytest.mark.parametrize('ny', [11, 60])
+@pytest.mark.parametrize('method', [optspex.profile_wavelet,
+                                    optspex.profile_wavelet2D])
+def test_wavelet_profiles_are_normalized(method, ny):
+    """The wavelet profiles should be finite and normalized."""
+    y = np.arange(ny)[:, np.newaxis]
+    data = np.exp(-0.5*((y-ny//2)/2)**2)*np.ones((1, 200))
+    profile = method(data, np.zeros(data.shape, dtype=bool), 'bior5.5', 3)
+    np.testing.assert_allclose(np.sum(profile, axis=0), 1.)

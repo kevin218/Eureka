@@ -312,13 +312,15 @@ def profile_wavelet(subdata, mask, wavelet, numlvls, isplots=0):
     for j in range(ny):
         # Perform wavelet decomposition
         dec = pywt.wavedec(subdata[j], wavelet)
+        # Short arrays support fewer decomposition levels
+        nlvls = min(numlvls, len(dec)-1)
         # Estimate noise variance
         noisevar = np.inf
-        for i in range(-1, -numlvls-1, -1):
+        for i in range(-1, -nlvls-1, -1):
             noisevar = np.min([(np.ma.median(np.ma.abs(dec[i]))/0.6745)**2,
                                noisevar])
         # At each level of decomposition...
-        for i in range(-1, -numlvls-1, -1):
+        for i in range(-1, -nlvls-1, -1):
             # Estimate variance at level i then compute the threshold value
             # sigmay2 = np.mean(dec[i]*dec[i])
             # sigmax = np.sqrt(np.max([sigmay2-noisevar, 0]))
@@ -328,8 +330,7 @@ def profile_wavelet(subdata, mask, wavelet, numlvls, isplots=0):
             # else:
             #     threshold = noisevar/sigmax
             # Compute less noisy coefficients by applying soft thresholding
-            dec[i] = map(lambda x: pywt.thresholding.soft(x, threshold),
-                         dec[i])
+            dec[i] = pywt.threshold(dec[i], threshold, mode='soft')
 
         profile[j] = pywt.waverec(dec, wavelet)[:nx]
         if isplots == 7:
@@ -388,6 +389,8 @@ def profile_wavelet2D(subdata, mask, wavelet, numlvls, isplots=0):
 
     # Perform wavelet decomposition
     dec = pywt.wavedec2(subdata, wavelet)
+    # Small arrays support fewer decomposition levels
+    numlvls = min(numlvls, len(dec)-1)
     # Estimate noise variance
     noisevar = np.inf
     for i in range(-1, -numlvls-1, -1):
@@ -405,7 +408,8 @@ def profile_wavelet2D(subdata, mask, wavelet, numlvls, isplots=0):
         # else:
         #     threshold = noisevar/sigmax
         # Compute less noisy coefficients by applying soft thresholding
-        dec[i] = map(lambda x: pywt.thresholding.soft(x, threshold), dec[i])
+        dec[i] = tuple(pywt.threshold(x, threshold, mode='soft')
+                       for x in dec[i])
 
     profile = pywt.waverec2(dec, wavelet)[:ny, :nx]
     if isplots == 7:
