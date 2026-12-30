@@ -111,3 +111,15 @@ def test_exact_weights_of_rotated_ellipse(theta):
     aperture = EllipticalAperture((20, 20), 12, 6, theta=np.deg2rad(theta))
     expected = aperture.to_mask(method='exact').to_image((41, 41))
     np.testing.assert_allclose(weights, expected, atol=2e-3)
+
+
+def test_poet_noise_pixel_aperture_adds_photap_once():
+    """The aperture radius should be photap + sqrt(beta) without mutating."""
+    image = _image(background=20.)
+    original = image.copy()
+    sub = image[CENTER-20:CENTER+21, CENTER-20:CENTER+21] - 20.
+    beta = np.sum(sub)**2/np.sum(sub**2)
+    data = apphot.apphot(_dataset(image[None], np.ones((1, 101, 101))),
+                         _meta(photap=5, betahw=20, skyin=35, skyout=45), 0)
+    assert data.betaper.values[0] == pytest.approx(5+np.sqrt(beta), rel=1e-3)
+    np.testing.assert_array_equal(data.flux.values[0], original)

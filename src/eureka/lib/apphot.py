@@ -136,13 +136,13 @@ def apphot(data, meta, i):
                         ctr_x-betahw:ctr_x+betahw+1]
 
         # Subtract the background
-        betabox -= skylev
+        betabox = betabox - skylev
 
         # beta = sum(I(i))^2 / sum(I(i)^2) see details in link describing the
         # noise pixels: https://irachpp.spitzer.caltech.edu/page/noisepix
         beta = np.sum(betabox)**2/np.sum(betabox**2)
 
-        iphotap += meta.expand*(np.sqrt(beta)+meta.photap)
+        iphotap += meta.expand*np.sqrt(beta)
 
         # Return aperture size used for beta.
         betaper = iphotap
