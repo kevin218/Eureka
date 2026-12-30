@@ -6,7 +6,7 @@ import pytest
 import xarray as xr
 from astropy.io import fits
 
-from eureka.lib import readECF
+from eureka.lib import readECF, util
 from eureka.S3_data_reduction import (background, miri, nircam, niriss,
                                       nirspec, s3_meta, s3_reduce, wfc3)
 from eureka.S3_data_reduction.s3_meta import S3MetaClass
@@ -251,3 +251,13 @@ def test_default_windows_include_last_row_and_column(monkeypatch):
     nircam_meta.set_defaults()
     assert nircam_meta.ywindow == [0, 32]
     assert nircam_meta.xwindow == [0, 220]
+
+
+def test_read_time_keeps_last_integration(tmp_path):
+    """A segment should get one time stamp for each integration."""
+    np.savetxt(tmp_path/'times.csv', np.arange(10.))
+    meta = SimpleNamespace(topdir=str(tmp_path), time_file='times.csv',
+                           firstFile=False)
+    data = SimpleNamespace(attrs={'intstart': 4, 'intend': 8})
+    np.testing.assert_array_equal(util.read_time(meta, data, LOG),
+                                  [4, 5, 6, 7])

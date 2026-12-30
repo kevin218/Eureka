@@ -816,7 +816,7 @@ def read_time(meta, data, log):
     if meta.firstFile:
         log.writelog('  Note: Using the time stamps from:\n    '+fname)
     time = np.loadtxt(fname).flatten()[data.attrs['intstart']:
-                                       data.attrs['intend']-1]
+                                       data.attrs['intend']]
 
     return time
 
