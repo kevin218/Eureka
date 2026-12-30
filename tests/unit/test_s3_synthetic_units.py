@@ -285,3 +285,15 @@ def test_testing_s3_processes_last_segment(tmp_path, monkeypatch):
     times = _write_nircam_segments(tmp_path, nseg=2, nint=4)
     spec, _ = _run_s3_synthetic(tmp_path, monkeypatch, testing_S3=True)
     np.testing.assert_allclose(spec.time.values, times[4:], rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize('expand', [2, 5])
+def test_supersampling_conserves_flux_and_position(expand):
+    """Supersampling should not change the flux or the centroid."""
+    y = np.arange(32)
+    profile = np.exp(-0.5*((y-10.3)/2)**2)
+    data = np.repeat(profile[np.newaxis, :, np.newaxis], 3, axis=2)
+    fine = util.supersample(data.copy(), expand, 'flux', axis=1)[0, :, 0]
+    fine_y = (np.arange(32*expand)+0.5)/expand - 0.5
+    assert np.sum(fine) == pytest.approx(np.sum(profile), rel=1e-3)
+    assert np.sum(fine*fine_y)/np.sum(fine) == pytest.approx(10.3, abs=0.01)

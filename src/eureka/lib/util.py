@@ -1122,15 +1122,18 @@ def supersample(data, expand, type, axis=1):
     # Apply linear interpolation along axis
     if type == 'flux':
         # Divide by 'expand' to conserve flux/variance
-        zdata = zoom(data, expand_seq, order=1, mode='nearest')/expand
+        zdata = zoom(data, expand_seq, order=1, mode='nearest',
+                     grid_mode=True)/expand
     elif type == 'err':
         # Divide by 'sqrt(expand)'' to conserve uncertainty
-        zdata = zoom(data, expand_seq, order=1, mode='nearest')/np.sqrt(expand)
+        zdata = zoom(data, expand_seq, order=1, mode='nearest',
+                     grid_mode=True)/np.sqrt(expand)
     elif type == 'cal':
         # Apply same dq flag, gain values, etc to all super-sampled pixels
         zdata = np.repeat(data, expand, axis=axis)
     elif type == 'wave':
-        zdata = zoom(data, expand_seq, order=1, mode='nearest')
+        zdata = zoom(data, expand_seq, order=1, mode='nearest',
+                     grid_mode=True)
     else:
         print(f"Type {type} not supported.  Must be one of flux, err, cal, " +
               "or wave. No super-sampling applied.")
