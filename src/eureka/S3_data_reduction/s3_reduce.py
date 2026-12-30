@@ -200,7 +200,8 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                 istart = 0
 
             # Group files into batches
-            if meta.nfiles == 1 and meta.nfiles > 1 and meta.indep_batches:
+            if (meta.nfiles == 1 and meta.num_data_files > 1 and
+                    meta.indep_batches):
                 log.writelog('WARNING: You have selected non-ideal settings '
                              'with indep_batches = True and nfiles = 1.'
                              'If your computer has enough RAM to '
@@ -246,9 +247,9 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                     saved_photometric_profile = None
                     saved_wfc3_median_profiles = {}
 
-                first_file = m*meta.files_per_batch
+                first_file = istart + m*meta.files_per_batch
                 last_file = min([meta.num_data_files,
-                                 (m+1)*meta.files_per_batch])
+                                 first_file + meta.files_per_batch])
                 nfiles = last_file-first_file
 
                 # Report progress
@@ -267,8 +268,8 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                 for i in range(first_file, last_file):
                     # Keep track if this is the first file - otherwise
                     # MIRI will keep swapping x and y windows
-                    meta.firstFile = m == 0 and i == 0
-                    meta.firstInBatch = i == 0
+                    meta.firstFile = m == 0 and i == first_file
+                    meta.firstInBatch = i == first_file
                     if i == last_file-1:
                         end = '\n'
                     else:

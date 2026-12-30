@@ -278,3 +278,10 @@ def test_bg_y1_clamped_to_zero_when_bg_hw_exceeds_src_ypos(tmp_path,
     monkeypatch.setattr(nircam, 'flag_bg', _spy_flag_bg)
     _run_s3_synthetic(tmp_path, monkeypatch, bg_hw=8, spec_hw=4)
     assert masked_trace == [(0, 0)]
+
+
+def test_testing_s3_processes_last_segment(tmp_path, monkeypatch):
+    """testing_S3=True should reduce only the last segment."""
+    times = _write_nircam_segments(tmp_path, nseg=2, nint=4)
+    spec, _ = _run_s3_synthetic(tmp_path, monkeypatch, testing_S3=True)
+    np.testing.assert_allclose(spec.time.values, times[4:], rtol=0, atol=1e-6)
