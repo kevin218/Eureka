@@ -703,12 +703,14 @@ def compute_wavelength_bins(meta, wave_1d, log):
                      f'native resolution.', mute=mute)
     elif meta.wave_hi is None or meta.wave_low is None:
         binsize = (meta.wave_max - meta.wave_min)/meta.nspecchan
+        # Round to 3 decimals, or to 1% of the bin width for narrow bins
+        ndec = max(3, 2-int(np.floor(np.log10(binsize))))
         meta.wave_low = np.round(np.linspace(meta.wave_min,
                                              meta.wave_max-binsize,
-                                             meta.nspecchan), 3)
+                                             meta.nspecchan), ndec)
         meta.wave_hi = np.round(np.linspace(meta.wave_min+binsize,
                                             meta.wave_max,
-                                            meta.nspecchan), 3)
+                                            meta.nspecchan), ndec)
         meta.wave = (meta.wave_low + meta.wave_hi)/2
         log.writelog('  Using defined wave_hi and wave_low arrays.',
                      mute=mute)

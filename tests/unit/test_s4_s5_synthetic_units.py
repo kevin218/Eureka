@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from eureka.lib.readEPF import Parameters
-from eureka.S4_generate_lightcurves import drift, generate_LD
+from eureka.S4_generate_lightcurves import drift, generate_LD, s4_genLC
 from eureka.S5_lightcurve_fitting import fitters, models
 
 LOG = SimpleNamespace(writelog=lambda *args, **kwargs: None)
@@ -106,3 +106,19 @@ def test_old_fitparams_must_have_the_same_parameters(tmp_path):
     np.testing.assert_allclose(result, [0.1, 59000.])
     with pytest.raises(AssertionError, match='same fitted parameters'):
         fitters.load_old_fitparams(lc, meta, LOG, ['rp', 'inc'], 'lsq')
+
+
+def test_narrow_nspecchan_bins_preserve_even_widths():
+    """Narrow nspecchan bins should not collapse to zero width by rounding."""
+    wave = np.linspace(2.87, 3.72, 1400)
+    meta = SimpleNamespace(
+        wave_input=None, nspecchan=1000, npixelbins=None, npixelshift=0,
+        wave_min=wave[0], wave_max=wave[-1], wave_low=None, wave_hi=None,
+        verbose=False)
+    meta = s4_genLC.compute_wavelength_bins(meta, wave, LOG)
+    widths = meta.wave_hi - meta.wave_low
+    counts = np.array([((wave >= lo) & (wave < hi)).sum()
+                       for lo, hi in zip(meta.wave_low, meta.wave_hi)])
+    assert np.all(widths > 0)
+    assert np.all(counts > 0)
+    np.testing.assert_allclose(widths, (wave[-1] - wave[0])/1000, rtol=1e-2)
