@@ -182,3 +182,25 @@ def test_niriss_calibrated_spectra_squares_variance_conversion(tmp_path):
     data = niriss.calibrated_spectra(data, meta, LOG)
     np.testing.assert_allclose(data.flux.values, 10.0 * 1e3 * 2e-5)
     np.testing.assert_allclose(data.v0.values, data.err.values**2)
+
+
+def test_single_niriss_order_is_selected_by_label():
+    """Reducing only order 2 should not return the data of order 1."""
+    flux = np.zeros((2, 20, 4, 2))
+    flux[:, 5, :, 0] = 1.
+    flux[:, 12, :, 1] = 2.
+    dims = ('time', 'y', 'x', 'order')
+    data = xr.Dataset(
+        {key: (dims, value) for key, value in dict(
+            flux=flux, err=flux, v0=flux, bg=flux, dq=flux.astype(int),
+            mask=np.zeros(flux.shape, dtype=bool)).items()},
+        coords={'order': [1, 2]})
+    data['medflux'] = (dims[1:], flux[0])
+    data['trace'] = (['x', 'order'], np.tile([5., 12.], (4, 1)))
+    data['wave_1d'] = (['x', 'order'], np.full((4, 2), 0.8))
+    meta = SimpleNamespace(orders=[2], all_orders=[1, 2], src_ypos=[10],
+                           spec_hw=1, bg_hw=2, verbose=False)
+    data, meta = niriss.straighten_trace(data, meta, LOG, 0)
+    apdata = niriss.cut_aperture(data, meta, LOG)[0]
+    assert apdata.shape == (2, 3, 4, 1)
+    np.testing.assert_array_equal(apdata[:, 1, :, 0], 2.)

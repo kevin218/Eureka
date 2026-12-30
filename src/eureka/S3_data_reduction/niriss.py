@@ -308,6 +308,10 @@ def straighten_trace(data, meta, log, m):
     # Mask trace regions from other orders
     data = mask_other_orders(data, meta)
 
+    # Only keep the orders to be reduced, as the steps below select each order
+    # by its position in meta.orders
+    data = data.sel(order=list(meta.orders))
+
     for k, order in enumerate(meta.orders):
         log.writelog(f'  Correcting curvature for order {order} and ' +
                      f'bringing the trace to row {meta.src_ypos[k]}... ',
