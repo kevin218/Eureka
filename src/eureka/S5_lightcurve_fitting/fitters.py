@@ -1498,7 +1498,7 @@ def load_old_fitparams(lc, meta, log, freenames, fitter):
                                 escapechar='#', skipinitialspace=True)
     full_keys = np.array(fitted_values['Parameter'])
 
-    if np.all(full_keys != freenames):
+    if not np.array_equal(full_keys, freenames):
         log.writelog('Old fit does not have the same fitted parameters and '
                      'cannot be used to initialize the new fit.\n'
                      'The old fit included:\n['+','.join(full_keys)+']\n'

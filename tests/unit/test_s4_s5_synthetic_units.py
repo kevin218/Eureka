@@ -6,7 +6,7 @@ import pytest
 
 from eureka.lib.readEPF import Parameters
 from eureka.S4_generate_lightcurves import drift, generate_LD
-from eureka.S5_lightcurve_fitting import models
+from eureka.S5_lightcurve_fitting import fitters, models
 
 LOG = SimpleNamespace(writelog=lambda *args, **kwargs: None)
 
@@ -94,3 +94,15 @@ def test_eclipse_models_support_edge_on_orbits(name):
     """An inclination of exactly 90 degrees is physical."""
     flux = _model(name, [1., 1.5]).eval()
     np.testing.assert_allclose(flux, [1e-3, 0.], atol=1e-9)
+
+
+def test_old_fitparams_must_have_the_same_parameters(tmp_path):
+    """A single differing parameter should not be accepted."""
+    (tmp_path/'S5_lsq_fitparams_ch0.csv').write_text(
+        'Parameter,Mean\nrp,0.1\nt0,59000.\n')
+    lc = SimpleNamespace(white=False, share=False, channel=0, nchannel=1)
+    meta = SimpleNamespace(topdir=str(tmp_path), old_fitparams='.')
+    result = fitters.load_old_fitparams(lc, meta, LOG, ['rp', 't0'], 'lsq')
+    np.testing.assert_allclose(result, [0.1, 59000.])
+    with pytest.raises(AssertionError, match='same fitted parameters'):
+        fitters.load_old_fitparams(lc, meta, LOG, ['rp', 'inc'], 'lsq')
