@@ -194,7 +194,9 @@ def apphot(data, meta, i):
     # Sky error still contributes.
     apunc[apuncNan] = 0
     apunc[apmsk] = 0
-    aperr = np.sqrt(np.nansum(apunc**2) + (np.size(aploc)*skyerr**2))
+    # The same sky level is subtracted from every pixel, so its error adds
+    # up linearly over the aperture.
+    aperr = np.sqrt(np.nansum(apunc**2) + (nappix*skyerr*meta.expand)**2)
 
     # Expand correction.  We overcount by expand^2, but that's
     # inside sqrt:
@@ -489,8 +491,8 @@ def optphot(data, meta, i, saved_photometric_profile):
 
     # Compute the total source flux
     aplev = np.ma.sum(flux*profile)/np.sum(good_pixels*profile)*nappix
-    aperr = (1/np.sqrt(np.ma.sum(1/derr**2*good_pixels*profile))
-             * np.sqrt(nappix/np.sum(good_pixels*profile)))
+    aperr = (np.ma.sqrt(np.ma.sum((derr*profile)**2))
+             / np.sum(good_pixels*profile)*nappix)
 
     if not meta.skip_apphot_bg:
         # Compute the sky flux per pixel
@@ -504,8 +506,8 @@ def optphot(data, meta, i, saved_photometric_profile):
                         / np.sum(good_pixels*profile)*nappix)
         aplev -= skylev_total
 
-        # Add the skyerr to the aperr in quadrature
-        aperr = np.sqrt(aperr**2 + nappix*skyerr**2)
+        # Add the error on the total subtracted sky level in quadrature
+        aperr = np.sqrt(aperr**2 + (nappix*skyerr)**2)
 
     # Store the results in the data object
     data['aplev'][i] = aplev
@@ -610,8 +612,8 @@ def photutils_apphot(data, meta, i):
         # Subtract the sky level that fell within the source aperture
         aplev -= skylev*nappix
 
-        # Add the skyerr to the aperr in quadrature
-        aperr = np.sqrt(aperr**2 + nappix*skyerr**2)
+        # Add the error on the total subtracted sky level in quadrature
+        aperr = np.sqrt(aperr**2 + (nappix*skyerr)**2)
 
     if meta.skip_apphot_bg:
         # Make sure these are still computed/stored

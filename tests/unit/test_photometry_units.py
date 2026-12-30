@@ -66,3 +66,24 @@ def test_oneoverf_correction_removes_background_once(method, ny):
     log = SimpleNamespace(writelog=lambda *args, **kwargs: None)
     data = nircam.do_oneoverf_corr(data, meta, 0, 1024, log)
     np.testing.assert_allclose(data.flux.values[0, :, :900], 0, atol=1e-6)
+
+
+@pytest.mark.parametrize('method', ['poet', 'photutils', 'optimal'])
+def test_photometry_errors_match_scatter(method):
+    """Reported errors should include the error on the total sky flux."""
+    rng = np.random.default_rng(42)
+    ntime, sigma = 400, 5.
+    flux = _image() + rng.normal(0, sigma, (ntime, 101, 101))
+    data = _dataset(flux, np.full(flux.shape, sigma))
+    data['medflux'].values = _image(background=0.)
+    meta = _meta(photap=10, skyin=12, skyout=14)
+    profile = None
+    for i in range(ntime):
+        if method == 'poet':
+            data = apphot.apphot(data, meta, i)
+        elif method == 'photutils':
+            data = apphot.photutils_apphot(data, meta, i)
+        else:
+            data, profile = apphot.optphot(data, meta, i, profile)
+    scatter = np.std(data.aplev.values, ddof=1)
+    assert np.median(data.aperr.values) == pytest.approx(scatter, rel=0.12)
