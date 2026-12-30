@@ -1,9 +1,11 @@
 """Focused tests of the Stage 3 aperture photometry with synthetic images."""
 from types import SimpleNamespace
 
+import astraeus.xarrayIO as xrio
 import numpy as np
 import pytest
 import xarray as xr
+from astropy.io import fits
 from photutils.aperture import EllipticalAperture
 
 from eureka.lib import apphot
@@ -123,3 +125,77 @@ def test_poet_noise_pixel_aperture_adds_photap_once():
                          _meta(photap=5, betahw=20, skyin=35, skyout=45), 0)
     assert data.betaper.values[0] == pytest.approx(5+np.sqrt(beta), rel=1e-3)
     np.testing.assert_array_equal(data.flux.values[0], original)
+
+
+@pytest.mark.parametrize('filt, expected', [
+    ('F200W', 2.0), ('F150W2', 1.5), ('F070W', 0.7), ('F444W', 4.44)])
+def test_nircam_photometry_reads_nominal_filter_wavelength(tmp_path, filt,
+                                                           expected):
+    """NIRCam photometry should derive nominal wavelength for other filters."""
+    fname = tmp_path / 'phot_calints.fits'
+    hdr = fits.PrimaryHDU().header
+    hdr['FILTER'] = filt
+    hdr['INTSTART'] = 1
+    hdr['INTEND'] = 2
+    hdr['EFFINTTM'] = 1.0
+    hdr['SUBSTRT1'] = 1
+    hdr['SUBSTRT2'] = 1
+    hdr['SUBSIZE1'] = 10
+    hdr['SUBSIZE2'] = 10
+    hdr['EXPSTART'] = 60000.0
+    hdr['EXPEND'] = 60000.1
+    cube = np.ones((2, 10, 10), dtype='f8')
+    sci = fits.ImageHDU(cube, name='SCI')
+    sci.header['BUNIT'] = 'MJy/sr'
+    sci.header['PIXAR_SR'] = 2e-13
+    err = fits.ImageHDU(cube, name='ERR')
+    v0 = fits.ImageHDU(cube, name='VAR_RNOISE')
+    dq = fits.ImageHDU(np.zeros((2, 10, 10), dtype='i4'), name='DQ')
+    col = fits.Column(name='int_mid_BJD_TDB', format='D',
+                      array=np.array([60000.0, 60000.1]))
+    int_times = fits.BinTableHDU.from_columns([col], name='INT_TIMES')
+    fits.HDUList([fits.PrimaryHDU(header=hdr), sci, err, v0, dq,
+                  int_times]).writeto(fname)
+    log = SimpleNamespace(writelog=lambda *args, **kwargs: None)
+    meta = SimpleNamespace(
+        photometry=True, filter=filt, firstFile=False, time_file=None,
+        spec_hw=1, bg_hw=1, spec_hw_range=[1], bg_hw_range=[1],
+        ywindow=[0, 10], expand=1, verbose=False)
+    data, meta, _ = nircam.read(str(fname), xrio.makeDataset(), meta, log)
+    assert meta.phot_wave == pytest.approx(expected)
+    np.testing.assert_allclose(data.wave_1d.values, expected)
+
+
+def test_nircam_photometry_unknown_filter_raises_value_error(tmp_path):
+    """Unrecognized NIRCam photometry filter names should raise ValueError."""
+    fname = tmp_path / 'phot_unknown_calints.fits'
+    hdr = fits.PrimaryHDU().header
+    hdr['FILTER'] = 'UNKNOWN'
+    hdr['INTSTART'] = 1
+    hdr['INTEND'] = 2
+    hdr['EFFINTTM'] = 1.0
+    hdr['SUBSTRT1'] = 1
+    hdr['SUBSTRT2'] = 1
+    hdr['SUBSIZE1'] = 10
+    hdr['SUBSIZE2'] = 10
+    hdr['EXPSTART'] = 60000.0
+    hdr['EXPEND'] = 60000.1
+    cube = np.ones((2, 10, 10), dtype='f8')
+    sci = fits.ImageHDU(cube, name='SCI')
+    sci.header['BUNIT'] = 'MJy/sr'
+    sci.header['PIXAR_SR'] = 2e-13
+    err = fits.ImageHDU(cube, name='ERR')
+    v0 = fits.ImageHDU(cube, name='VAR_RNOISE')
+    dq = fits.ImageHDU(np.zeros((2, 10, 10), dtype='i4'), name='DQ')
+    col = fits.Column(name='int_mid_BJD_TDB', format='D',
+                      array=np.array([60000.0, 60000.1]))
+    int_times = fits.BinTableHDU.from_columns([col], name='INT_TIMES')
+    fits.HDUList([fits.PrimaryHDU(header=hdr), sci, err, v0, dq,
+                  int_times]).writeto(fname)
+    log = SimpleNamespace(writelog=lambda *args, **kwargs: None)
+    meta = SimpleNamespace(
+        photometry=True, filter='UNKNOWN', firstFile=False, time_file=None,
+        spec_hw=1, bg_hw=1, spec_hw_range=[1], bg_hw_range=[1],
+        ywindow=[0, 10], expand=1, verbose=False)
+    with pytest.raises(ValueError, match='Unknown NIRCam photometry filter'):
+        nircam.read(str(fname), xrio.makeDataset(), meta, log)

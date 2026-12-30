@@ -1,4 +1,6 @@
 # NIRCam specific rountines go here
+import re
+
 import astraeus.xarrayIO as xrio
 import numpy as np
 from astropy.io import fits
@@ -135,6 +137,14 @@ def read(filename, data, meta, log):
         elif meta.filter in ['WLP4', 'F212N']:
             wave_1d = np.ones_like(sci[0, 0]) * 2.121
             meta.phot_wave = 2.121
+        else:
+            # Use the nominal wavelength in the filter name (e.g. F200W)
+            match = re.search(r'F(\d+)', meta.filter)
+            if match is None:
+                raise ValueError(
+                    f'Unknown NIRCam photometry filter "{meta.filter}".')
+            meta.phot_wave = int(match.group(1))/100
+            wave_1d = np.ones_like(sci[0, 0]) * meta.phot_wave
 
     # Record integration mid-times in BMJD_TDB
     if meta.time_file is not None:
