@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from eureka.S4_generate_lightcurves import drift
+from eureka.S4_generate_lightcurves import drift, generate_LD
 
 LOG = SimpleNamespace(writelog=lambda *args, **kwargs: None)
 
@@ -40,3 +40,13 @@ def test_drift_measurement_ignores_masked_hot_column():
         verbose=False, isplots_S4=0, nplots=0)
     measured = drift.spec1D(spectra, meta, LOG, mask=mask)[0]
     np.testing.assert_allclose(measured, shifts, atol=0.02)
+
+
+def test_limb_darkening_uses_upper_edge_of_each_channel(tmp_path):
+    """Gaps between channels should not be included in the average."""
+    wave = np.linspace(1, 5, 401)
+    np.savetxt(tmp_path/'spam.txt', np.c_[wave, wave])
+    meta = SimpleNamespace(wave_low=[1., 2.], wave_hi=[1.2, 2.2], nspecchan=2,
+                           spam_file=str(tmp_path/'spam.txt'))
+    linear = generate_LD.spam_ld(meta)[0]
+    np.testing.assert_allclose(linear[:, 0], [1.1, 2.1])
