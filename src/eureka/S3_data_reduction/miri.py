@@ -420,7 +420,8 @@ def calibrated_spectra(data, meta, log):
                  mute=(not meta.verbose))
     data['flux'].data *= 1e9*data.shdr['PIXAR_SR']
     data['err'].data *= 1e9*data.shdr['PIXAR_SR']
-    data['v0'].data *= 1e9*data.shdr['PIXAR_SR']
+    # v0 is a variance, so square the conversion
+    data['v0'].data *= (1e9*data.shdr['PIXAR_SR'])**2
 
     # Update units
     data['flux'].attrs["flux_units"] = 'mJy'

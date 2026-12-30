@@ -677,7 +677,8 @@ def calibrated_spectra(data, meta, log):
         # Apply conversion and sensitivity curve
         data['flux'].sel(order=order).data *= 1e3*conversion*sensitivity
         data['err'].sel(order=order).data *= 1e3*conversion*sensitivity
-        data['v0'].sel(order=order).data *= 1e3*conversion*sensitivity
+        # v0 is a variance, so square the conversion
+        data['v0'].sel(order=order).data *= (1e3*conversion*sensitivity)**2
 
     # Update units
     data['flux'].attrs["flux_units"] = 'mJy'

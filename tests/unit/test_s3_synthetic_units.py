@@ -7,7 +7,8 @@ import xarray as xr
 from astropy.io import fits
 
 from eureka.lib import readECF
-from eureka.S3_data_reduction import s3_reduce, wfc3
+from eureka.S3_data_reduction import (miri, nircam, niriss, nirspec, s3_reduce,
+                                      wfc3)
 
 LOG = SimpleNamespace(writelog=lambda *args, **kwargs: None)
 
@@ -137,3 +138,47 @@ def test_row_by_row_background_runs_for_every_batch(tmp_path, monkeypatch):
     seg2 = np.median(spec.stdspec.values[4:, 20:60])
     assert seg1 == pytest.approx(2000., rel=0.02)
     assert seg2 == pytest.approx(2000., rel=0.02)
+
+
+@pytest.mark.parametrize('inst, scale', [(nircam, 1e9*2e-13),
+                                         (miri, 1e9*2e-13), (nirspec, 1e9)])
+def test_calibrated_spectra_squares_variance_conversion(inst, scale):
+    """The variance should scale as the square of the flux conversion."""
+    flux = np.full((1, 2, 2), 1e-6)
+    data = _cube(flux, err=3*flux, v0=9*flux**2)
+    data.attrs['shdr'] = {'PIXAR_SR': 2e-13}
+    meta = SimpleNamespace(verbose=False, cutoff=1e-4)
+    data = inst.calibrated_spectra(data, meta, LOG)
+    np.testing.assert_allclose(data.flux.values, 1e-6*scale)
+    np.testing.assert_allclose(data.v0.values, data.err.values**2)
+
+
+def test_niriss_calibrated_spectra_squares_variance_conversion(tmp_path):
+    """NIRISS calibrated_spectra should square the flux conversion for v0."""
+    photfile = tmp_path / 'photom.fits'
+    cols = [
+        fits.Column(name='filter', format='8A', array=['CLEAR']),
+        fits.Column(name='pupil', format='8A', array=['GR700XD']),
+        fits.Column(name='order', format='I', array=[1]),
+        fits.Column(name='nelem', format='I', array=[2]),
+        fits.Column(name='photmj', format='D', array=[2e-5]),
+        fits.Column(name='wavelength', format='2D', array=[[0.8, 2.8]]),
+        fits.Column(name='relresponse', format='2D', array=[[1.0, 1.0]]),
+    ]
+    fits.HDUList([
+        fits.PrimaryHDU(),
+        fits.BinTableHDU.from_columns(cols, name='PHOTOM'),
+    ]).writeto(photfile)
+    flux = np.full((1, 2, 2, 1), 10.0)
+    dims = ('time', 'y', 'x', 'order')
+    data = xr.Dataset(
+        dict(flux=(dims, flux.copy()), err=(dims, 3*flux),
+             v0=(dims, 9*flux**2)),
+        coords={'order': [1]},
+        attrs={'mhdr': {'FILTER': 'CLEAR', 'PUPIL': 'GR700XD'}},
+    )
+    data['wave_1d'] = (('x', 'order'), np.array([[1.0], [2.0]]))
+    meta = SimpleNamespace(photfile=str(photfile), orders=[1], verbose=False)
+    data = niriss.calibrated_spectra(data, meta, LOG)
+    np.testing.assert_allclose(data.flux.values, 10.0 * 1e3 * 2e-5)
+    np.testing.assert_allclose(data.v0.values, data.err.values**2)
