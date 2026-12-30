@@ -336,8 +336,6 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                     meta.bg_dir = 'RxR'
                     data = bg.BGsubtraction(data, meta, log,
                                             m, meta.isplots_S3)
-                    meta.bg_row_by_row = False
-                    meta.bg_deg = None
                 # Specify direction = CxC to perform standard BG subtraction
                 # later on in Stage 3. This needs to be set independent of
                 # having performed RxR BG subtraction.
@@ -440,9 +438,15 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                     if not meta.ff_outlier and not meta.skip_bg:
                         data = inst.flag_bg(data, meta, log)
 
-                    # Do the background subtraction
+                    # Do the background subtraction. Skip the CxC step if RxR
+                    # was already run, but keep the ECF settings so that
+                    # RxR is repeated for the remaining batches.
+                    bg_deg = meta.bg_deg
+                    if meta.bg_row_by_row:
+                        meta.bg_deg = None
                     data = bg.BGsubtraction(data, meta, log,
                                             m, meta.isplots_S3)
+                    meta.bg_deg = bg_deg
 
                     # Calulate and correct for 2D drift
                     if hasattr(inst, 'correct_drift2D'):

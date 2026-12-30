@@ -4,8 +4,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import xarray as xr
+from astropy.io import fits
 
-from eureka.S3_data_reduction import wfc3
+from eureka.lib import readECF
+from eureka.S3_data_reduction import s3_reduce, wfc3
 
 LOG = SimpleNamespace(writelog=lambda *args, **kwargs: None)
 
@@ -22,6 +24,85 @@ def _cube(flux, **kwargs):
                               for dim, n in zip(dims, flux.shape)})
     data.flux.attrs.update(flux_units='ELECTRONS', time_units='BMJD_TDB')
     return data
+
+
+def _write_nircam_segments(tmp_path, nseg=2, nint=6, ny=24, nx=80, bg=100.,
+                           yc=12.0, rxr_blank=0, trace_dip=False):
+    """Create tiny synthetic NIRCam calints segments for Stage 3 tests."""
+    stage2 = tmp_path / 'Stage2'
+    stage2.mkdir()
+    y = np.arange(ny)[:, None]
+    prof = np.exp(-0.5*((y-yc)/1.2)**2)/(1.2*np.sqrt(2*np.pi))
+    trace = prof*np.full((1, nx), 2000.)
+    times = 60000. + np.arange(nseg*nint)*1e-3
+    rng = np.random.default_rng(0)
+    for seg in range(nseg):
+        cube = np.repeat((trace+bg)[None], nint, axis=0)
+        if rxr_blank > 0:
+            cube[:, :, :rxr_blank] = bg
+            cube[:, :, -rxr_blank:] = bg
+        if trace_dip:
+            cube = cube + rng.normal(0., 1., cube.shape)
+            cube[nint//2, int(round(yc))] += 5000.
+        hdr = fits.PrimaryHDU().header
+        hdr['TELESCOP'] = 'JWST'
+        hdr['INSTRUME'] = 'NIRCAM'
+        hdr['DETECTOR'] = 'NRCALONG'
+        hdr['FILTER'] = 'F444W'
+        hdr['PUPIL'] = 'GRISMR'
+        hdr['EXP_TYPE'] = 'NRC_TSGRISM'
+        hdr['INTSTART'] = seg*nint + 1
+        hdr['INTEND'] = (seg+1)*nint
+        hdr['EFFINTTM'] = 1.0
+        hdr['SUBSTRT1'] = 1
+        hdr['SUBSTRT2'] = 1
+        hdr['SUBSIZE1'] = nx
+        hdr['SUBSIZE2'] = ny
+        hdr['EXPSTART'] = times[0]
+        hdr['EXPEND'] = times[-1]
+        hdr['SUBARRAY'] = 'SUBGRISM64'
+        sci = fits.ImageHDU(cube.astype('f8'), name='SCI')
+        sci.header['BUNIT'] = 'DN/s'
+        sci.header['DISPAXIS'] = 1
+        sci.header['PIXAR_SR'] = 2e-13
+        err = fits.ImageHDU(np.full(cube.shape, 10., dtype='f8'), name='ERR')
+        v0 = fits.ImageHDU(np.full(cube.shape, 25., dtype='f8'),
+                           name='VAR_RNOISE')
+        dq = fits.ImageHDU(np.zeros(cube.shape, dtype='i4'), name='DQ')
+        wave = fits.ImageHDU(np.repeat(np.linspace(4., 5., nx)[None], ny, 0),
+                             name='WAVELENGTH')
+        col = fits.Column(name='int_mid_BJD_TDB', format='D',
+                          array=times[seg*nint:(seg+1)*nint])
+        int_times = fits.BinTableHDU.from_columns([col], name='INT_TIMES')
+        hdul = fits.HDUList([fits.PrimaryHDU(header=hdr), sci, err, v0, dq,
+                             wave, int_times])
+        hdul.writeto(stage2 / f'jw0-seg00{seg+1}_calints.fits')
+    return times
+
+
+def _run_s3_synthetic(tmp_path, monkeypatch, ny=24, nx=80, **overrides):
+    """Run Stage 3 on synthetic segments in tmp_path without saving output."""
+    monkeypatch.setenv('CRDS_PATH', str(tmp_path / 'crds'))
+    monkeypatch.setenv('CRDS_SERVER_URL', 'https://jwst-crds.stsci.edu')
+    monkeypatch.setattr(readECF.crds, 'get_context_name',
+                        lambda observatory: 'jwst_1234.pmap')
+    params = dict(
+        topdir=f'{tmp_path}/', inputdir='Stage2', outputdir='Stage3',
+        suffix='calints', ncpu=1, nfiles=1, max_memory=0.5,
+        indep_batches=False, calibrated_spectra=False, gain=1,
+        ywindow=[0, ny], xwindow=[0, nx], src_pos_type='gaussian',
+        record_ypos=False, dqmask=True, expand=1, ff_outlier=False,
+        bg_thresh=[5, 5], bg_hw=5, bg_deg=0, bg_method='median', p3thresh=5,
+        spec_hw=4, fittype='meddata', median_thresh=10, window_len=7,
+        p7thresh=10, curvature=None, isplots_S3=0, nplots=1, hide_plots=True,
+        save_output=False, verbose=False,
+    )
+    params.update(overrides)
+    ecf = tmp_path / 'S3_syn.ecf'
+    ecf.write_text(''.join(
+        f'{k} {str(v).replace(" ", "")}\n' for k, v in params.items()
+    ))
+    return s3_reduce.reduce('syn', ecf_path=str(tmp_path))
 
 
 def test_wfc3_subpixel_drift_correction_aligns_frames():
@@ -45,3 +126,14 @@ def test_wfc3_subpixel_drift_correction_aligns_frames():
     for frame in data.flux.values:
         assert np.sum(frame*x)/np.sum(frame) == pytest.approx(20, abs=0.05)
         assert np.sum(frame*y)/np.sum(frame) == pytest.approx(20, abs=0.05)
+
+
+def test_row_by_row_background_runs_for_every_batch(tmp_path, monkeypatch):
+    """Row-by-row background subtraction must apply to all segments."""
+    _write_nircam_segments(tmp_path, nseg=2, nint=4, bg=100., rxr_blank=12)
+    spec, _ = _run_s3_synthetic(tmp_path, monkeypatch, bg_row_by_row=True,
+                                bg_x1=12, bg_x2=68)
+    seg1 = np.median(spec.stdspec.values[:4, 20:60])
+    seg2 = np.median(spec.stdspec.values[4:, 20:60])
+    assert seg1 == pytest.approx(2000., rel=0.02)
+    assert seg2 == pytest.approx(2000., rel=0.02)
