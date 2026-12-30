@@ -81,3 +81,15 @@ def test_convert_shared_light_curves_keeps_channels_separate(tmp_path):
     np.testing.assert_array_equal(lc.lcdata.values, flux.reshape(2, nint))
     np.testing.assert_array_equal(lc.time.values, time)
     np.testing.assert_array_equal(lc.wavelength.values, [1.25, 1.75])
+
+
+@pytest.mark.parametrize('scalar, stored', [(1, 0.01), (1e6, 1e4)])
+def test_load_model_removes_existing_scaling(tmp_path, scalar, stored):
+    """A model in ppm should match the same model without scaling."""
+    np.savetxt(tmp_path/'model.txt', [[1., stored], [2., stored]])
+    meta = _meta(topdir=str(tmp_path), model_spectrum='model.txt',
+                 model_delimiter=None, model_x_unit='um', model_y_param='rp^2',
+                 model_y_scalar=scalar)
+    x, y = s6_spectra.load_model(meta, LOG, units.THz)
+    np.testing.assert_allclose(y, 1e4)
+    np.testing.assert_allclose(x, [299.792458, 149.896229])

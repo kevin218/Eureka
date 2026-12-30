@@ -1873,6 +1873,8 @@ def load_model(meta, log, x_unit):
     # Convert model_x_unit to x_unit if needed
     model_x = (model_x*getattr(units, meta.model_x_unit)).to_value(
         x_unit, equivalencies=units.spectral())
+    # Undo any scaling (e.g. ppm) that was already applied to the model
+    model_y = model_y/meta.model_y_scalar
     # Figure out if model needs to be converted to Rp/Rs
     sqrt_model = ((meta.model_y_param[:2] == 'rp'
                    and meta.model_y_param[-2:] == '^2')
@@ -1889,11 +1891,6 @@ def load_model(meta, log, x_unit):
         raise AssertionError('Unknown conversion between y_param '
                              f'{meta.y_param} and model_y_param '
                              f'{meta.model_y_param}')
-
-    # Convert the model y-units if needed to match the data
-    # y-units requested
-    if meta.model_y_scalar != 1:
-        model_y *= meta.model_y_scalar
 
     return model_x, model_y*meta.y_scalar
 
