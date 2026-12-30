@@ -251,8 +251,9 @@ class BatmanEclipseModel(Model):
                 pl_params = PlanetParams(self, pid, chan)
 
                 # Enforce physicality to avoid crashes
-                if not ((0 < pl_params.per) and (0 < pl_params.inc < 90) and
-                        (1 < pl_params.a) and (-1 <= pl_params.ecosw <= 1) and
+                if not ((0 < pl_params.per) and (0 < pl_params.inc <= 90) and
+                        (1 < pl_params.a) and (0 <= pl_params.ecc < 1) and
+                        (-1 <= pl_params.ecosw <= 1) and
                         (-1 <= pl_params.esinw <= 1)):
                     # Returning nans or infs breaks the fits, so this was
                     # the best I could think of

@@ -87,3 +87,10 @@ def test_eccentric_eclipse_is_centered_on_t_secondary(name):
     flux = _model(name, time, inc=89.5, ecc=0.3, w=40.,
                   t_secondary=1.2).eval()
     assert np.mean(time[flux < 5e-4]) == pytest.approx(1.2, abs=2e-3)
+
+
+@pytest.mark.parametrize('name', ['BatmanEclipseModel', 'PoetEclipseModel'])
+def test_eclipse_models_support_edge_on_orbits(name):
+    """An inclination of exactly 90 degrees is physical."""
+    flux = _model(name, [1., 1.5]).eval()
+    np.testing.assert_allclose(flux, [1e-3, 0.], atol=1e-9)
