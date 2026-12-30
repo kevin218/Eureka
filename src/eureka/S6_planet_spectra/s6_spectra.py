@@ -2078,13 +2078,13 @@ def transit_latex_table(meta, log):
 
             # Round values to the correct number of significant figures
             val = line[meta.y_param+'_value']*meta.y_scalar
-            upper = line[meta.y_param+'_errorpos']
-            lower = line[meta.y_param+'_errorneg']
+            upper = line[meta.y_param+'_errorpos']*meta.y_scalar
+            lower = line[meta.y_param+'_errorneg']*meta.y_scalar
             if not (np.isfinite(upper) or np.isfinite(lower)):
                 nDec = 10
             else:
-                nDec1, _ = roundToSigFigs(upper*meta.y_scalar)
-                nDec2, _ = roundToSigFigs(lower*meta.y_scalar)
+                nDec1, _ = roundToSigFigs(upper)
+                nDec2, _ = roundToSigFigs(lower)
                 nDec = np.nanmax([nDec1, nDec2])
                 if not np.isfinite(nDec):
                     nDec = 10
@@ -2097,7 +2097,8 @@ def transit_latex_table(meta, log):
             # Wavelength
             out += f"{np.round(line['wavelength'], 2):.2f} & "
             # val^{+upper}_{-lower}
-            out += f"{val}^{{+{upper}}}_{{-{lower}}}$"
+            # The "C" columns are already in math mode
+            out += f"{val}^{{+{upper}}}_{{-{lower}}}"
             out += end
 
     # End the table
