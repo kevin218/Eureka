@@ -70,9 +70,9 @@ def plot_spectrum(meta, model_x=None, model_y=None,
                 xerr=wavelength_error, yerr=err, color='k',
                 zorder=0.5)
     if (model_x is not None) and (model_y is not None):
-        in_range = np.logical_and(model_x >= wavelength[0]-wavelength_error[0],
-                                  model_x <= (wavelength[-1] +
-                                              wavelength_error[-1]))
+        in_range = np.logical_and(
+            model_x >= np.min(wavelength-wavelength_error),
+            model_x <= np.max(wavelength+wavelength_error))
         ax.plot(model_x[in_range], model_y[in_range], color='r',
                 zorder=meta.model_zorder)
         if wavelength_error is not None:

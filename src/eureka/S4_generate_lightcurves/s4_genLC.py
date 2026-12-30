@@ -20,7 +20,6 @@ from copy import deepcopy
 
 import astraeus.xarrayIO as xrio
 import numpy as np
-import scipy.interpolate as spi
 from astropy.convolution import Box1DKernel
 from tqdm import tqdm
 
@@ -361,26 +360,12 @@ def genlc(eventlabel, ecf_path=None, s3_meta=None, input_meta=None):
                     if meta.verbose:
                         iterfn = tqdm(iterfn)
                     for n in iterfn:
-                        # Need to zero-out the weights of masked data
-                        weights = (~spec.optmask[n].values).astype(int)
-                        spline = spi.UnivariateSpline(np.arange(meta.subnx),
-                                                      spec.optspec[n].values,
-                                                      k=3, s=0, w=weights)
-                        spline2 = spi.UnivariateSpline(np.arange(meta.subnx),
-                                                       spec.opterr[n].values,
-                                                       k=3, s=0, w=weights)
-                        optmask = spec.optmask[n].values.astype(float)
-                        spline3 = spi.UnivariateSpline(np.arange(meta.subnx),
-                                                       optmask, k=3, s=0,
-                                                       w=weights)
-                        spec.optspec[n] = spline(np.arange(meta.subnx) +
-                                                 lc.centroid_x[n].values)
-                        spec.opterr[n] = spline2(np.arange(meta.subnx) +
-                                                 lc.centroid_x[n].values)
-                        # Also shift mask if moving by >= 0.5 pixels
-                        optmask = spline3(np.arange(meta.subnx) +
-                                          lc.centroid_x[n].values)
-                        spec.optmask[n] = optmask >= 0.5
+                        shift = lc.centroid_x[n].values
+                        spec.optspec[n], spec.opterr[n], spec.optmask[n] = \
+                            drift.shift_spectrum(spec.optspec[n].values,
+                                                 spec.opterr[n].values,
+                                                 spec.optmask[n].values,
+                                                 shift)
                 # Plot Drift
                 if meta.isplots_S4 >= 1:
                     plots_s4.driftxpos(meta, lc)
@@ -718,12 +703,14 @@ def compute_wavelength_bins(meta, wave_1d, log):
                      f'native resolution.', mute=mute)
     elif meta.wave_hi is None or meta.wave_low is None:
         binsize = (meta.wave_max - meta.wave_min)/meta.nspecchan
+        # Round to 3 decimals, or to 1% of the bin width for narrow bins
+        ndec = max(3, 2-int(np.floor(np.log10(binsize))))
         meta.wave_low = np.round(np.linspace(meta.wave_min,
                                              meta.wave_max-binsize,
-                                             meta.nspecchan), 3)
+                                             meta.nspecchan), ndec)
         meta.wave_hi = np.round(np.linspace(meta.wave_min+binsize,
                                             meta.wave_max,
-                                            meta.nspecchan), 3)
+                                            meta.nspecchan), ndec)
         meta.wave = (meta.wave_low + meta.wave_hi)/2
         log.writelog('  Using defined wave_hi and wave_low arrays.',
                      mute=mute)

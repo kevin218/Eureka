@@ -215,7 +215,7 @@ def lsqfitter(lc, model, meta, log, calling_function='lsq', **kwargs):
     log.writelog('\nLSQ RESULTS:')
     for i in range(len(freenames)):
         if 'scatter_mult' in freenames[i]:
-            chan = freenames[i].split('_')[-1]
+            chan = freenames[i].split('_ch')[-1]
             if chan.isnumeric():
                 chan = int(chan)
             else:
@@ -481,7 +481,7 @@ def emceefitter(lc, model, meta, log, **kwargs):
     log.writelog('\nEMCEE RESULTS:')
     for i in range(ndim):
         if 'scatter_mult' in freenames[i]:
-            chan = freenames[i].split('_')[-1]
+            chan = freenames[i].split('_ch')[-1]
             if chan.isnumeric():
                 chan = int(chan)
             else:
@@ -872,7 +872,7 @@ def initialize_emcee_walkers(meta, log, ndim, lsq_sol, freepars, prior1,
     if not np.all(in_range) or not np.all(in_range2):
         log.writelog('Not all walkers were initialized within the priors, '
                      'using a smaller proposal distribution')
-        pos = pos[in_range]
+        pos = pos[in_range & in_range2]
         # Make sure the step size is well within the limits
         uniform_step = np.abs(np.append((prior2-freepars).reshape(-1, 1)/10,
                                         (freepars-prior1).reshape(-1, 1)/10,
@@ -906,14 +906,14 @@ def initialize_emcee_walkers(meta, log, ndim, lsq_sol, freepars, prior1,
         in_range2 = np.array([((prior1[lu] <= np.log(ii)).all() and
                                (np.log(ii) <= prior2[lu]).all())
                               for ii in pos[:, lu]])
-    if not np.any(in_range) and not np.any(in_range2):
+    if not np.any(in_range & in_range2):
         raise AssertionError('Failed to initialize any walkers within the set '
                              'bounds for all parameters!\n'
                              'Check your stating position, decrease your step '
                              'size, or increase the bounds on your parameters')
     elif not np.all(in_range) or not np.all(in_range2):
         old_nwalkers = nwalkers
-        pos = pos[in_range+in_range2]
+        pos = pos[in_range & in_range2]
         nwalkers = pos.shape[0]
         if nwalkers > ndim:
             log.writelog(f'Warning: Failed to initialize all walkers within '
@@ -1184,7 +1184,7 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
     log.writelog(f'\n{fittername.upper()} RESULTS:')
     for i in range(ndims):
         if 'scatter_mult' in freenames[i]:
-            chan = freenames[i].split('_')[-1]
+            chan = freenames[i].split('_ch')[-1]
             if chan.isnumeric():
                 chan = int(chan)
             else:
@@ -1498,7 +1498,7 @@ def load_old_fitparams(lc, meta, log, freenames, fitter):
                                 escapechar='#', skipinitialspace=True)
     full_keys = np.array(fitted_values['Parameter'])
 
-    if np.all(full_keys != freenames):
+    if not np.array_equal(full_keys, freenames):
         log.writelog('Old fit does not have the same fitted parameters and '
                      'cannot be used to initialize the new fit.\n'
                      'The old fit included:\n['+','.join(full_keys)+']\n'

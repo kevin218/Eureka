@@ -152,10 +152,14 @@ def plot_spectra(eventlabel, ecf_path=None, s5_meta=None, input_meta=None):
             # FINDME: For now this is assuming that the data is in units of
             # microns We should add something to S3 that notes what the units
             # of the wavelength were in the FITS file
-            meta.wavelengths *= units.um.to(meta.x_unit,
-                                            equivalencies=units.spectral())
-            meta.wave_errs *= units.um.to(meta.x_unit,
-                                          equivalencies=units.spectral())
+            # Convert the values and not just the unit, since frequencies and
+            # energies are inversely proportional to the wavelength
+            meta.wavelengths = (meta.wavelengths*units.um).to_value(
+                meta.x_unit, equivalencies=units.spectral())
+            edges = [(np.array(edge)*units.um).to_value(
+                meta.x_unit, equivalencies=units.spectral())
+                for edge in (meta.wave_low, meta.wave_hi)]
+            meta.wave_errs = np.abs(edges[1]-edges[0])/2
             physical_type = str(meta.x_unit.physical_type).title()
             if physical_type == 'Length':
                 physical_type = 'Wavelength'
@@ -387,10 +391,10 @@ def plot_spectra(eventlabel, ecf_path=None, s5_meta=None, input_meta=None):
                                 and meta.y_param[:2] == 'rp')
                 if make_fig6301:
                     # Make spectrum plot with scale height on the 2nd y-axis
-                    scale_height = compute_scale_height(meta, log)
+                    scale_height, planet_R0 = compute_scale_height(meta, log)
                     plots.plot_spectrum(meta, model_x, model_y, meta.y_scalar,
                                         meta.y_label, meta.xlabel,
-                                        scale_height, meta.planet_R0)
+                                        scale_height, planet_R0)
 
                 save_table(meta, log)
 
@@ -640,10 +644,11 @@ def compute_timescale(meta):
     if not np.all(np.isnan(meta.spectrum_err)):
         lower = meta.spectrum_err[0, :]
         upper = meta.spectrum_err[1, :]
-        lower = 1/(median-lower) - 1/median
-        upper = 1/median - 1/(median+upper)
-        meta.spectrum_err = np.append(lower.reshape(1, -1),
-                                      upper.reshape(1, -1), axis=0)
+        # The upper error on the rate gives the lower error on the timescale
+        timescale_lower = 1/median - 1/(median+upper)
+        timescale_upper = 1/(median-lower) - 1/median
+        meta.spectrum_err = np.append(timescale_lower.reshape(1, -1),
+                                      timescale_upper.reshape(1, -1), axis=0)
     meta.spectrum_median = 1/median
 
     return meta
@@ -674,11 +679,18 @@ def convert_s5_LC(meta, log):
     event_ap_bg = (meta.eventlabel+"_ap"+str(spec_hw_val) +
                    '_bg' + str(bg_hw_val))
 
+    # A shared fit of spectroscopic channels saves all channels in one table
+    # while a multwhite fit has a different time axis for each channel
+    split_shared = meta.sharedp and not meta.multwhite
     if meta.sharedp:
         niter = 1
+        wavelengths = np.unique(meta.wavelengths)
+        if split_shared:
+            wavelengths = meta.wavelengths[:len(meta.nints)]
     else:
         niter = meta.nspecchan
-    wavelengths = np.unique(meta.wavelengths)
+        wavelengths = np.unique(meta.wavelengths)
+    nchan = len(meta.nints) if split_shared else niter
     lc_array_setup = False
     for ch in range(niter):
         # Get the channel key
@@ -710,13 +722,22 @@ def convert_s5_LC(meta, log):
             colnames = lc_table.colnames
             n_col = len(colnames)
             n_int = len(time)
+            if split_shared:
+                # The time axis is repeated for each channel
+                n_int = n_int // nchan
+                time = time[:n_int]
             # Create numpy array to hold data
-            lc_array = np.ones((n_col, niter, n_int))*np.nan
+            lc_array = np.ones((n_col, nchan, n_int))*np.nan
         else:
             lc_table.remove_column('time')
         # Assign remaining values to array
         for i, col in enumerate(lc_table.itercols()):
-            lc_array[i, ch] = col.value
+            values = np.ma.filled(np.ma.asarray(col.value, dtype=float),
+                                  np.nan)
+            if split_shared:
+                lc_array[i] = values.reshape(nchan, n_int)
+            else:
+                lc_array[i, ch] = values
 
     # Create Xarray DataArrays and dictionary
     flux_units = 'Normalized'
@@ -1745,8 +1766,10 @@ def compute_scale_height(meta, log):
 
     Returns
     -------
-    meta : eureka.lib.readECF.MetaClass
-        The updated meta data object.
+    scale_height : float
+        The scale height in units of the stellar radius.
+    planet_R0 : float
+        The reference radius in units of the stellar radius, or None.
     """
     if meta.planet_Rad is None:
         meta.planet_Rad = meta.spectrum_median
@@ -1756,9 +1779,11 @@ def compute_scale_height(meta, log):
         meta.planet_Rad = np.nanmean(meta.planet_Rad)
         meta.planet_Rad *= (meta.star_Rad*constants.R_sun /
                             constants.R_jup).si.value
-    if meta.planet_R0 is not None:
-        meta.planet_R0 *= (constants.R_jup/(meta.star_Rad *
-                                            constants.R_sun)).si.value
+    planet_R0 = meta.planet_R0
+    if planet_R0 is not None:
+        # Do not edit meta, as this function is called for each y_param
+        planet_R0 = planet_R0*(constants.R_jup/(meta.star_Rad *
+                                                constants.R_sun)).si.value
     meta.planet_g = ((constants.G*meta.planet_Mass*constants.M_jup) /
                      (meta.planet_Rad*constants.R_jup)**2).si.value
     log.writelog(f'  Calculated g={np.round(meta.planet_g, 2)} m/s^2 '
@@ -1775,7 +1800,7 @@ def compute_scale_height(meta, log):
     scale_height /= meta.star_Rad*constants.R_sun
     scale_height = scale_height.si.value
 
-    return scale_height
+    return scale_height, planet_R0
 
 
 def load_specific_s5_meta_info(meta):
@@ -1851,9 +1876,10 @@ def load_model(meta, log, x_unit):
     model_path = os.path.join(meta.topdir, *meta.model_spectrum.split(os.sep))
     model_x, model_y = np.loadtxt(model_path, delimiter=meta.model_delimiter).T
     # Convert model_x_unit to x_unit if needed
-    model_x_unit = getattr(units, meta.model_x_unit)
-    model_x_unit = model_x_unit.to(x_unit, equivalencies=units.spectral())
-    model_x *= model_x_unit
+    model_x = (model_x*getattr(units, meta.model_x_unit)).to_value(
+        x_unit, equivalencies=units.spectral())
+    # Undo any scaling (e.g. ppm) that was already applied to the model
+    model_y = model_y/meta.model_y_scalar
     # Figure out if model needs to be converted to Rp/Rs
     sqrt_model = ((meta.model_y_param[:2] == 'rp'
                    and meta.model_y_param[-2:] == '^2')
@@ -1870,11 +1896,6 @@ def load_model(meta, log, x_unit):
         raise AssertionError('Unknown conversion between y_param '
                              f'{meta.y_param} and model_y_param '
                              f'{meta.model_y_param}')
-
-    # Convert the model y-units if needed to match the data
-    # y-units requested
-    if meta.model_y_scalar != 1:
-        model_y *= meta.model_y_scalar
 
     return model_x, model_y*meta.y_scalar
 
@@ -2047,7 +2068,7 @@ def transit_latex_table(meta, log):
         if meta.x_unit == 'um':
             xunit = '$\\mu$m'
         else:
-            xunit = meta.xunit
+            xunit = str(meta.x_unit)
         if meta.y_label_unit == '':
             y_unit = ''
         else:
@@ -2078,13 +2099,13 @@ def transit_latex_table(meta, log):
 
             # Round values to the correct number of significant figures
             val = line[meta.y_param+'_value']*meta.y_scalar
-            upper = line[meta.y_param+'_errorpos']
-            lower = line[meta.y_param+'_errorneg']
+            upper = line[meta.y_param+'_errorpos']*meta.y_scalar
+            lower = line[meta.y_param+'_errorneg']*meta.y_scalar
             if not (np.isfinite(upper) or np.isfinite(lower)):
                 nDec = 10
             else:
-                nDec1, _ = roundToSigFigs(upper*meta.y_scalar)
-                nDec2, _ = roundToSigFigs(lower*meta.y_scalar)
+                nDec1, _ = roundToSigFigs(upper)
+                nDec2, _ = roundToSigFigs(lower)
                 nDec = np.nanmax([nDec1, nDec2])
                 if not np.isfinite(nDec):
                     nDec = 10
@@ -2097,7 +2118,8 @@ def transit_latex_table(meta, log):
             # Wavelength
             out += f"{np.round(line['wavelength'], 2):.2f} & "
             # val^{+upper}_{-lower}
-            out += f"{val}^{{+{upper}}}_{{-{lower}}}$"
+            # The "C" columns are already in math mode
+            out += f"{val}^{{+{upper}}}_{{-{lower}}}"
             out += end
 
     # End the table

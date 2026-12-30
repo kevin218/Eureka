@@ -82,12 +82,9 @@ def exotic_ld(meta, spec, log, white=False):
         wavelength_range = np.repeat(wavelength_range[np.newaxis],
                                      meta.nspecchan, axis=0)
     else:
-        wsdata = np.array(meta.wave_low, dtype=float)
-        wsdata = np.append(wsdata, meta.wave_hi[-1])
-        wavelength_range = []
-        for i in range(meta.nspecchan):
-            wavelength_range.append([wsdata[i], wsdata[i+1]])
-        wavelength_range = np.array(wavelength_range, dtype=float)
+        # The channels are not necessarily contiguous
+        wavelength_range = np.array([meta.wave_low, meta.wave_hi],
+                                    dtype=float).T
 
     # wavelength range needs to be in Angstrom
     if spec.wave_1d.attrs['wave_units'] == 'microns':
@@ -285,12 +282,9 @@ def spam_ld(meta, white=False):
         wavelength_range = np.repeat(wavelength_range[np.newaxis],
                                      meta.nspecchan, axis=0)
     else:
-        wsdata = np.array(meta.wave_low, dtype=float)
-        wsdata = np.append(wsdata, meta.wave_hi[-1])
-        wavelength_range = []
-        for i in range(meta.nspecchan):
-            wavelength_range.append([wsdata[i], wsdata[i+1]])
-        wavelength_range = np.array(wavelength_range, dtype=float)
+        # The channels are not necessarily contiguous
+        wavelength_range = np.array([meta.wave_low, meta.wave_hi],
+                                    dtype=float).T
 
     # Load SPAM file
     # First column is wavelength in microns
