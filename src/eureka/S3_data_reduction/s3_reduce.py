@@ -434,7 +434,8 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
 
                     # Perform outlier rejection of bg pix along time axis
                     meta.bg_y2 = meta.src_ypos + meta.bg_hw + 1
-                    meta.bg_y1 = meta.src_ypos - meta.bg_hw
+                    # A negative index would wrap around to the other edge
+                    meta.bg_y1 = np.maximum(meta.src_ypos - meta.bg_hw, 0)
                     if not meta.ff_outlier and not meta.skip_bg:
                         data = inst.flag_bg(data, meta, log)
 

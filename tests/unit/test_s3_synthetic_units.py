@@ -261,3 +261,20 @@ def test_read_time_keeps_last_integration(tmp_path):
     data = SimpleNamespace(attrs={'intstart': 4, 'intend': 8})
     np.testing.assert_array_equal(util.read_time(meta, data, LOG),
                                   [4, 5, 6, 7])
+
+
+def test_bg_y1_clamped_to_zero_when_bg_hw_exceeds_src_ypos(tmp_path,
+                                                           monkeypatch):
+    """Background outlier rejection must not wrap around onto the trace."""
+    _write_nircam_segments(tmp_path, nseg=1, nint=30, yc=5.0, trace_dip=True)
+    masked_trace = []
+    orig_flag_bg = nircam.flag_bg
+
+    def _spy_flag_bg(data, meta, log):
+        out = orig_flag_bg(data, meta, log)
+        masked_trace.append((meta.bg_y1, int(out.mask.values[:, 5].sum())))
+        return out
+
+    monkeypatch.setattr(nircam, 'flag_bg', _spy_flag_bg)
+    _run_s3_synthetic(tmp_path, monkeypatch, bg_hw=8, spec_hw=4)
+    assert masked_trace == [(0, 0)]
