@@ -312,3 +312,13 @@ def test_wavelet_profiles_are_normalized(method, ny):
     data = np.exp(-0.5*((y-ny//2)/2)**2)*np.ones((1, 200))
     profile = method(data, np.zeros(data.shape, dtype=bool), 'bior5.5', 3)
     np.testing.assert_allclose(np.sum(profile, axis=0), 1.)
+
+
+@pytest.mark.parametrize('spec_hw, expected', [
+    ([10, 14, 2], [10, 12, 14]), ([10, 15, 2], [10, 12, 14]),
+    ([0.1, 0.3, 0.1], [0.1, 0.2, 0.3])])
+def test_aperture_list_does_not_exceed_stop(spec_hw, expected):
+    """Aperture lists should include stop but never go past it."""
+    meta = S3MetaClass(photometry=False, spec_hw=spec_hw, bg_hw=5, expand=1)
+    meta.setup_aperture_radii()
+    np.testing.assert_allclose(meta.spec_hw_range, expected)

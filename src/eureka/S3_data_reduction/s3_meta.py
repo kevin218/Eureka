@@ -6,6 +6,12 @@ from jwst.datamodels import JwstDataModel
 from ..lib.readECF import MetaClass
 
 
+def _inclusive_range(start, stop, step):
+    """Return start, start+step, ... without going past stop."""
+    # The small offset avoids losing stop to floating point round-off
+    return start + step*np.arange(int((stop-start)/step + 1e-6) + 1)
+
+
 class S3MetaClass(MetaClass):
     '''A class to hold Eureka! S3 metadata.
 
@@ -453,17 +459,13 @@ class S3MetaClass(MetaClass):
         # check for range of spectral apertures
         if self.photometry:
             if isinstance(self.photap, list):
-                self.spec_hw_range = np.arange(self.photap[0],
-                                               self.photap[1]+self.photap[2],
-                                               self.photap[2])
+                self.spec_hw_range = _inclusive_range(*self.photap)
             else:
                 self.spec_hw_range = np.array([self.photap])
             # Super sampling not supported for photometry
         else:
             if isinstance(self.spec_hw, list):
-                self.spec_hw_range = np.arange(self.spec_hw[0],
-                                               self.spec_hw[1]+self.spec_hw[2],
-                                               self.spec_hw[2])
+                self.spec_hw_range = _inclusive_range(*self.spec_hw)
             else:
                 self.spec_hw_range = np.array([self.spec_hw])
             # Increase relevant self parameter values
@@ -476,15 +478,11 @@ class S3MetaClass(MetaClass):
             if not isinstance(self.skyin, list):
                 self.skyin = [self.skyin]
             else:
-                self.skyin = np.arange(self.skyin[0],
-                                       self.skyin[1]+self.skyin[2],
-                                       self.skyin[2])
+                self.skyin = _inclusive_range(*self.skyin)
             if not isinstance(self.skywidth, list):
                 self.skywidth = [self.skywidth]
             else:
-                self.skywidth = np.arange(self.skywidth[0],
-                                          self.skywidth[1]+self.skywidth[2],
-                                          self.skywidth[2])
+                self.skywidth = _inclusive_range(*self.skywidth)
 
             self.bg_hw_range = []
             for skyin in self.skyin:
@@ -503,9 +501,7 @@ class S3MetaClass(MetaClass):
                     self.bg_hw_range.append(f'{skyin}_{skyout}')
         elif hasattr(self, 'bg_hw'):
             if isinstance(self.bg_hw, list):
-                self.bg_hw_range = np.arange(self.bg_hw[0],
-                                             self.bg_hw[1]+self.bg_hw[2],
-                                             self.bg_hw[2])
+                self.bg_hw_range = _inclusive_range(*self.bg_hw)
             else:
                 self.bg_hw_range = np.array([self.bg_hw])
             self.bg_hw_range *= self.expand
