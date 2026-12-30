@@ -116,13 +116,15 @@ def spec1D(spectra, meta, log, mask=None):
     # The cross correlation ignores masks, so interpolate over bad pixels
     spectra = np.ma.masked_invalid([fill_masked(s) for s in spectra])
 
-    if meta.drift_postclip is not None:
-        meta.drift_postclip = -meta.drift_postclip
+    # Do not edit meta, as this function is called for each aperture
+    drift_postclip = meta.drift_postclip
+    if drift_postclip is not None:
+        drift_postclip = -drift_postclip
     drift1d = np.zeros(meta.n_int)
     driftwidth = np.zeros(meta.n_int)
     driftmask = np.zeros(meta.n_int, dtype=bool)
     ref_spec = np.ma.copy(spectra[meta.drift_iref,
-                                  meta.drift_preclip:meta.drift_postclip])
+                                  meta.drift_preclip:drift_postclip])
     if meta.sub_continuum:
         # Subtract off the continuum as computed using a highpass filter
         ref_spec -= highpassfilt(ref_spec, meta.highpassWidth)
@@ -137,7 +139,7 @@ def spec1D(spectra, meta, log, mask=None):
         iterfn = tqdm(iterfn)
     for n in iterfn:
         fit_spec = np.ma.copy(spectra[n,
-                                      meta.drift_preclip:meta.drift_postclip])
+                                      meta.drift_preclip:drift_postclip])
         # Trim data to achieve accurate cross correlation without assumptions
         # over interesting region
         # http://stackoverflow.com/questions/15989384/cross-correlation-of-non-periodic-function-with-numpy

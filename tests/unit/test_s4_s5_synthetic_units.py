@@ -50,3 +50,18 @@ def test_limb_darkening_uses_upper_edge_of_each_channel(tmp_path):
                            spam_file=str(tmp_path/'spam.txt'))
     linear = generate_LD.spam_ld(meta)[0]
     np.testing.assert_allclose(linear[:, 0], [1.1, 2.1])
+
+
+def test_drift_measurement_does_not_modify_meta():
+    """The columns used should be the same for each aperture."""
+    x = np.arange(300)
+    spectrum = 1e6*(1-0.4*np.exp(-0.5*((x-100)/4)**2))
+    meta = SimpleNamespace(
+        drift_postclip=100, drift_preclip=0, n_int=3, drift_iref=-1,
+        sub_continuum=False, sub_mean=True, drift_range=11, drift_hw=5,
+        verbose=False, isplots_S4=0, nplots=0)
+    results = [drift.spec1D(np.tile(spectrum, (3, 1)), meta, LOG)[0]
+               for _ in range(2)]
+    assert meta.drift_postclip == 100
+    np.testing.assert_allclose(results[0], 0, atol=1e-3)
+    np.testing.assert_array_equal(results[0], results[1])
