@@ -1376,6 +1376,18 @@ ncpu
 ''''
 Integer. Sets the number of CPUs to use for multiprocessing Stage 5 fitting.
 
+channel_workers
+'''''''''''''''
+Integer. The number of wavelength channels to fit at the same time. The default of 1 fits the channels one after another, with ``ncpu`` CPUs for each fit.
+
+With a larger value, each channel is fitted in its own process with one CPU, so ``ncpu`` is only used for a white-light fit. If there are many channels, this uses the CPUs much better than ``ncpu`` does. A good value is the number of CPU cores which are available to the job, as long as there is enough memory for one process per core. The terminal then only shows which channels are finished; all other messages are in the log, in channel order.
+
+This requires ``fit_method`` to be ``[dynesty]`` and channels which are fitted independently. For all other fitters, for shared fits, and for ``multwhite`` fits, the setting is ignored and a note is added to the log. Every channel starts from the values in the EPF rather than from the result of the previous channel. Dynesty does not use these starting values, so this only changes the starting-point figure and the starting probability in the log.
+
+When resuming with ``dynesty_resume``, ``old_dynesty_checkpoint`` must be the folder which contains one checkpoint file per channel. If some channels had not started when the old run stopped, add them to ``skip_channels`` and fit them in a separate run.
+
+As with ``ncpu``, the script which runs Eureka! must protect its main code with ``if __name__ == '__main__':``, as is done in the ``run_eureka.py`` demo.
+
 allapers
 ''''''''
 Boolean to determine whether Stage 5 is run on all the apertures considered in Stage 4. If False, will just use the most recent output in the input directory.

@@ -11,7 +11,7 @@ from ..lib import manageevent as me
 from ..lib.readEPF import Parameters
 from ..lib.util import resolve_param_key
 from ..version import version
-from . import lightcurve
+from . import channel_pool, lightcurve
 from . import models as m
 from .s5_meta import S5MetaClass
 
@@ -230,6 +230,11 @@ def fitlc(eventlabel, ecf_path=None, s4_meta=None, input_meta=None):
             # make citations for current stage
             util.make_citations(meta, 5)
 
+            # The number of channels to fit at the same time
+            nworkers = channel_pool.get_nworkers(meta, chanrng, log)
+            if nworkers > 1 and meta.dynesty_resume:
+                channel_pool.check_old_checkpoints(meta, lc.mask.values)
+
             # If any of the parameters' ptypes are set to 'white_free', enforce
             # a Gaussian prior based on a white-light light curve fit. If any
             # are 'white_fixed' freeze them to the white-light curve best fit
@@ -429,6 +434,29 @@ def fitlc(eventlabel, ecf_path=None, s4_meta=None, input_meta=None):
                 log.writelog('Saving results')
                 me.saveevent(meta, (meta.outputdir+'S5_'+meta.eventlabel +
                                     "_Meta_Save"), save=[])
+
+            # Fit several independent channels at the same time
+            elif nworkers > 1:
+                light_curves = {}
+                for channel in range(chanrng):
+                    if channel not in meta.skip_channels:
+                        time_temp, flux, flux_err = get_channel_data(
+                            meta, lc, time, channel)
+                        light_curves[channel] = {
+                            'time': time_temp, 'flux': flux,
+                            'flux_err': flux_err}
+
+                for channel in channel_pool.fit_channels(
+                        fit_channel, meta, log, chanrng, nworkers,
+                        light_curves, eventlabel=eventlabel, params=params,
+                        longparamlist=longparamlist, time_units=time_units,
+                        paramtitles=paramtitles, freenames=freenames,
+                        chanrng=chanrng, ldcoeffs=ld_coeffs, xpos=xpos,
+                        ypos=ypos, xwidth=xwidth, ywidth=ywidth):
+                    # Save results
+                    log.writelog('Saving results', mute=(not meta.verbose))
+                    me.saveevent(meta, (meta.outputdir+'S5_'+meta.eventlabel +
+                                        "_Meta_Save"), save=[])
             else:
                 for channel in range(chanrng):
                     if channel in meta.skip_channels:
@@ -439,20 +467,8 @@ def fitlc(eventlabel, ecf_path=None, s4_meta=None, input_meta=None):
                         log.writelog(f"\nStarting Channel {channel} of "
                                      f"{chanrng}\n")
 
-                    # Get the flux and error measurements for
-                    # the current channel
-                    mask = lc.mask.values[channel, :]
-                    flux = np.ma.masked_where(mask,
-                                              lc.data.values[channel, :])
-                    flux_err = np.ma.masked_where(mask,
-                                                  lc.err.values[channel, :])
-                    time_temp = np.ma.masked_where(mask, time)
-
-                    # Normalize flux and uncertainties to avoid large
-                    # flux values
-                    flux, flux_err = util.normalize_spectrum(
-                        meta, flux, flux_err,
-                        scandir=getattr(lc, 'scandir', None))
+                    time_temp, flux, flux_err = get_channel_data(
+                        meta, lc, time, channel)
 
                     meta, params = fit_channel(meta, time_temp, flux, channel,
                                                flux_err, eventlabel, params,
@@ -473,6 +489,41 @@ def fitlc(eventlabel, ecf_path=None, s4_meta=None, input_meta=None):
             log.closelog()
 
     return meta
+
+
+def get_channel_data(meta, lc, time, channel):
+    """Get the light curve of one channel.
+
+    Parameters
+    ----------
+    meta : eureka.lib.readECF.MetaClass
+        The metadata object.
+    lc : xarray.Dataset
+        The Stage 4 light curves of all channels.
+    time : ndarray
+        The time array.
+    channel : int
+        The channel number.
+
+    Returns
+    -------
+    time : ndarray
+        The time array with the channel's mask.
+    flux : ndarray
+        The normalized flux.
+    flux_err : ndarray
+        The normalized uncertainty on each data point.
+    """
+    # Get the flux and error measurements for the current channel
+    mask = lc.mask.values[channel, :]
+    flux = np.ma.masked_where(mask, lc.data.values[channel, :])
+    flux_err = np.ma.masked_where(mask, lc.err.values[channel, :])
+    time = np.ma.masked_where(mask, time)
+
+    # Normalize flux and uncertainties to avoid large flux values
+    flux, flux_err = util.normalize_spectrum(
+        meta, flux, flux_err, scandir=getattr(lc, 'scandir', None))
+    return time, flux, flux_err
 
 
 def _load_ld_coeffs(filename):

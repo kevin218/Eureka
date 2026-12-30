@@ -3,6 +3,7 @@
 # Stage 5 Documentation: https://eurekadocs.readthedocs.io/en/latest/ecf.html#stage-5
 
 ncpu            4 # The number of CPU threads to use when running emcee or dynesty in parallel
+channel_workers 1 # The number of channels to fit at the same time, with one CPU each (requires fit_method to be [dynesty])
 
 multwhite		False  # Are you simultaneously fitting multiple white lightcurves? (if so, use inputdirlist and see docs)
 
