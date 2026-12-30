@@ -93,3 +93,12 @@ def test_load_model_removes_existing_scaling(tmp_path, scalar, stored):
     x, y = s6_spectra.load_model(meta, LOG, units.THz)
     np.testing.assert_allclose(y, 1e4)
     np.testing.assert_allclose(x, [299.792458, 149.896229])
+
+
+def test_timescale_uncertainties_are_not_swapped():
+    """The lower error of 1/r should come from the upper error of r."""
+    meta = SimpleNamespace(spectrum_median=np.array([2.]),
+                           spectrum_err=np.array([[0.5], [2.]]))
+    meta = s6_spectra.compute_timescale(meta)
+    np.testing.assert_allclose(meta.spectrum_median, 0.5)
+    np.testing.assert_allclose(meta.spectrum_err, [[0.25], [1/1.5-0.5]])

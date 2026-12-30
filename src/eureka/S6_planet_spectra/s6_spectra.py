@@ -644,10 +644,11 @@ def compute_timescale(meta):
     if not np.all(np.isnan(meta.spectrum_err)):
         lower = meta.spectrum_err[0, :]
         upper = meta.spectrum_err[1, :]
-        lower = 1/(median-lower) - 1/median
-        upper = 1/median - 1/(median+upper)
-        meta.spectrum_err = np.append(lower.reshape(1, -1),
-                                      upper.reshape(1, -1), axis=0)
+        # The upper error on the rate gives the lower error on the timescale
+        timescale_lower = 1/median - 1/(median+upper)
+        timescale_upper = 1/(median-lower) - 1/median
+        meta.spectrum_err = np.append(timescale_lower.reshape(1, -1),
+                                      timescale_upper.reshape(1, -1), axis=0)
     meta.spectrum_median = 1/median
 
     return meta
