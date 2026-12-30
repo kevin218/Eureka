@@ -152,10 +152,14 @@ def plot_spectra(eventlabel, ecf_path=None, s5_meta=None, input_meta=None):
             # FINDME: For now this is assuming that the data is in units of
             # microns We should add something to S3 that notes what the units
             # of the wavelength were in the FITS file
-            meta.wavelengths *= units.um.to(meta.x_unit,
-                                            equivalencies=units.spectral())
-            meta.wave_errs *= units.um.to(meta.x_unit,
-                                          equivalencies=units.spectral())
+            # Convert the values and not just the unit, since frequencies and
+            # energies are inversely proportional to the wavelength
+            meta.wavelengths = (meta.wavelengths*units.um).to_value(
+                meta.x_unit, equivalencies=units.spectral())
+            edges = [(np.array(edge)*units.um).to_value(
+                meta.x_unit, equivalencies=units.spectral())
+                for edge in (meta.wave_low, meta.wave_hi)]
+            meta.wave_errs = np.abs(edges[1]-edges[0])/2
             physical_type = str(meta.x_unit.physical_type).title()
             if physical_type == 'Length':
                 physical_type = 'Wavelength'
@@ -1851,9 +1855,8 @@ def load_model(meta, log, x_unit):
     model_path = os.path.join(meta.topdir, *meta.model_spectrum.split(os.sep))
     model_x, model_y = np.loadtxt(model_path, delimiter=meta.model_delimiter).T
     # Convert model_x_unit to x_unit if needed
-    model_x_unit = getattr(units, meta.model_x_unit)
-    model_x_unit = model_x_unit.to(x_unit, equivalencies=units.spectral())
-    model_x *= model_x_unit
+    model_x = (model_x*getattr(units, meta.model_x_unit)).to_value(
+        x_unit, equivalencies=units.spectral())
     # Figure out if model needs to be converted to Rp/Rs
     sqrt_model = ((meta.model_y_param[:2] == 'rp'
                    and meta.model_y_param[-2:] == '^2')
@@ -2047,7 +2050,7 @@ def transit_latex_table(meta, log):
         if meta.x_unit == 'um':
             xunit = '$\\mu$m'
         else:
-            xunit = meta.xunit
+            xunit = str(meta.x_unit)
         if meta.y_label_unit == '':
             y_unit = ''
         else:

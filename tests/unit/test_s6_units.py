@@ -2,10 +2,11 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from astropy import units
 
 from eureka.lib import astropytable
-from eureka.S6_planet_spectra import s6_spectra
+from eureka.S6_planet_spectra import plots_s6, s6_spectra
 
 LOG = SimpleNamespace(writelog=lambda *args, **kwargs: None)
 
@@ -21,15 +22,42 @@ def _meta(**kwargs):
     return SimpleNamespace(**values)
 
 
-def test_latex_table_scales_uncertainties(tmp_path):
+@pytest.mark.parametrize('x_unit', ['um', 'nm', 'Hz'])
+def test_latex_table_scales_uncertainties(tmp_path, x_unit):
     """The LaTeX uncertainties should have the same scaling as the values."""
     filename = str(tmp_path/'S6_Table_Save.txt')
     astropytable.savetable_S6(filename, 'rp^2', np.array([1.5]),
                               np.array([0.5]), np.array([0.0123]),
                               np.array([[41e-6], [57e-6]]))
-    meta = _meta(tab_filename_s6=filename, x_unit=units.um)
+    meta = _meta(tab_filename_s6=filename, x_unit=getattr(units, x_unit))
     s6_spectra.transit_latex_table(meta, LOG)
     with open(meta.tab_filename_s6_latex) as file:
         table = file.read()
     assert '1.50 & 12300^{+57}_{-41}\\\\' in table
     assert table.count('$') % 2 == 0
+
+
+def test_plot_spectrum_shows_model_for_descending_frequency_axis(tmp_path):
+    """Model selection should work when x decreases (e.g. frequency units)."""
+    import matplotlib.pyplot as plt
+    (tmp_path / 'figs').mkdir()
+    meta = _meta(
+        wavelengths=np.array([250.0, 150.0]),
+        wave_errs=np.array([25.0, 25.0]),
+        spectrum_median=np.array([0.01, 0.012]),
+        spectrum_err=np.array([[1e-4, 1e-4], [1e-4, 1e-4]]),
+        model_zorder=1, isplots_S6=1, hide_plots=True, testing_S6=True,
+        outputdir=f'{tmp_path}/', eventlabel='syn', expand=1, spec_hw=3,
+        bg_hw=6, y_param_basic='rp^2', y_label='Depth',
+        y_label_unit=' (ppm)', model_y_param='rp^2',
+    )
+    model_x = np.array([260.0, 200.0, 140.0])
+    model_y = np.array([1e4, 1.1e4, 1.2e4])
+    plt.close('all')
+    plots_s6.plot_spectrum(meta, model_x, model_y, 1e6, 'Depth',
+                           'Frequency (THz)')
+    ax = plt.gcf().axes[0]
+    red_lines = [line for line in ax.lines if line.get_color() == 'r']
+    assert len(red_lines) >= 1
+    assert len(red_lines[0].get_xdata()) == 3
+    plt.close('all')
