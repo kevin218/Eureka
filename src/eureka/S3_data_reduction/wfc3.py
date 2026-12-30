@@ -1066,31 +1066,31 @@ def correct_drift2D(data, meta, log, m):
         # the reference image)
         # "Measures the amount im2 is offset from im1 (i.e., shift im2 by
         # -1 * these #'s to match im1)"
-        data.flux[n] = spline((iy-drift2D[n, 1] +
+        data.flux[n] = spline((iy+drift2D[n, 1] -
                                drift2D_int[n, 1]).flatten(),
-                              (ix-drift2D[n, 0] +
+                              (ix+drift2D[n, 0] -
                                drift2D_int[n, 0]).flatten())
         # Need to be careful with shifting the mask. Do the shifting, and
         # mask whichever pixel was closest to the one that had been masked
         spline = spi.RectBivariateSpline(iy, ix, data.mask[n].data.astype(int),
                                          kx=kx, ky=ky, s=0)
-        mask_temp = spline((iy-drift2D[n, 1] +
+        mask_temp = spline((iy+drift2D[n, 1] -
                             drift2D_int[n, 1]).flatten(),
-                           (ix-drift2D[n, 0] +
+                           (ix+drift2D[n, 0] -
                             drift2D_int[n, 0]).flatten())
         # Fractional masking won't work - make sure it is all boolean
         data.mask[n] = np.round(mask_temp).astype(bool)
         spline = spi.RectBivariateSpline(iy, ix, data.variance[n], kx=kx,
                                          ky=ky, s=0)
-        data.variance[n] = spline((iy-drift2D[n, 1] +
+        data.variance[n] = spline((iy+drift2D[n, 1] -
                                    drift2D_int[n, 1]).flatten(),
-                                  (ix-drift2D[n, 0] +
+                                  (ix+drift2D[n, 0] -
                                    drift2D_int[n, 0]).flatten())
         spline = spi.RectBivariateSpline(iy, ix, data.bg[n], kx=kx,
                                          ky=ky, s=0)
-        data.bg[n] = spline((iy-drift2D[n, 1] +
+        data.bg[n] = spline((iy+drift2D[n, 1] -
                              drift2D_int[n, 1]).flatten(),
-                            (ix-drift2D[n, 0] +
+                            (ix+drift2D[n, 0] -
                              drift2D_int[n, 0]).flatten())
 
     return data, meta, log

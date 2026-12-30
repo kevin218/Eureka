@@ -147,7 +147,10 @@ def BGsubtraction(data, meta, log, m, isplots=0, group=None):
                 data['skylev'][:, :, k] = data.bg[:, meta.src_ypos[k], :, k]
                 bg_inds[:, meta.bg_y1[k]:meta.bg_y2[k], :, k] = True
         bg_data = np.ma.masked_where(bg_inds, data.flux, copy=True)
-        bg_data = (np.ma.std(bg_data, axis=1))/np.sqrt(np.sum(~bg_inds))
+        # Uncertainty on the mean background level of each column
+        nbg = np.ma.masked_equal(np.sum(~bg_inds, axis=1), 0)
+        bg_data = np.ma.filled(np.ma.std(bg_data, axis=1)/np.ma.sqrt(nbg),
+                               np.nan)
         data['skyerr'] = (coords, bg_data)
         data['skyerr'].attrs['flux_units'] = data['flux'].attrs['flux_units']
 

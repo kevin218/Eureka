@@ -200,7 +200,8 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                 istart = 0
 
             # Group files into batches
-            if meta.nfiles == 1 and meta.nfiles > 1 and meta.indep_batches:
+            if (meta.nfiles == 1 and meta.num_data_files > 1 and
+                    meta.indep_batches):
                 log.writelog('WARNING: You have selected non-ideal settings '
                              'with indep_batches = True and nfiles = 1.'
                              'If your computer has enough RAM to '
@@ -246,9 +247,9 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                     saved_photometric_profile = None
                     saved_wfc3_median_profiles = {}
 
-                first_file = m*meta.files_per_batch
+                first_file = istart + m*meta.files_per_batch
                 last_file = min([meta.num_data_files,
-                                 (m+1)*meta.files_per_batch])
+                                 first_file + meta.files_per_batch])
                 nfiles = last_file-first_file
 
                 # Report progress
@@ -267,8 +268,8 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                 for i in range(first_file, last_file):
                     # Keep track if this is the first file - otherwise
                     # MIRI will keep swapping x and y windows
-                    meta.firstFile = m == 0 and i == 0
-                    meta.firstInBatch = i == 0
+                    meta.firstFile = m == 0 and i == first_file
+                    meta.firstInBatch = i == first_file
                     if i == last_file-1:
                         end = '\n'
                     else:
@@ -336,8 +337,6 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
                     meta.bg_dir = 'RxR'
                     data = bg.BGsubtraction(data, meta, log,
                                             m, meta.isplots_S3)
-                    meta.bg_row_by_row = False
-                    meta.bg_deg = None
                 # Specify direction = CxC to perform standard BG subtraction
                 # later on in Stage 3. This needs to be set independent of
                 # having performed RxR BG subtraction.
@@ -436,13 +435,20 @@ def reduce(eventlabel, ecf_path=None, s2_meta=None, input_meta=None):
 
                     # Perform outlier rejection of bg pix along time axis
                     meta.bg_y2 = meta.src_ypos + meta.bg_hw + 1
-                    meta.bg_y1 = meta.src_ypos - meta.bg_hw
+                    # A negative index would wrap around to the other edge
+                    meta.bg_y1 = np.maximum(meta.src_ypos - meta.bg_hw, 0)
                     if not meta.ff_outlier and not meta.skip_bg:
                         data = inst.flag_bg(data, meta, log)
 
-                    # Do the background subtraction
+                    # Do the background subtraction. Skip the CxC step if RxR
+                    # was already run, but keep the ECF settings so that
+                    # RxR is repeated for the remaining batches.
+                    bg_deg = meta.bg_deg
+                    if meta.bg_row_by_row:
+                        meta.bg_deg = None
                     data = bg.BGsubtraction(data, meta, log,
                                             m, meta.isplots_S3)
+                    meta.bg_deg = bg_deg
 
                     # Calulate and correct for 2D drift
                     if hasattr(inst, 'correct_drift2D'):

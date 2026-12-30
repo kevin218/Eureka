@@ -308,6 +308,10 @@ def straighten_trace(data, meta, log, m):
     # Mask trace regions from other orders
     data = mask_other_orders(data, meta)
 
+    # Only keep the orders to be reduced, as the steps below select each order
+    # by its position in meta.orders
+    data = data.sel(order=list(meta.orders))
+
     for k, order in enumerate(meta.orders):
         log.writelog(f'  Correcting curvature for order {order} and ' +
                      f'bringing the trace to row {meta.src_ypos[k]}... ',
@@ -677,7 +681,8 @@ def calibrated_spectra(data, meta, log):
         # Apply conversion and sensitivity curve
         data['flux'].sel(order=order).data *= 1e3*conversion*sensitivity
         data['err'].sel(order=order).data *= 1e3*conversion*sensitivity
-        data['v0'].sel(order=order).data *= 1e3*conversion*sensitivity
+        # v0 is a variance, so square the conversion
+        data['v0'].sel(order=order).data *= (1e3*conversion*sensitivity)**2
 
     # Update units
     data['flux'].attrs["flux_units"] = 'mJy'
