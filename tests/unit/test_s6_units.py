@@ -102,3 +102,14 @@ def test_timescale_uncertainties_are_not_swapped():
     meta = s6_spectra.compute_timescale(meta)
     np.testing.assert_allclose(meta.spectrum_median, 0.5)
     np.testing.assert_allclose(meta.spectrum_err, [[0.25], [1/1.5-0.5]])
+
+
+def test_scale_height_does_not_change_reference_radius():
+    """Repeated calls should return the same reference radius."""
+    meta = _meta(planet_Rad=1., planet_R0=1., star_Rad=1., planet_Mass=1.,
+                 planet_Teq=1000., planet_mu=2.3)
+    first = s6_spectra.compute_scale_height(meta, LOG)
+    second = s6_spectra.compute_scale_height(meta, LOG)
+    assert first == second
+    assert first[1] == pytest.approx(0.10276, rel=1e-3)
+    assert meta.planet_R0 == 1.

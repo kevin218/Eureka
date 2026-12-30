@@ -391,10 +391,10 @@ def plot_spectra(eventlabel, ecf_path=None, s5_meta=None, input_meta=None):
                                 and meta.y_param[:2] == 'rp')
                 if make_fig6301:
                     # Make spectrum plot with scale height on the 2nd y-axis
-                    scale_height = compute_scale_height(meta, log)
+                    scale_height, planet_R0 = compute_scale_height(meta, log)
                     plots.plot_spectrum(meta, model_x, model_y, meta.y_scalar,
                                         meta.y_label, meta.xlabel,
-                                        scale_height, meta.planet_R0)
+                                        scale_height, planet_R0)
 
                 save_table(meta, log)
 
@@ -1766,8 +1766,10 @@ def compute_scale_height(meta, log):
 
     Returns
     -------
-    meta : eureka.lib.readECF.MetaClass
-        The updated meta data object.
+    scale_height : float
+        The scale height in units of the stellar radius.
+    planet_R0 : float
+        The reference radius in units of the stellar radius, or None.
     """
     if meta.planet_Rad is None:
         meta.planet_Rad = meta.spectrum_median
@@ -1777,9 +1779,11 @@ def compute_scale_height(meta, log):
         meta.planet_Rad = np.nanmean(meta.planet_Rad)
         meta.planet_Rad *= (meta.star_Rad*constants.R_sun /
                             constants.R_jup).si.value
-    if meta.planet_R0 is not None:
-        meta.planet_R0 *= (constants.R_jup/(meta.star_Rad *
-                                            constants.R_sun)).si.value
+    planet_R0 = meta.planet_R0
+    if planet_R0 is not None:
+        # Do not edit meta, as this function is called for each y_param
+        planet_R0 = planet_R0*(constants.R_jup/(meta.star_Rad *
+                                                constants.R_sun)).si.value
     meta.planet_g = ((constants.G*meta.planet_Mass*constants.M_jup) /
                      (meta.planet_Rad*constants.R_jup)**2).si.value
     log.writelog(f'  Calculated g={np.round(meta.planet_g, 2)} m/s^2 '
@@ -1796,7 +1800,7 @@ def compute_scale_height(meta, log):
     scale_height /= meta.star_Rad*constants.R_sun
     scale_height = scale_height.si.value
 
-    return scale_height
+    return scale_height, planet_R0
 
 
 def load_specific_s5_meta_info(meta):
