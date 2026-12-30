@@ -316,19 +316,18 @@ def circle_overlap(xpx, ypx, position, a, b=0, theta=0):
         The fractional area of the circle or ellipse that overlaps with the
         pixel.
     """
-    xmin, ymin = transform_pixels(xpx-0.5, ypx-0.5, position, a, b, theta)
-    xmax, ymax = transform_pixels(xpx+0.5, ypx+0.5, position, a, b, theta)
-    r = 1  # We've just scaled the pixels
-
+    # Transform all four corners, since rotated pixels are not aligned with
+    # the axes of the ellipse
     pixel_polygon = Polygon([
-        (xmin, ymin), (xmin, ymax), (xmax, ymax), (xmax, ymin)])
-    circle = Point(0, 0).buffer(r)
+        transform_pixels(xpx+dx, ypx+dy, position, a, b, theta)
+        for dx, dy in [(-0.5, -0.5), (-0.5, 0.5), (0.5, 0.5), (0.5, -0.5)]])
+    r = 1  # We've just scaled the pixels
+    circle = Point(0, 0).buffer(r, 64)
     intersection = pixel_polygon.intersection(circle)
     if intersection.is_empty:
         return 0.0
     else:
-        pixel_area = (xmax-xmin)*(ymax-ymin)
-        return intersection.area/pixel_area
+        return intersection.area/pixel_polygon.area
 
 
 def rectangle_overlap(xpx, ypx, position, a, b=0, theta=0):

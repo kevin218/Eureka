@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import xarray as xr
+from photutils.aperture import EllipticalAperture
 
 from eureka.lib import apphot
 from eureka.S3_data_reduction import nircam
@@ -99,3 +100,14 @@ def test_optimal_rectangular_sky_annulus_uses_half_widths():
     result, _ = apphot.optphot(data, _meta(**meta), 0, None)
     assert result.nskypix.values[0] == reference.nskypix.values[0]
     assert result.skylev.values[0] == pytest.approx(20., abs=0.1)
+
+
+@pytest.mark.parametrize('theta', [0, 30, 45, 90])
+def test_exact_weights_of_rotated_ellipse(theta):
+    """Exact pixel weights should agree with photutils for any rotation."""
+    y, x = np.mgrid[:41, :41]
+    weights = np.vectorize(lambda xpx, ypx: apphot.circle_overlap(
+        xpx, ypx, [20, 20], 12, 6, theta))(x, y)
+    aperture = EllipticalAperture((20, 20), 12, 6, theta=np.deg2rad(theta))
+    expected = aperture.to_mask(method='exact').to_image((41, 41))
+    np.testing.assert_allclose(weights, expected, atol=2e-3)
