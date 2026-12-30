@@ -1,0 +1,42 @@
+"""Focused tests of Stage 4 and 5 helpers with small synthetic inputs."""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from eureka.S4_generate_lightcurves import drift
+
+LOG = SimpleNamespace(writelog=lambda *args, **kwargs: None)
+
+
+@pytest.mark.parametrize('bad_value', [np.nan, 1e9])
+def test_drift_correction_ignores_and_moves_masked_columns(bad_value):
+    """Masked columns should not affect the other columns."""
+    x = np.arange(100)
+    flux = 1 + 0.1*np.sin(x/7)
+    flux[40] = bad_value
+    mask = x == 40
+    optspec, opterr, optmask = drift.shift_spectrum(
+        flux, np.ones(100), mask, 2.)
+    np.testing.assert_array_equal(np.flatnonzero(optmask), [38, 98, 99]
+                                  if optmask[-1] else [38])
+    np.testing.assert_allclose(optspec[:90], 1 + 0.1*np.sin((x[:90]+2)/7),
+                               atol=1e-5)
+    np.testing.assert_allclose(opterr, 1)
+
+
+def test_drift_measurement_ignores_masked_hot_column():
+    """A masked hot column should not bias the 1D cross-correlation drift."""
+    x = np.arange(200)
+    shifts = np.array([0.0, 0.3, -0.4])
+    spectra = np.array([1e6*(1 - 0.3*np.exp(-0.5*((x - 100 - s)/5)**2))
+                        for s in shifts])
+    mask = np.zeros(spectra.shape, dtype=bool)
+    mask[:, 70] = True
+    spectra[:, 70] = 2e6
+    meta = SimpleNamespace(
+        drift_postclip=None, drift_preclip=0, n_int=3, drift_iref=0,
+        sub_continuum=False, sub_mean=True, drift_range=11, drift_hw=5,
+        verbose=False, isplots_S4=0, nplots=0)
+    measured = drift.spec1D(spectra, meta, LOG, mask=mask)[0]
+    np.testing.assert_allclose(measured, shifts, atol=0.02)

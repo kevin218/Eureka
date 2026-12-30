@@ -1,4 +1,5 @@
 import numpy as np
+import scipy.interpolate as spi
 import scipy.signal as sps
 from astropy.convolution import Box1DKernel, convolve
 from tqdm import tqdm
@@ -29,6 +30,61 @@ def highpassfilt(signal, highpassWidth):
     return convolve(signal, g, boundary='extend')
 
 
+def fill_masked(spectrum):
+    """Linearly interpolate over the masked pixels of a 1D spectrum.
+
+    Parameters
+    ----------
+    spectrum : np.ma.MaskedArray (1D)
+        The spectrum with bad pixels masked.
+
+    Returns
+    -------
+    ndarray (1D)
+        The spectrum without gaps, or NaNs if all pixels are masked.
+    """
+    good = ~np.ma.getmaskarray(spectrum)
+    x = np.arange(len(spectrum))
+    if not np.any(good):
+        return np.full(len(spectrum), np.nan)
+    return np.interp(x, x[good], np.ma.getdata(spectrum)[good])
+
+
+def shift_spectrum(optspec, opterr, optmask, shift):
+    """Resample a spectrum and its uncertainty to correct for a drift.
+
+    Parameters
+    ----------
+    optspec : ndarray (1D)
+        The flux of each detector column.
+    opterr : ndarray (1D)
+        The uncertainty of each detector column.
+    optmask : ndarray (1D)
+        Outlier mask, where True values are masked.
+    shift : float
+        The measured drift of the spectrum in pixels.
+
+    Returns
+    -------
+    optspec : ndarray (1D)
+        The drift-corrected flux.
+    opterr : ndarray (1D)
+        The drift-corrected uncertainty.
+    optmask : ndarray (1D)
+        The mask, moved by the drift rounded to the nearest pixel.
+    """
+    x = np.arange(len(optspec))
+    # Bad pixels must not enter the splines, not even with zero weight
+    good = ~(optmask.astype(bool) | ~np.isfinite(optspec)
+             | ~np.isfinite(opterr))
+    if np.sum(good) < 4 or not np.isfinite(shift):
+        return optspec, opterr, np.ones(len(x), dtype=bool)
+    newspec = spi.UnivariateSpline(x[good], optspec[good], k=3, s=0)(x+shift)
+    newerr = spi.UnivariateSpline(x[good], opterr[good], k=3, s=0)(x+shift)
+    newmask = np.interp(x+shift, x, (~good).astype(float)) >= 0.5
+    return newspec, newerr, newmask
+
+
 def spec1D(spectra, meta, log, mask=None):
     '''Measures the 1D spectrum drift over all integrations.
 
@@ -57,6 +113,8 @@ def spec1D(spectra, meta, log, mask=None):
     '''
     spectra = np.ma.masked_invalid(np.ma.copy(spectra))
     spectra = np.ma.masked_where(mask, spectra)
+    # The cross correlation ignores masks, so interpolate over bad pixels
+    spectra = np.ma.masked_invalid([fill_masked(s) for s in spectra])
 
     if meta.drift_postclip is not None:
         meta.drift_postclip = -meta.drift_postclip
