@@ -75,8 +75,9 @@ def apphot(data, meta, i):
 
     # SKY
     # make sky annulus mask (True outside annulus, False inside annulus)
-    skyann = ~np.logical_and(apFunc(iskyout, ictr, isz),
-                             apFunc(iskyin, ictr, isz))
+    # apFunc returns True for pixels outside of the given radius
+    skyann = np.logical_or(apFunc(iskyout, ictr, isz),
+                           ~apFunc(iskyin, ictr, isz))
 
     # combine masks to mask all bad pixels and pixels outside annulus
     # flag NaNs to eliminate them and any pixels with zero or negative errors
@@ -88,8 +89,8 @@ def apphot(data, meta, i):
     szsky = (int(np.ceil(iskyout))*2+3)*np.array([1, 1], dtype=int)
     ctrsky = (ictr % 1)+np.ceil(iskyout)+1
     # nskyideal = all pixels in sky
-    nskyideal = (np.sum(~np.logical_and(
-        apFunc(iskyout, ctrsky, szsky), apFunc(iskyin, ctrsky, szsky)))
+    nskyideal = (np.sum(~np.logical_or(
+        apFunc(iskyout, ctrsky, szsky), ~apFunc(iskyin, ctrsky, szsky)))
         / meta.expand**2)
 
     if nskypix == 0:  # no good pixels in sky?
@@ -135,13 +136,13 @@ def apphot(data, meta, i):
                         ctr_x-betahw:ctr_x+betahw+1]
 
         # Subtract the background
-        betabox -= skylev
+        betabox = betabox - skylev
 
         # beta = sum(I(i))^2 / sum(I(i)^2) see details in link describing the
         # noise pixels: https://irachpp.spitzer.caltech.edu/page/noisepix
         beta = np.sum(betabox)**2/np.sum(betabox**2)
 
-        iphotap += meta.expand*(np.sqrt(beta)+meta.photap)
+        iphotap += meta.expand*np.sqrt(beta)
 
         # Return aperture size used for beta.
         betaper = iphotap
@@ -193,7 +194,9 @@ def apphot(data, meta, i):
     # Sky error still contributes.
     apunc[apuncNan] = 0
     apunc[apmsk] = 0
-    aperr = np.sqrt(np.nansum(apunc**2) + (np.size(aploc)*skyerr**2))
+    # The same sky level is subtracted from every pixel, so its error adds
+    # up linearly over the aperture.
+    aperr = np.sqrt(np.nansum(apunc**2) + (nappix*skyerr*meta.expand)**2)
 
     # Expand correction.  We overcount by expand^2, but that's
     # inside sqrt:
@@ -313,19 +316,18 @@ def circle_overlap(xpx, ypx, position, a, b=0, theta=0):
         The fractional area of the circle or ellipse that overlaps with the
         pixel.
     """
-    xmin, ymin = transform_pixels(xpx-0.5, ypx-0.5, position, a, b, theta)
-    xmax, ymax = transform_pixels(xpx+0.5, ypx+0.5, position, a, b, theta)
-    r = 1  # We've just scaled the pixels
-
+    # Transform all four corners, since rotated pixels are not aligned with
+    # the axes of the ellipse
     pixel_polygon = Polygon([
-        (xmin, ymin), (xmin, ymax), (xmax, ymax), (xmax, ymin)])
-    circle = Point(0, 0).buffer(r)
+        transform_pixels(xpx+dx, ypx+dy, position, a, b, theta)
+        for dx, dy in [(-0.5, -0.5), (-0.5, 0.5), (0.5, 0.5), (0.5, -0.5)]])
+    r = 1  # We've just scaled the pixels
+    circle = Point(0, 0).buffer(r, 64)
     intersection = pixel_polygon.intersection(circle)
     if intersection.is_empty:
         return 0.0
     else:
-        pixel_area = (xmax-xmin)*(ymax-ymin)
-        return intersection.area/pixel_area
+        return intersection.area/pixel_polygon.area
 
 
 def rectangle_overlap(xpx, ypx, position, a, b=0, theta=0):
@@ -469,10 +471,11 @@ def optphot(data, meta, i, saved_photometric_profile):
     elif meta.aperture_shape == 'rectangle':
         # Sky annulus has the same aspect ratio and orientation as source aper
         theta = meta.photap_theta*np.pi/180
-        sky_annul = RectangularAnnulus(position, meta.skyin, meta.skyout,
-                                       meta.skyout*(meta.photap_b/meta.photap),
-                                       meta.skyin*(meta.photap_b/meta.photap),
-                                       theta)
+        skyin_b = meta.skyin*(meta.photap_b/meta.photap)
+        skyout_b = meta.skyout*(meta.photap_b/meta.photap)
+        # RectangularAnnulus takes full widths instead of half-widths
+        sky_annul = RectangularAnnulus(position, 2*meta.skyin, 2*meta.skyout,
+                                       2*skyout_b, 2*skyin_b, theta)
     else:
         raise ValueError(f'Unknown aperture_shape "{meta.aperture_shape}"')
 
@@ -488,8 +491,8 @@ def optphot(data, meta, i, saved_photometric_profile):
 
     # Compute the total source flux
     aplev = np.ma.sum(flux*profile)/np.sum(good_pixels*profile)*nappix
-    aperr = (1/np.sqrt(np.ma.sum(1/derr**2*good_pixels*profile))
-             * np.sqrt(nappix/np.sum(good_pixels*profile)))
+    aperr = (np.ma.sqrt(np.ma.sum((derr*profile)**2))
+             / np.sum(good_pixels*profile)*nappix)
 
     if not meta.skip_apphot_bg:
         # Compute the sky flux per pixel
@@ -503,8 +506,8 @@ def optphot(data, meta, i, saved_photometric_profile):
                         / np.sum(good_pixels*profile)*nappix)
         aplev -= skylev_total
 
-        # Add the skyerr to the aperr in quadrature
-        aperr = np.sqrt(aperr**2 + nappix*skyerr**2)
+        # Add the error on the total subtracted sky level in quadrature
+        aperr = np.sqrt(aperr**2 + (nappix*skyerr)**2)
 
     # Store the results in the data object
     data['aplev'][i] = aplev
@@ -609,8 +612,8 @@ def photutils_apphot(data, meta, i):
         # Subtract the sky level that fell within the source aperture
         aplev -= skylev*nappix
 
-        # Add the skyerr to the aperr in quadrature
-        aperr = np.sqrt(aperr**2 + nappix*skyerr**2)
+        # Add the error on the total subtracted sky level in quadrature
+        aperr = np.sqrt(aperr**2 + (nappix*skyerr)**2)
 
     if meta.skip_apphot_bg:
         # Make sure these are still computed/stored

@@ -1,4 +1,6 @@
 # NIRCam specific rountines go here
+import re
+
 import astraeus.xarrayIO as xrio
 import numpy as np
 from astropy.io import fits
@@ -135,6 +137,14 @@ def read(filename, data, meta, log):
         elif meta.filter in ['WLP4', 'F212N']:
             wave_1d = np.ones_like(sci[0, 0]) * 2.121
             meta.phot_wave = 2.121
+        else:
+            # Use the nominal wavelength in the filter name (e.g. F200W)
+            match = re.search(r'F(\d+)', meta.filter)
+            if match is None:
+                raise ValueError(
+                    f'Unknown NIRCam photometry filter "{meta.filter}".')
+            meta.phot_wave = int(match.group(1))/100
+            wave_1d = np.ones_like(sci[0, 0]) * meta.phot_wave
 
     # Record integration mid-times in BMJD_TDB
     if meta.time_file is not None:
@@ -555,6 +565,18 @@ def do_oneoverf_corr(data, meta, i, star_pos_x, log):
     # Array with bools checking if column should be used for
     # background subtraction
 
+    # Do odd even column subtraction. This must happen before the background
+    # columns are copied below, otherwise the mean background level would be
+    # subtracted twice.
+    odd_cols = data.flux.values[i, :, ::2]
+    even_cols = data.flux.values[i, :, 1::2]
+    use_cols_odd = use_cols[::2]
+    use_cols_even = use_cols[1::2]
+    odd_median = np.nanmedian(odd_cols[:, use_cols_odd])
+    even_median = np.nanmedian(even_cols[:, use_cols_even])
+    data.flux.values[i, :, ::2] -= odd_median
+    data.flux.values[i, :, 1::2] -= even_median
+
     edges_all = []
     flux_all = []
     err_all = []
@@ -581,18 +603,8 @@ def do_oneoverf_corr(data, meta, i, star_pos_x, log):
         err_all.append(data.err.values[i][:, use_cols_temp])
         mask_all.append(data.mask.values[i][:, use_cols_temp])
 
-    # Do odd even column subtraction
-    odd_cols = data.flux.values[i, :, ::2]
-    even_cols = data.flux.values[i, :, 1::2]
-    use_cols_odd = use_cols[::2]
-    use_cols_even = use_cols[1::2]
-    odd_median = np.nanmedian(odd_cols[:, use_cols_odd])
-    even_median = np.nanmedian(even_cols[:, use_cols_even])
-    data.flux.values[i, :, ::2] -= odd_median
-    data.flux.values[i, :, 1::2] -= even_median
-
     if meta.oneoverf_corr == 'meanerr':
-        for j in range(128):
+        for j in range(data.flux.shape[1]):
             for k in range(4):
                 if ampl_used_bool[k]:
                     edges_temp = edges_all[k]
