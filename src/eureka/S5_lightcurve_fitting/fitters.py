@@ -215,7 +215,7 @@ def lsqfitter(lc, model, meta, log, calling_function='lsq', **kwargs):
     log.writelog('\nLSQ RESULTS:')
     for i in range(len(freenames)):
         if 'scatter_mult' in freenames[i]:
-            chan = freenames[i].split('_')[-1]
+            chan = freenames[i].split('_ch')[-1]
             if chan.isnumeric():
                 chan = int(chan)
             else:
@@ -481,7 +481,7 @@ def emceefitter(lc, model, meta, log, **kwargs):
     log.writelog('\nEMCEE RESULTS:')
     for i in range(ndim):
         if 'scatter_mult' in freenames[i]:
-            chan = freenames[i].split('_')[-1]
+            chan = freenames[i].split('_ch')[-1]
             if chan.isnumeric():
                 chan = int(chan)
             else:
@@ -1184,7 +1184,7 @@ def dynestyfitter(lc, model, meta, log, **kwargs):
     log.writelog(f'\n{fittername.upper()} RESULTS:')
     for i in range(ndims):
         if 'scatter_mult' in freenames[i]:
-            chan = freenames[i].split('_')[-1]
+            chan = freenames[i].split('_ch')[-1]
             if chan.isnumeric():
                 chan = int(chan)
             else:

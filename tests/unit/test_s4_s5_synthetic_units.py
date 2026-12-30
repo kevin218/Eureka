@@ -3,10 +3,12 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from tests.unit.helpers import RecordingLog
 
 from eureka.lib.readEPF import Parameters
 from eureka.S4_generate_lightcurves import drift, generate_LD, s4_genLC
 from eureka.S5_lightcurve_fitting import fitters, likelihood, models
+from eureka.S5_lightcurve_fitting.lightcurve import LightCurve
 
 LOG = SimpleNamespace(writelog=lambda *args, **kwargs: None)
 
@@ -137,3 +139,54 @@ def test_all_emcee_walkers_start_within_every_prior():
     assert np.all(np.isfinite([
         likelihood.lnprior(p, prior1, prior2, priortype, ['a', 'b'])
         for p in pos]))
+
+
+def test_scatter_mult_log_uses_channel_specific_errors(monkeypatch):
+    """Logged scatter_mult_ch1 ppm should use channel 1 uncertainties."""
+    rng = np.random.default_rng(0)
+    nint = 20
+    time = np.linspace(-0.1, 0.1, nint)
+    unc0 = np.full(nint, 1e-4)
+    unc1 = np.full(nint, 1e-3)
+    flux0 = 1.0 + rng.normal(0, 1e-4, nint)
+    flux1 = 1.0 + rng.normal(0, 1e-3, nint)
+    longparamlist = [['c0', 'scatter_mult'], ['c0_ch1', 'scatter_mult_ch1']]
+    freenames = ['c0', 'c0_ch1', 'scatter_mult', 'scatter_mult_ch1']
+    params = Parameters(
+        c0=[1.0, 'free', 0.9, 1.1, 'U'],
+        c0_ch1=[1.0, 'free', 0.9, 1.1, 'U'],
+        scatter_mult=[1.0, 'free', 0.1, 5.0, 'U'],
+        scatter_mult_ch1=[1.0, 'free', 0.1, 5.0, 'U'],
+    )
+    lc = LightCurve(
+        time, np.concatenate([flux0, flux1]), channel=0, nchannel=2,
+        fitted=2, log=LOG, unc=np.concatenate([unc0, unc1]),
+        parameters=params, longparamlist=longparamlist, freenames=freenames,
+        share=True, multwhite=False, nints=[nint, nint],
+    )
+    poly = models.PolynomialModel(
+        parameters=params, time=time, nchannel=2, nchannel_fitted=2,
+        fitted_channels=[0, 1], multwhite=False, nints=[nint, nint],
+        longparamlist=longparamlist, freenames=freenames,
+        paramtitles=['c0', 'scatter_mult'],
+    )
+    comp = models.CompositeModel([poly], parameters=params, time=time,
+                                 nchannel=2, nchannel_fitted=2,
+                                 fitted_channels=[0, 1], multwhite=False,
+                                 nints=[nint, nint],
+                                 longparamlist=longparamlist,
+                                 freenames=freenames)
+    meta = SimpleNamespace(
+        nints=[nint, nint], verbose=False, isplots_S5=0,
+        lsq_method='Nelder-Mead', lsq_tol=1e-4, lsq_maxiter=500,
+        lsq_threshold=None, old_fitparams=None, run_myfuncs=['polynomial'],
+        fitted_channels=[0, 1], multwhite=False,
+    )
+    monkeypatch.setattr(fitters, 'save_fit', lambda *args, **kwargs: None)
+    log = RecordingLog()
+    fitters.lsqfitter(lc, comp, meta, log)
+    ch1_lines = [line for line in log.messages
+                 if line.startswith('scatter_mult_ch1:')]
+    assert len(ch1_lines) == 1
+    ppm = float(ch1_lines[0].split(';')[1].replace('ppm', '').strip())
+    assert ppm > 500.0
