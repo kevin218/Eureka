@@ -6,7 +6,7 @@ import pytest
 
 from eureka.lib.readEPF import Parameters
 from eureka.S4_generate_lightcurves import drift, generate_LD, s4_genLC
-from eureka.S5_lightcurve_fitting import fitters, models
+from eureka.S5_lightcurve_fitting import fitters, likelihood, models
 
 LOG = SimpleNamespace(writelog=lambda *args, **kwargs: None)
 
@@ -122,3 +122,18 @@ def test_narrow_nspecchan_bins_preserve_even_widths():
     assert np.all(widths > 0)
     assert np.all(counts > 0)
     np.testing.assert_allclose(widths, (wave[-1] - wave[0])/1000, rtol=1e-2)
+
+
+def test_all_emcee_walkers_start_within_every_prior():
+    """Walkers outside of a log-uniform prior should be replaced."""
+    np.random.seed(0)
+    prior1 = np.array([0., np.log(1e-3)])
+    prior2 = np.array([1., np.log(1e-2)])
+    priortype = np.array(['U', 'LU'])
+    pos, nwalkers = fitters.initialize_emcee_walkers(
+        SimpleNamespace(run_nwalkers=100, verbose=False), LOG, 2, None,
+        np.array([0.5, 1.0005e-3]), prior1, prior2, priortype)
+    assert nwalkers == len(pos) > 2
+    assert np.all(np.isfinite([
+        likelihood.lnprior(p, prior1, prior2, priortype, ['a', 'b'])
+        for p in pos]))
