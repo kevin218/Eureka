@@ -75,8 +75,9 @@ def apphot(data, meta, i):
 
     # SKY
     # make sky annulus mask (True outside annulus, False inside annulus)
-    skyann = ~np.logical_and(apFunc(iskyout, ictr, isz),
-                             apFunc(iskyin, ictr, isz))
+    # apFunc returns True for pixels outside of the given radius
+    skyann = np.logical_or(apFunc(iskyout, ictr, isz),
+                           ~apFunc(iskyin, ictr, isz))
 
     # combine masks to mask all bad pixels and pixels outside annulus
     # flag NaNs to eliminate them and any pixels with zero or negative errors
@@ -88,8 +89,8 @@ def apphot(data, meta, i):
     szsky = (int(np.ceil(iskyout))*2+3)*np.array([1, 1], dtype=int)
     ctrsky = (ictr % 1)+np.ceil(iskyout)+1
     # nskyideal = all pixels in sky
-    nskyideal = (np.sum(~np.logical_and(
-        apFunc(iskyout, ctrsky, szsky), apFunc(iskyin, ctrsky, szsky)))
+    nskyideal = (np.sum(~np.logical_or(
+        apFunc(iskyout, ctrsky, szsky), ~apFunc(iskyin, ctrsky, szsky)))
         / meta.expand**2)
 
     if nskypix == 0:  # no good pixels in sky?
