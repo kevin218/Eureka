@@ -61,3 +61,23 @@ def test_plot_spectrum_shows_model_for_descending_frequency_axis(tmp_path):
     assert len(red_lines) >= 1
     assert len(red_lines[0].get_xdata()) == 3
     plt.close('all')
+
+
+def test_convert_shared_light_curves_keeps_channels_separate(tmp_path):
+    """A shared fit table holds all channels one after the other."""
+    nint, meta = 5, _meta(
+        sharedp=True, multwhite=False, nspecchan=2, nints=np.array([5, 5]),
+        wavelengths=np.array([1.25, 1.75]), expand=1, spec_hw=3, bg_hw=6,
+        eventlabel='x', inputdir=f'{tmp_path}/', outputdir=f'{tmp_path}/',
+        wave_units='microns', time_units='BMJD_TDB')
+    time = np.arange(nint)*1.
+    flux = np.arange(2*nint)*1.
+    models = np.array([['polynomial', flux]], dtype=object)
+    astropytable.savetable_S5(
+        f'{tmp_path}/S5_x_ap3_bg6_Table_Save_shared.txt', meta, time,
+        meta.wavelengths, np.full(2, 0.25), flux, flux, flux, models, flux,
+        flux)
+    _, lc = s6_spectra.convert_s5_LC(meta, LOG)
+    np.testing.assert_array_equal(lc.lcdata.values, flux.reshape(2, nint))
+    np.testing.assert_array_equal(lc.time.values, time)
+    np.testing.assert_array_equal(lc.wavelength.values, [1.25, 1.75])

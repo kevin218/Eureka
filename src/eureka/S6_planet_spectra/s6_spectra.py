@@ -678,11 +678,18 @@ def convert_s5_LC(meta, log):
     event_ap_bg = (meta.eventlabel+"_ap"+str(spec_hw_val) +
                    '_bg' + str(bg_hw_val))
 
+    # A shared fit of spectroscopic channels saves all channels in one table
+    # while a multwhite fit has a different time axis for each channel
+    split_shared = meta.sharedp and not meta.multwhite
     if meta.sharedp:
         niter = 1
+        wavelengths = np.unique(meta.wavelengths)
+        if split_shared:
+            wavelengths = meta.wavelengths[:len(meta.nints)]
     else:
         niter = meta.nspecchan
-    wavelengths = np.unique(meta.wavelengths)
+        wavelengths = np.unique(meta.wavelengths)
+    nchan = len(meta.nints) if split_shared else niter
     lc_array_setup = False
     for ch in range(niter):
         # Get the channel key
@@ -714,13 +721,22 @@ def convert_s5_LC(meta, log):
             colnames = lc_table.colnames
             n_col = len(colnames)
             n_int = len(time)
+            if split_shared:
+                # The time axis is repeated for each channel
+                n_int = n_int // nchan
+                time = time[:n_int]
             # Create numpy array to hold data
-            lc_array = np.ones((n_col, niter, n_int))*np.nan
+            lc_array = np.ones((n_col, nchan, n_int))*np.nan
         else:
             lc_table.remove_column('time')
         # Assign remaining values to array
         for i, col in enumerate(lc_table.itercols()):
-            lc_array[i, ch] = col.value
+            values = np.ma.filled(np.ma.asarray(col.value, dtype=float),
+                                  np.nan)
+            if split_shared:
+                lc_array[i] = values.reshape(nchan, n_int)
+            else:
+                lc_array[i, ch] = values
 
     # Create Xarray DataArrays and dictionary
     flux_units = 'Normalized'
