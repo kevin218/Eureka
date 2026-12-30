@@ -4,7 +4,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from eureka.lib.readEPF import Parameters
 from eureka.S4_generate_lightcurves import drift, generate_LD
+from eureka.S5_lightcurve_fitting import models
 
 LOG = SimpleNamespace(writelog=lambda *args, **kwargs: None)
 
@@ -65,3 +67,23 @@ def test_drift_measurement_does_not_modify_meta():
     assert meta.drift_postclip == 100
     np.testing.assert_allclose(results[0], 0, atol=1e-3)
     np.testing.assert_array_equal(results[0], results[1])
+
+
+def _model(name, time, **kwargs):
+    """Set up a Stage 5 astrophysical model for one channel."""
+    values = dict(rp=0.1, per=3., t0=0., inc=90., a=10., ecc=0., w=90.,
+                  fp=1e-3)
+    values.update(kwargs)
+    params = Parameters(**{k: [v, 'fixed'] for k, v in values.items()})
+    return getattr(models, name)(
+        parameters=params, time=np.ma.array(time), num_planets=1, log=LOG,
+        paramtitles=list(values), compute_ltt=False)
+
+
+@pytest.mark.parametrize('name', ['BatmanEclipseModel', 'PoetEclipseModel'])
+def test_eccentric_eclipse_is_centered_on_t_secondary(name):
+    """A fitted eclipse time should also be used for eccentric orbits."""
+    time = np.linspace(1., 1.4, 401)
+    flux = _model(name, time, inc=89.5, ecc=0.3, w=40.,
+                  t_secondary=1.2).eval()
+    assert np.mean(time[flux < 5e-4]) == pytest.approx(1.2, abs=2e-3)

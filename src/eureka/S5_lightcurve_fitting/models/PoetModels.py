@@ -191,6 +191,9 @@ class TransitModel():
             mask = (phase > self.per / 4) & (phase < self.per * 3 / 4)
             self.z[mask] = self.ars
         else:
+            if self.transittype != 'primary':
+                # Center the eclipse on t_secondary, in case it was fitted
+                t = t - (tref - get_ecl_midpt(params))
             true_anom = true_anomaly(params, t)
             radius = (self.ars*(1-params.ecc**2) /
                       (1+params.ecc*np.cos(true_anom)))
