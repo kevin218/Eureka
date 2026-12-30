@@ -7,8 +7,8 @@ import xarray as xr
 from astropy.io import fits
 
 from eureka.lib import readECF
-from eureka.S3_data_reduction import (miri, nircam, niriss, nirspec, s3_reduce,
-                                      wfc3)
+from eureka.S3_data_reduction import (background, miri, nircam, niriss,
+                                      nirspec, s3_reduce, wfc3)
 
 LOG = SimpleNamespace(writelog=lambda *args, **kwargs: None)
 
@@ -204,3 +204,15 @@ def test_single_niriss_order_is_selected_by_label():
     apdata = niriss.cut_aperture(data, meta, LOG)[0]
     assert apdata.shape == (2, 3, 4, 1)
     np.testing.assert_array_equal(apdata[:, 1, :, 0], 2.)
+
+
+def test_background_error_is_computed_per_column():
+    """The sky error should not depend on the number of integrations."""
+    flux = np.random.default_rng(0).normal(100., 5., (40, 30, 20))
+    meta = SimpleNamespace(
+        bg_deg=0, skip_bg=False, inst='nircam', bg_dir='CxC', verbose=False,
+        ncpu=1, int_start=0, n_int=40, bg_y1=10, bg_y2=20, p3thresh=10,
+        bg_method='std', suffix='calints', orders=None, src_ypos=15)
+    data = background.BGsubtraction(_cube(flux), meta, LOG, 0)
+    assert np.median(data.skyerr) == pytest.approx(5/np.sqrt(20), rel=0.05)
+    assert np.std(data.skylev.values) == pytest.approx(5/np.sqrt(20), rel=0.1)
